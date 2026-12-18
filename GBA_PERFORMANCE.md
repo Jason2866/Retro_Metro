@@ -280,8 +280,8 @@ The gains below are estimates from the profile, not measurements.
 
 | # | opportunity | expected gain | effort | risk / notes |
 | --- | --- | --- | --- | --- |
-| 1 | **Cheaper audio sample event**: generate PSG samples in batches instead of 274 single events per frame, or speed up `GBAudioSamplePSG` | 3–5 % | medium | must stay bit-exact; the sound checksum shows it |
-| 2 | **Merge sound-FIFO DMA into the audio path**: FIFO refills run as DMA events (most of the 430 per frame); serving them without a timing event each | 2–4 % | medium | DMA timing and IRQ order must not change |
+| 1 | **Cheaper audio sample event**: generate PSG samples in batches instead of 274 single events per frame, or speed up `GBAudioSamplePSG` | 3–5 % | medium | a cheaper event body was tried: no gain, see [Tried without gain](#tried-without-gain-sample-event-and-fifo-dma). Fewer events (batching) is still open |
+| 2 | **Merge sound-FIFO DMA into the audio path**: FIFO refills run as DMA events (most of the 430 per frame); serving them without a timing event each | 2–4 % | medium | batching units 2–4 of a refill (2 events instead of 5) was tried: no gain, see [Tried without gain](#tried-without-gain-sample-event-and-fifo-dma) |
 | 3 | **Code layout for the I-cache**: place the hottest handlers, the run loop and the event code next to each other, ordered by profile (linker ordering or one hot section) | 2–5 % | low–medium | L1 code miss rate is 11 %; the IRAM limit restricts what can move |
 | 4 | **Block chaining**: a block remembers its successor (or both branch targets), skipping hash and lookup | 2–4 % | medium | needs to be undone when a block is dropped (WRAM generations, flushes) |
 | 5 | **Native BIOS interrupt path**: IRQ entry/exit (0x140–0x184) natively, like Div | 2–4 % (original BIOS only) | medium | only for the original BIOS; the HLE BIOS already avoids it |
@@ -292,7 +292,59 @@ The gains below are estimates from the profile, not measurements.
 | 10 | **Dynamic recompiler (JIT)**: generate RISC-V code per block | large (2× or more for the block share) | very high | `SelfTest/jit_spike` shows it is feasible: generated code runs at full speed. Publishing code costs about 7 µs for a single cache line and about 12 µs for a whole 16 KiB batch at once, so blocks should be published in batches. It needs space for generated code: see [JIT and internal RAM](#jit-and-internal-ram) |
 
 Already tried, no gain: native `CpuSet` fill loop, waking the render task
-every 8 lines instead of per frame, `-Os` for the core (slower).
+every 8 lines instead of per frame, `-Os` for the core (slower), a cheaper
+sample event body and batched FIFO refills (below).
+
+### Tried without gain: sample event and FIFO DMA
+
+Both changes below kept all four checksums but brought no speed, so they
+were discarded. Baseline: the build without them, measured right before on
+the same board and save state.
+
+| | baseline | with the changes |
+| --- | --- | --- |
+| every 3rd frame drawn | 12.52 ms | 12.51 ms |
+| every frame drawn | 13.90 ms | 13.97 ms |
+| host instructions per frame (every 3rd frame drawn) | 3.015 M | 2.986 M (−1 %) |
+| L1 code misses per frame (every 3rd frame drawn) | 321.5 k | 361.6 k (+12 %) |
+
+They saved about 1 % of the instructions, and the extra instruction-cache
+misses cancelled that out. The likely cause is the moved code layout (see
+#3), not the changes themselves. The 12.67 ms in [Results](#results) is an
+older run; today's firmware measured 12.52 ms.
+
+- **Cheaper sample event body** (#1). The event still fired every 1024
+  cycles.
+  - The PSG mix (`GBAudioSamplePSG`) was inlined into the sample loop, and
+    the sound settings were read once per event instead of once per sample.
+  - The five calls into flash per event were removed:
+    `mCoreSyncLockAudio` and `mCoreSyncProduceAudio` were skipped without a
+    sync (Retro Metro sets none), and the ring write and fill level were
+    done inline.
+  - The GBA wave channel (channel 3) moved all steps since its last update
+    at once instead of one step at a time over all words. A host test
+    matched the old loop for every step count.
+- **FIFO refills batched** (#2). The DMA batch path also took 32-bit units
+  into a fixed FIFO register. A refill took 2 DMA events instead of 5:
+  units 2–4 ran in the event of the first, when no other event was due
+  first. The first unit and the end of the round have to stay events: the
+  first comes from a timer event, and the end of the round unblocks the CPU
+  at its own time.
+  - While at it: when a FIFO request (4 units) meets a channel count below
+    4, a unit inside the round looks like the first one of a round. A batch
+    has to stop before such units.
+
+**Not tried: fewer sample events.** Firing them less often would change
+what the emulation sees in three places:
+
+- the FIFO code places samples by the time until the next sample event;
+- PSG register writes would land before samples that the current event
+  order computes first;
+- writes from late events (a DMA running behind its due time) cannot tell
+  which sample events should have come before them.
+
+All three can be computed instead of read from the event, but that is a
+larger change.
 
 ## JIT and internal RAM
 
