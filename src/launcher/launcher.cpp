@@ -763,13 +763,23 @@ ArtMem* art_mem_get(const std::string& path) {
 	          (h.cf == LV_COLOR_FORMAT_RGB565 || h.cf == LV_COLOR_FORMAT_RGB565A8 || h.cf == LV_COLOR_FORMAT_RGB888 ||
 	           h.cf == LV_COLOR_FORMAT_ARGB8888 || h.cf == LV_COLOR_FORMAT_XRGB8888) &&
 	          h.w > 0 && h.h > 0;
+	// Every reader walks w pixels per row, so a row can't be shorter than that
+	// (the file decoder checks the same in lv_bin_decoder_info()).
+	ok = ok && (h.stride == LV_STRIDE_AUTO ||
+	            h.stride >= ((uint32_t)h.w * lv_color_format_get_bpp((lv_color_format_t)h.cf) + 7) / 8);
 	lv_draw_buf_t* buf =
 		ok ? lv_draw_buf_create_ex(art_mem_handlers(), h.w, h.h, (lv_color_format_t)h.cf, h.stride) : nullptr;
-	// The pixels are the rest of the file: at least a row of stride per line,
-	// at most the buffer (its size is rounded up to LV_DRAW_BUF_ALIGN).
+	// The pixels are the rest of the file: at least a row of the buffer's
+	// stride per line (LV_STRIDE_AUTO resolved), and for RGB565A8 the alpha
+	// rows after them; at most the buffer (rounded up to LV_DRAW_BUF_ALIGN).
 	struct stat st;
 	size_t px = buf && fstat(fileno(f), &st) == 0 ? (size_t)st.st_size - sizeof(h) : 0;
-	ok = buf && px >= (size_t)h.stride * h.h && px <= buf->data_size && fread(buf->data, 1, px, f) == px;
+	size_t need = 0;
+	if (buf) {
+		size_t stride = buf->header.stride;
+		need = stride * h.h + (h.cf == LV_COLOR_FORMAT_RGB565A8 ? stride / 2 * h.h : 0);
+	}
+	ok = buf && px >= need && px <= buf->data_size && fread(buf->data, 1, px, f) == px;
 	fclose(f);
 	if (!ok) {
 		if (buf) lv_draw_buf_destroy(buf);
@@ -792,12 +802,23 @@ void art_unuse(lv_obj_t* img) {
 	g_art_user.erase(it);
 }
 
+// Shows the file `path` in `img`, which then no longer shows a picture from
+// memory. Out of memory for the path, LVGL keeps the old source: the widget
+// is then cleared, never left on a buffer that may go.
+void art_show_file(lv_obj_t* img, const std::string& path) {
+	auto it = art_find(g_art_user, img);
+	lv_image_set_src(img, path.c_str());
+	if (it != g_art_user.end() && lv_image_get_src(img) == it->second->buf) lv_image_set_src(img, nullptr);
+	art_unuse(img);
+}
+
 void art_widget_gone(lv_event_t* e) {
 	lv_obj_t* o = lv_event_get_target_obj(e);
 	art_unuse(o);
 	auto r = art_find(g_art_reload, o);
 	if (r != g_art_reload.end()) g_art_reload.erase(r);
 	g_art_watched.erase(std::remove(g_art_watched.begin(), g_art_watched.end(), o), g_art_watched.end());
+	art_mem_trim();  // a view with no pictures may follow, with no set_art() to do it
 }
 
 // Shows `m` in `img`.
@@ -817,12 +838,11 @@ void art_show(lv_obj_t* img, ArtMem* m) {
 
 // Every picture out of memory, what shows them back on their files.
 void art_mem_release() {
-	for (auto& u : g_art_user) {
-		lv_image_set_src(u.first, (ui->art_prefix + u.second->path).c_str());
+	while (!g_art_user.empty()) {
+		auto u = g_art_user.back();
 		g_art_reload.push_back({u.first, u.second->path});
-		u.second->users--;
+		art_show_file(u.first, ui->art_prefix + u.second->path);
 	}
-	g_art_user.clear();
 	art_mem_trim(0);
 	g_art_mem_off = true;
 }
@@ -842,6 +862,7 @@ void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
 		if (art_find(g_art_user, img) != g_art_user.end()) {
 			lv_image_set_src(img, nullptr);  // its picture may leave memory while it's hidden
 			art_unuse(img);
+			art_mem_trim();
 		}
 		return;
 	}
@@ -850,8 +871,7 @@ void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
 	if (m) {
 		art_show(img, m);
 	} else {
-		lv_image_set_src(img, (ui->art_prefix + cached).c_str());
-		art_unuse(img);
+		art_show_file(img, ui->art_prefix + cached);
 	}
 	lv_obj_set_hidden(img, false);
 	art_mem_trim();
@@ -913,6 +933,7 @@ void set_background(lv_obj_t* img, const char* path) {
 	}
 	if (lv_image_get_src(img) != &g_bgpic.dsc) lv_image_set_src(img, &g_bgpic.dsc);
 	art_unuse(img);  // (it may have shown a picture through set_art() before)
+	art_mem_trim();
 	lv_obj_set_hidden(img, false);
 }
 
