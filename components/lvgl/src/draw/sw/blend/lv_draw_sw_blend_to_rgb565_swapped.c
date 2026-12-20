@@ -570,7 +570,7 @@ static void LV_ATTRIBUTE_FAST_MEM i1_image_blend(lv_draw_sw_blend_image_dsc_t* d
 		}
 	} else {
 		for (y = 0; y < h; y++) {
-			for (dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x += 4) {
+			for (dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x++) {
 				uint16_t res = 0;
 				uint8_t chan_val = get_bit(src_buf_i1, src_x) * 255;
 				switch (dsc->blend_mode) {
@@ -700,7 +700,7 @@ static void LV_ATTRIBUTE_FAST_MEM al88_image_blend(lv_draw_sw_blend_image_dsc_t*
 		for (y = 0; y < h; y++) {
 			lv_color16_t* dest_buf_c16 = (lv_color16_t*)dest_buf_u16;
 			lv_draw_rgb565_swap((uint8_t*)dest_buf_u16, w);
-			for (dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x += 4) {
+			for (dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x++) {
 				uint8_t rb = src_buf_al88[src_x].lumi >> 3;
 				uint8_t g = src_buf_al88[src_x].lumi >> 2;
 				switch (dsc->blend_mode) {
@@ -827,7 +827,7 @@ static void LV_ATTRIBUTE_FAST_MEM l8_image_blend(lv_draw_sw_blend_image_dsc_t* d
 		for (y = 0; y < h; y++) {
 			lv_color16_t* dest_buf_c16 = (lv_color16_t*)dest_buf_u16;
 			lv_draw_rgb565_swap((uint8_t*)dest_buf_u16, w);
-			for (dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x += 4) {
+			for (dest_x = 0, src_x = 0; dest_x < w; dest_x++, src_x++) {
 				uint8_t rb = src_buf_l8[src_x] >> 3;
 				uint8_t g = src_buf_l8[src_x] >> 2;
 				switch (dsc->blend_mode) {
@@ -855,7 +855,7 @@ static void LV_ATTRIBUTE_FAST_MEM l8_image_blend(lv_draw_sw_blend_image_dsc_t* d
 				}
 
 				if (mask_buf == NULL && opa >= LV_OPA_MAX) {
-					dest_buf_u16[dest_x] = res;
+					dest_buf_u16[dest_x] = lv_color_swap_16(res);
 				} else if (mask_buf == NULL && opa < LV_OPA_MAX) {
 					dest_buf_u16[dest_x] = lv_color_swap_16(lv_color_16_16_mix_inlined(res, dest_buf_u16[dest_x], opa));
 				} else {
