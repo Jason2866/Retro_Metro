@@ -11,7 +11,7 @@
 # a static library; it is rebuilt only when lv_conf.h changes.
 set -e
 
-LVGL_TAG=v9.6.0
+LVGL_TAG=v9.6.1
 HERE=$(cd "$(dirname "$0")" && pwd)
 SRC="$HERE/../../../src"
 MINIZ="$HERE/../host_common/miniz"

@@ -11,7 +11,7 @@ path = ["extras/tools/host_common/miniz/**"]
 SPDX-FileCopyrightText = ["2013-2014 RAD Game Tools and Valve Software", "2010-2014 Rich Geldreich and Tenacious Software LLC"]
 SPDX-License-Identifier = "MIT"
 
-# Vendored LVGL 9.6.0 (components/lvgl/LICENCE.txt). The separately
+# Vendored LVGL 9.6.1 (components/lvgl/LICENCE.txt). The separately
 # licensed third-party libraries are documented in components/lvgl/COPYRIGHTS.md
 # and are intentionally excluded from this annotation.
 [[annotations]]
