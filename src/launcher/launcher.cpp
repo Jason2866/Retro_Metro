@@ -20,6 +20,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 
 #include <algorithm>
 #include <cstdarg>
@@ -669,19 +672,189 @@ bool is_jpeg(const std::string& p) {
 	return (n > 4 && !strcasecmp(p.c_str() + n - 4, ".jpg")) || (n > 5 && !strcasecmp(p.c_str() + n - 5, ".jpeg"));
 }
 
+// Cached pictures (.bin) held in memory. Given to LVGL as a path, a .bin is
+// read from the card row by row every time it's drawn (no
+// LV_BIN_DECODER_RAM_LOAD), and the PPA takes only pictures in memory, so
+// every cover went through the CPU, from the card. Here each is read once
+// into a draw buffer and the widget shows that.
+// A picture stays while a widget shows it; the rest are kept, the least
+// recently shown leaving first, up to ART_MEM_IDLE_MAX. For a game they all
+// go (the widgets back on their files) and come back after it
+// (launcher_release_memory(), launcher_restore_memory()).
+struct ArtMem {
+	std::string path;  // the cached .bin
+	lv_draw_buf_t* buf = nullptr;
+	int users = 0;  // widgets showing it
+	uint32_t last_used = 0;
+};
+std::vector<ArtMem*> g_art_mem;
+std::vector<std::pair<lv_obj_t*, ArtMem*>> g_art_user;          // widget -> what it shows
+std::vector<std::pair<lv_obj_t*, std::string>> g_art_reload;  // a game took the memory: show these again after
+std::vector<lv_obj_t*> g_art_watched;                          // widgets with art_widget_gone() on their deletion
+uint32_t g_art_clock = 0;
+const size_t ART_MEM_IDLE_MAX = 4 * 1024 * 1024;
+bool g_art_mem_off = false;  // between launcher_release_memory() and launcher_restore_memory()
+
+template <typename T>
+static auto art_find(std::vector<std::pair<lv_obj_t*, T>>& v, lv_obj_t* o) {
+	return std::find_if(v.begin(), v.end(), [o](const std::pair<lv_obj_t*, T>& p) { return p.first == o; });
+}
+
+void art_mem_free(ArtMem* m) {
+	lv_image_cache_drop(m->buf);  // LVGL's cache knows it by its address, which a later picture may get
+	lv_draw_buf_destroy(m->buf);
+	delete m;
+}
+
+// The pictures no widget shows, down to ART_MEM_IDLE_MAX (`keep` bytes: 0
+// frees them all).
+void art_mem_trim(size_t keep = ART_MEM_IDLE_MAX) {
+	for (;;) {
+		size_t idle = 0;
+		ArtMem* oldest = nullptr;
+		for (ArtMem* m : g_art_mem)
+			if (!m->users) {
+				idle += m->buf->data_size;
+				if (!oldest || m->last_used < oldest->last_used) oldest = m;
+			}
+		if (!oldest || idle <= keep) return;
+		g_art_mem.erase(std::find(g_art_mem.begin(), g_art_mem.end(), oldest));
+		art_mem_free(oldest);
+	}
+}
+
+// The pixels go in PSRAM, never internal RAM: malloc() falls back to it when
+// PSRAM is short (SPIRAM_USE_MALLOC), and the internal RAM is for the
+// emulators. The rest is LVGL's own handlers (the PPA's cache maintenance).
+#ifdef ESP_PLATFORM
+// Aligned here, so LVGL's rounding of the pointer (lv_draw_buf_align) leaves it
+// alone: its own malloc adds LV_DRAW_BUF_ALIGN - 1 bytes for that instead.
+void* art_mem_malloc(size_t size, lv_color_format_t) {
+	return heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, size, MALLOC_CAP_SPIRAM);
+}
+void art_mem_free_px(void* p) { heap_caps_free(p); }
+#endif
+
+const lv_draw_buf_handlers_t* art_mem_handlers() {
+	static lv_draw_buf_handlers_t h;
+	static bool init = false;
+	if (!init) {
+		h = *lv_draw_buf_get_handlers();
+#ifdef ESP_PLATFORM
+		h.buf_malloc_cb = art_mem_malloc;
+		h.buf_free_cb = art_mem_free_px;
+#endif
+		init = true;
+	}
+	return &h;
+}
+
+// `path` in memory: nullptr if it isn't a picture we can keep (compressed,
+// indexed, unreadable) or there's no memory; it's then shown from the card.
+ArtMem* art_mem_get(const std::string& path) {
+	if (g_art_mem_off) return nullptr;
+	for (ArtMem* m : g_art_mem)
+		if (m->path == path) return m;
+	FILE* f = fopen(path.c_str(), "rb");
+	if (!f) return nullptr;
+	lv_image_header_t h;
+	bool ok = fread(&h, sizeof(h), 1, f) == 1 && h.magic == LV_IMAGE_HEADER_MAGIC &&
+	          !(h.flags & LV_IMAGE_FLAGS_COMPRESSED) &&
+	          (h.cf == LV_COLOR_FORMAT_RGB565 || h.cf == LV_COLOR_FORMAT_RGB565A8 || h.cf == LV_COLOR_FORMAT_RGB888 ||
+	           h.cf == LV_COLOR_FORMAT_ARGB8888 || h.cf == LV_COLOR_FORMAT_XRGB8888) &&
+	          h.w > 0 && h.h > 0;
+	lv_draw_buf_t* buf =
+		ok ? lv_draw_buf_create_ex(art_mem_handlers(), h.w, h.h, (lv_color_format_t)h.cf, h.stride) : nullptr;
+	// The pixels are the rest of the file: at least a row of stride per line,
+	// at most the buffer (its size is rounded up to LV_DRAW_BUF_ALIGN).
+	struct stat st;
+	size_t px = buf && fstat(fileno(f), &st) == 0 ? (size_t)st.st_size - sizeof(h) : 0;
+	ok = buf && px >= (size_t)h.stride * h.h && px <= buf->data_size && fread(buf->data, 1, px, f) == px;
+	fclose(f);
+	if (!ok) {
+		if (buf) lv_draw_buf_destroy(buf);
+		return nullptr;
+	}
+	lv_draw_buf_flush_cache(buf, nullptr);  // the PPA reads it from PSRAM
+	ArtMem* m = new ArtMem;
+	m->path = path;
+	m->buf = buf;
+	g_art_mem.push_back(m);
+	return m;
+}
+
+// `img` no longer shows its picture from memory (if it did).
+void art_unuse(lv_obj_t* img) {
+	auto it = art_find(g_art_user, img);
+	if (it == g_art_user.end()) return;
+	it->second->users--;
+	it->second->last_used = ++g_art_clock;
+	g_art_user.erase(it);
+}
+
+void art_widget_gone(lv_event_t* e) {
+	lv_obj_t* o = lv_event_get_target_obj(e);
+	art_unuse(o);
+	auto r = art_find(g_art_reload, o);
+	if (r != g_art_reload.end()) g_art_reload.erase(r);
+	g_art_watched.erase(std::remove(g_art_watched.begin(), g_art_watched.end(), o), g_art_watched.end());
+}
+
+// Shows `m` in `img`.
+void art_show(lv_obj_t* img, ArtMem* m) {
+	auto it = art_find(g_art_user, img);
+	if (it != g_art_user.end() && it->second == m) return;  // already
+	lv_image_set_src(img, m->buf);
+	art_unuse(img);
+	m->users++;
+	m->last_used = ++g_art_clock;
+	g_art_user.push_back({img, m});
+	if (std::find(g_art_watched.begin(), g_art_watched.end(), img) == g_art_watched.end()) {
+		g_art_watched.push_back(img);
+		lv_obj_add_event_cb(img, art_widget_gone, LV_EVENT_DELETE, nullptr);
+	}
+}
+
+// Every picture out of memory, what shows them back on their files.
+void art_mem_release() {
+	for (auto& u : g_art_user) {
+		lv_image_set_src(u.first, (ui->art_prefix + u.second->path).c_str());
+		g_art_reload.push_back({u.first, u.second->path});
+		u.second->users--;
+	}
+	g_art_user.clear();
+	art_mem_trim(0);
+	g_art_mem_off = true;
+}
+
+void art_mem_restore() {
+	g_art_mem_off = false;
+	std::vector<std::pair<lv_obj_t*, std::string>> reload;
+	reload.swap(g_art_reload);
+	for (auto& r : reload)
+		if (ArtMem* m = art_mem_get(r.second)) art_show(r.first, m);
+}
+
 void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
-	if (!file_exists(path)) {
+	std::string cached = file_exists(path) ? art_cache_path(path, v) : std::string();
+	if (cached.empty() || (!g_jpeg && is_jpeg(cached))) {  // none, or not converted and this host can't decode it every frame
 		lv_obj_set_hidden(img, true);
+		if (art_find(g_art_user, img) != g_art_user.end()) {
+			lv_image_set_src(img, nullptr);  // its picture may leave memory while it's hidden
+			art_unuse(img);
+		}
 		return;
 	}
-	std::string cached = art_cache_path(path, v);
-	if (!g_jpeg && is_jpeg(cached)) {  // not converted, and this host can't decode it every frame
-		lv_obj_set_hidden(img, true);
-		return;
+	size_t n = cached.size();
+	ArtMem* m = n > 4 && !strcmp(cached.c_str() + n - 4, ".bin") ? art_mem_get(cached) : nullptr;
+	if (m) {
+		art_show(img, m);
+	} else {
+		lv_image_set_src(img, (ui->art_prefix + cached).c_str());
+		art_unuse(img);
 	}
-	std::string src = ui->art_prefix + cached;
-	lv_image_set_src(img, src.c_str());
 	lv_obj_set_hidden(img, false);
+	art_mem_trim();
 }
 
 // A theme's system background, 1280x720 and opaque, prepared into the art
@@ -739,6 +912,7 @@ void set_background(lv_obj_t* img, const char* path) {
 		lv_obj_invalidate(img);  // same source pointer, new pixels (the other view sets its own when shown)
 	}
 	if (lv_image_get_src(img) != &g_bgpic.dsc) lv_image_set_src(img, &g_bgpic.dsc);
+	art_unuse(img);  // (it may have shown a picture through set_art() before)
 	lv_obj_set_hidden(img, false);
 }
 
@@ -3203,6 +3377,7 @@ static bool free_big_pictures() {
 
 void* launcher_release_memory(size_t* size) {
 	*size = 0;
+	if (ui) art_mem_release();
 	if (!ui || !g_flat.px) return nullptr;
 	pano_hide(ui->pano, true);
 	pano_hide(ui->gpano, true);
@@ -3220,6 +3395,7 @@ void launcher_restore_memory(void) {
 	// Only after a loan: with no city (the built-in look, which has no theme)
 	// this used to reload one anyway, through a null theme (a crash quitting
 	// any game).
+	if (ui) art_mem_restore();
 	if (!ui || !g_flat.lent) return;
 	g_flat.lent = false;
 	if (!g_bgpic.reload.empty()) {  // the background picture back into the block
