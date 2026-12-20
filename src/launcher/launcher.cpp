@@ -732,7 +732,9 @@ void art_mem_trim(size_t keep = ART_MEM_IDLE_MAX) {
 void* art_mem_malloc(size_t size, lv_color_format_t) {
 	return heap_caps_aligned_alloc(LV_DRAW_BUF_ALIGN, size, MALLOC_CAP_SPIRAM);
 }
-void art_mem_free_px(void* p) { heap_caps_free(p); }
+void art_mem_free_px(void* p) {
+	heap_caps_free(p);
+}
 #endif
 
 const lv_draw_buf_handlers_t* art_mem_handlers() {
@@ -862,7 +864,8 @@ void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
 	auto r = art_find(g_art_reload, img);
 	if (r != g_art_reload.end()) g_art_reload.erase(r);
 	std::string cached = file_exists(path) ? art_cache_path(path, v) : std::string();
-	if (cached.empty() || (!g_jpeg && is_jpeg(cached))) {  // none, or not converted and this host can't decode it every frame
+	if (cached.empty() ||
+	    (!g_jpeg && is_jpeg(cached))) {  // none, or not converted and this host can't decode it every frame
 		lv_obj_set_hidden(img, true);
 		if (art_find(g_art_user, img) != g_art_user.end()) {
 			lv_image_set_src(img, nullptr);  // its picture may leave memory while it's hidden
