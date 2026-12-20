@@ -774,12 +774,14 @@ ArtMem* art_mem_get(const std::string& path) {
 	// rows after them; at most the buffer (rounded up to LV_DRAW_BUF_ALIGN).
 	struct stat st;
 	size_t px = buf && fstat(fileno(f), &st) == 0 ? (size_t)st.st_size - sizeof(h) : 0;
-	size_t need = 0;
+	// In 64 bits: with RGB565A8's alpha rows a corrupt header can wrap a 32-bit
+	// size_t (and LVGL's own buffer size with it) past a small payload.
+	uint64_t need = 0;
 	if (buf) {
-		size_t stride = buf->header.stride;
+		uint64_t stride = buf->header.stride;
 		need = stride * h.h + (h.cf == LV_COLOR_FORMAT_RGB565A8 ? stride / 2 * h.h : 0);
 	}
-	ok = buf && px >= need && px <= buf->data_size && fread(buf->data, 1, px, f) == px;
+	ok = buf && need <= UINT32_MAX && px >= need && px <= buf->data_size && fread(buf->data, 1, px, f) == px;
 	fclose(f);
 	if (!ok) {
 		if (buf) lv_draw_buf_destroy(buf);
@@ -856,6 +858,9 @@ void art_mem_restore() {
 }
 
 void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
+	// A new picture during a game: the one shown before it isn't to come back after.
+	auto r = art_find(g_art_reload, img);
+	if (r != g_art_reload.end()) g_art_reload.erase(r);
 	std::string cached = file_exists(path) ? art_cache_path(path, v) : std::string();
 	if (cached.empty() || (!g_jpeg && is_jpeg(cached))) {  // none, or not converted and this host can't decode it every frame
 		lv_obj_set_hidden(img, true);
