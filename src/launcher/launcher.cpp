@@ -2507,7 +2507,7 @@ void saver_start() {
 	lv_obj_set_size(ui->saver, LAUNCHER_WIDTH, LAUNCHER_HEIGHT);
 	lv_obj_set_style_bg_color(ui->saver, lv_color_black(), 0);
 	lv_obj_set_style_bg_opa(ui->saver, LV_OPA_COVER, 0);
-	lv_obj_remove_flag(ui->saver, LV_OBJ_FLAG_SCROLLABLE);
+	lv_obj_set_scrollable(ui->saver, false);
 	if (style == SAVER_SLIDES) {
 		ui->saver_shot = lv_image_create(ui->saver);
 		lv_image_set_inner_align(ui->saver_shot, LV_IMAGE_ALIGN_CENTER);
