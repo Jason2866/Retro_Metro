@@ -9,7 +9,7 @@
 #ifndef RETRO_METRO_H
 #define RETRO_METRO_H
 
-#define RETRO_METRO_VERSION "0.2.0"
+#define RETRO_METRO_VERSION "0.2.2"
 
 #include "boards/board_config.h"
 #include "hal/rm_hal_display.h"
