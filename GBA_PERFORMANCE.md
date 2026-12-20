@@ -223,6 +223,9 @@ Effect, Spyro over 30 s:
 - **PSRAM at 160 MHz instead of 200 MHz** (ea332f7). This is a reliability
   fix, not a speed-up. At 200 MHz random cache lines were read wrong under
   load (`SelfTest/psram_stress`). Sequential throughput is 16 % lower.
+  Only chips below rev v1.0 run at 160 MHz now; v1.0 showed no error at
+  200 MHz and keeps it (`src/boards/rm_psram_clock.h`). The measurements
+  here are from the v0.1 board at 160 MHz.
 
 ### Correctness fixes from the PR #12 review (3de2576)
 
