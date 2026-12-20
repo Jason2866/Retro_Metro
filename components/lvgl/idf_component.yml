@@ -25,7 +25,7 @@ documentation: https://docs.lvgl.io/
 issues: https://github.com/lvgl/lvgl/issues
 repository: git://github.com/lvgl/lvgl.git
 repository_info:
-  commit_sha: 60b614c23c816ca5edc5f2840c9945eff7da0ad4
+  commit_sha: a57f5f6880774798fed780267f0c7f7ed28e4973
   path: .
 url: https://lvgl.io/
-version: 9.6.0~1
+version: 9.6.1

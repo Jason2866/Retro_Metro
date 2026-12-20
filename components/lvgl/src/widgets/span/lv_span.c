@@ -748,7 +748,6 @@ void lv_spangroup_refresh(lv_obj_t* obj) {
 lv_observer_t* lv_spangroup_bind_span_text(lv_obj_t* obj, lv_span_t* span, lv_subject_t* subject, const char* fmt) {
 	LV_CHECK_OBJ(obj, MY_CLASS, return NULL);
 	LV_CHECK_ARG(span != NULL, return NULL);
-	LV_CHECK_OBJ(span, &span_class, return NULL);
 	LV_CHECK_ARG(subject, return NULL);
 	LV_CHECK_ARG(subject->type == LV_SUBJECT_TYPE_INT || subject->type == LV_SUBJECT_TYPE_FLOAT ||
 	                 subject->type == LV_SUBJECT_TYPE_STRING || subject->type == LV_SUBJECT_TYPE_POINTER,
@@ -1464,7 +1463,7 @@ static void span_text_observer_cb(lv_observer_t* observer, lv_subject_t* subject
 #if LV_USE_FLOAT
 			case LV_SUBJECT_TYPE_FLOAT:
 				lv_spangroup_set_span_text_fmt(observer->target, user_data->element, user_data->fmt,
-				                               subject->value.float_v);
+				                               (double)subject->value.float_v);
 				break;
 #endif
 			case LV_SUBJECT_TYPE_STRING:

@@ -1,6 +1,11 @@
 # LVGL Local Patches
 
-The vendored LVGL (`components/lvgl`, v9.6.0) carries local modifications.
+The vendored LVGL (`components/lvgl`, v9.6.1, upstream commit `a57f5f6`) carries local modifications.
+
+**Updating:** only files already present in the vendored tree are taken from
+upstream (new upstream files are not added). Local patches are carried over
+with a 3-way merge (old upstream base → local, new upstream). Afterwards all
+`.c`/`.h` files are run through the repo's `.clang-format`.
 Upstream does **not** contain these fixes — `lv_rb.c`, `lv_cache.c` and
 `lv_cache_entry.c` are byte-identical to upstream master, and upstream issue
 [#8526](https://github.com/lvgl/lvgl/issues/8526) documents the same UAF class

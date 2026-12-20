@@ -129,6 +129,10 @@ lv_indev_t* lv_indev_create(void) {
 void lv_indev_delete(lv_indev_t* indev) {
 	if (indev == NULL) return;
 
+	if (indev == indev_act) {
+		indev_act = NULL;
+	}
+
 	lv_indev_send_event(indev, LV_EVENT_DELETE, NULL);
 	lv_event_mark_deleted(indev);
 	lv_event_remove_all(&(indev->event_list));
