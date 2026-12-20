@@ -7,7 +7,9 @@
 #else
 #include <stdio.h>
 #define LOG_PRINTF(level, x...) printf(x)
+#ifndef IRAM_ATTR
 #define IRAM_ATTR
+#endif
 #define CRC32(a, b, c) (0)
 #endif
 

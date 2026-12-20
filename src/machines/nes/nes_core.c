@@ -14,12 +14,16 @@
 #include <string.h>
 #include <stdlib.h>
 
+#ifdef ESP_PLATFORM
+// Before the core headers: utils.h defines an empty IRAM_ATTR otherwise,
+// which esp_attr.h would then redefine.
+#include "esp_heap_caps.h"
+#endif
 #include "core/nofrendo.h"
 #include "core/nes/state.h"
 // Retro_Metro: on-chip RAM for the frame buffers (the CPU touches them
 // every pixel), PSRAM otherwise. (Arcade Machines used its memory HAL.)
 #ifdef ESP_PLATFORM
-#include "esp_heap_caps.h"
 static void* hal_mem_fast_alloc(size_t n) {
 	void* p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
 	return p ? p : malloc(n);

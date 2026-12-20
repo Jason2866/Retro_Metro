@@ -780,7 +780,8 @@ void dkong_audio_init(dkong_system* system) {
 	g_stomp_prev = 0;
 	g_walk_t = 0.0f;
 	g_sk_z1 = g_sk_z2 = 0.0f;
-	g_fifo_head = g_fifo_tail = 0;
+	g_fifo_head = 0;
+	g_fifo_tail = 0;
 	g_underruns = g_overruns = g_peak_depth = g_sound_cycles = 0;
 
 	for (int i = 0; i < SINTAB_SIZE; i++) g_sintab[i] = sinf(6.2831853f * (float)i / (float)SINTAB_SIZE);

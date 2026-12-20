@@ -756,7 +756,8 @@ void btime_audio_init(void) {
 	ay_reset(&g_ay[0], false); // ay1: 5k on all three channels
 	ay_reset(&g_ay[1], true);  // ay2: 1k on channel A, 5k on B and C
 	g_reg_writes = 0;
-	g_ring_head = g_ring_tail = 0;
+	g_ring_head = 0;
+	g_ring_tail = 0;
 	g_underruns = g_overruns = 0;
 	g_peak = 0;
 	g_tick_accum = 0;
@@ -791,7 +792,7 @@ void btime_audio_init(void) {
 	g_slice_accum = 0;
 	for (uint32_t i = 0; i < RING_TARGET; i++) {
 		g_ring[g_ring_head & (RING_SIZE - 1u)] = generate_one_sample();
-		g_ring_head++;
+		g_ring_head = g_ring_head + 1;
 	}
 	g_peak = 0;
 

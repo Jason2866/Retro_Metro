@@ -173,7 +173,7 @@ bool hal_display_init(void) {
 	s_refreshed = xSemaphoreCreateBinary();
 	if (!s_refreshed) return fail("semaphore", ESP_ERR_NO_MEM);
 	esp_lcd_dpi_panel_event_callbacks_t cbs = {};
-	cbs.on_refresh_done = on_refresh_done;
+	cbs.on_frame_buf_complete = on_refresh_done;
 	err = esp_lcd_dpi_panel_register_event_callbacks(s_panel, &cbs, nullptr);
 	if (err != ESP_OK) return fail("refresh callback", err);
 

@@ -90,7 +90,8 @@ const uint16_t* rm_fps_image(uint32_t now, uint16_t* w, uint16_t* h) {
 	// Paused (the in-game menu) or just started: count a fresh second.
 	if (!g_window_start || now - g_last_call > 1500) {
 		g_window_start = now;
-		g_emulated = g_shown = 0;
+		g_emulated = 0;
+		g_shown = 0;
 		g_have = false;
 	}
 	g_last_call = now;
@@ -103,7 +104,8 @@ const uint16_t* rm_fps_image(uint32_t now, uint16_t* w, uint16_t* h) {
 		render(text);
 		g_have = true;
 		g_window_start = now;
-		g_emulated = g_shown = 0;
+		g_emulated = 0;
+		g_shown = 0;
 	}
 	if (!g_have || !g_img) return nullptr;
 	*w = W;

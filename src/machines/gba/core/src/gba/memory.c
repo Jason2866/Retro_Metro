@@ -413,7 +413,7 @@ static void GBASetActiveRegion(struct ARMCore* cpu, uint32_t address, bool prefe
 	_GBASwitchRegion(cpu, address, prefetchOnly, newRegion);
 }
 
-static MGBA_HOT void __attribute__((noinline)) _GBASwitchRegion(struct ARMCore* cpu, uint32_t address,
+static void __attribute__((noinline)) _GBASwitchRegion(struct ARMCore* cpu, uint32_t address,
                                                                 bool prefetchOnly, int newRegion) {
 	struct GBA* gba = (struct GBA*)cpu->master;
 	struct GBAMemory* memory = &gba->memory;
