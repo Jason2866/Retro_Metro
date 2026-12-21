@@ -28,11 +28,11 @@ int rm_psram_mhz(void) {
 	return (int)rtc_clk_mpll_get_freq() / (RM_PSRAM_IDF_MPLL_MHZ / CONFIG_SPIRAM_SPEED);
 }
 
-#if CONFIG_SPIRAM_SPEED == 200 && RM_PSRAM_MHZ != 200
+#if CONFIG_SPIRAM_SPEED >= 200 && RM_PSRAM_MHZ != CONFIG_SPIRAM_SPEED
 
 // The PSRAM clock is half of the MPLL, which nothing else here runs on. The
-// read timing the driver found at 200 MHz stays; it has margin left at 160.
-// Newer chips keep the 200 MHz.
+// read timing the driver found at its speed stays; at 200 MHz it has margin
+// left at 160. Newer chips keep the driver's speed.
 // This early only one core runs, without tasks, so with no unwritten data in
 // the caches nothing uses the PSRAM while its clock changes.
 ESP_SYSTEM_INIT_FN(rm_psram_clock, CORE, BIT(0), 900) {

@@ -1,0 +1,2 @@
+# Added to sdkconfig.defaults by env:esp32_p4_ev_psram250 (platformio.ini).
+CONFIG_SPIRAM_SPEED_250M=y
