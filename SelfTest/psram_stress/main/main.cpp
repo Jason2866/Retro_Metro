@@ -68,6 +68,15 @@ static Timing at_step(uint8_t phase, int step) {
   return {phase, (uint8_t)(step > 15 ? step - 15 : 0), (uint8_t)(step < 15 ? 15 - step : 0)};
 }
 
+// The MPLL the driver sets; the PSRAM clock is half of it.
+#if CONFIG_SPIRAM_SPEED == 250
+#define MPLL_DRIVER 500
+#elif CONFIG_SPIRAM_SPEED == 80
+#define MPLL_DRIVER 320
+#else
+#define MPLL_DRIVER 400
+#endif
+
 static void mpll(uint32_t mhz) {
   rtc_clk_mpll_configure(CONFIG_XTAL_FREQ, mhz, false);
   esp_rom_delay_us(1000);
@@ -292,12 +301,16 @@ static Variant g_variants[] = {
     {"hysteresis", [] { dqs_hysteresis(1); }},
 #if CONFIG_SPIRAM_SPEED == 200
     {"hysteresis, 160 MHz", [] { dqs_hysteresis(1); mpll(320); }},
+#elif CONFIG_SPIRAM_SPEED == 250
+    {"hysteresis, 200 MHz", [] { dqs_hysteresis(1); mpll(400); }},
 #endif
     {"as the driver sets it", [] {}},
     {"no read splice", [] { SPIMEM2.mem_ctrl1.mem_ar_splice_en = 0; }},
     {"phase 2 step 11", [] { set_timing(at_step(2, 11)); }},
 #if CONFIG_SPIRAM_SPEED == 200
     {"160 MHz", [] { mpll(320); }},
+#elif CONFIG_SPIRAM_SPEED == 250
+    {"200 MHz", [] { mpll(400); }},
 #endif
     {"hysteresis, phase 2 step 11", [] { dqs_hysteresis(1); set_timing(at_step(2, 11)); }},
 };
@@ -319,9 +332,7 @@ static void try_variant(Variant &v, const Timing &boot) {
   SPIMEM2.mem_ctrl1.val = ctrl1;
   dqs_hysteresis(hys);
   set_timing(boot);
-#if CONFIG_SPIRAM_SPEED == 200
-  mpll(400);
-#endif
+  mpll(MPLL_DRIVER);
   v.seconds += SLOT_S;
   v.read_slips += g_read_slips;
   v.stored += g_stored;
@@ -353,7 +364,11 @@ extern "C" void app_main(void) {
 #if CONFIG_SPIRAM_SPEED == 200
   mpll(320);
   scan("160 MHz, under load", boot, temp, true);
+  mpll(MPLL_DRIVER);
+#elif CONFIG_SPIRAM_SPEED == 250
   mpll(400);
+  scan("200 MHz, under load", boot, temp, true);
+  mpll(MPLL_DRIVER);
 #endif
   for (uint32_t round = 1;; round++) {
     for (Variant &v : g_variants) {
