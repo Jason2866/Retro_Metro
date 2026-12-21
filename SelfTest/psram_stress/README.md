@@ -4,8 +4,10 @@ Checks whether the PSRAM is reliable at the 200 MHz the IDF runs it at (the
 console firmware runs it at 160 MHz on chips below rev v1.0, see below). It is a standalone application and does not touch the console firmware.
 
 **Result: it depends on the chip.** Chip rev v0.1 fails at 200 MHz, chip rev
-v1.0 has shown no error so far, at 250 MHz neither (see [Chip rev v1.0](#chip-rev-v10)
-and [250 MHz](#250-mhz-on-chip-rev-v10)).
+v1.0 has shown no error so far (see [Chip rev v1.0](#chip-rev-v10)). At 250 MHz
+v1.0 passed this test but failed in the console firmware (see
+[250 MHz](#250-mhz-on-chip-rev-v10)): a clean run here does not prove a clock
+safe.
 
 ## Chip rev v0.1
 
@@ -99,8 +101,21 @@ against 63.0 MB/s) and 36 % more than 160 MHz. The margin is smaller: under load
 7 good steps next to the chosen one (phase 0 step 14) in the worse direction,
 against 11 at 200 MHz. Not tested: more than one board, above 44 C.
 
-The console firmware keeps 200 MHz by default; `env:esp32_p4_ev_psram250` in
-the root `platformio.ini` builds it for 250 MHz.
+**The console firmware failed at 250 MHz on the same board.** Within about 30
+minutes of a GBA game (Spyro – Season of Ice) it crashed twice and the game hung
+once; at 200 MHz the same game ran without a fault. One crash was a misread of
+the GBA block cache in PSRAM with the v0.1 signature: byte 1 of each word held
+byte 1 of the next word.
+
+| word | stored | read |
+| --- | --- | --- |
+| handler (`_ThumbInstructionLDRB1`) | 0x4ff0**ef**28 | 0x4ff0**79**28 |
+| opcode | 0x0000**79**f9 | 0x0000**f3**f9 |
+| next handler (`_ThumbInstructionMOV1`) | 0x4ff0**f3**00 | — |
+
+In the console the display DMA, SD card, USB and Wi-Fi use the PSRAM next to
+the emulator; this test does not load it that way. The console firmware
+therefore stays at 200 MHz.
 
 ## Run it
 

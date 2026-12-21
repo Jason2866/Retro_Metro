@@ -3,10 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 // On chips older than RM_PSRAM_FULL_SPEED_REV, runs the PSRAM at RM_PSRAM_MHZ
-// instead of the 200 or 250 MHz the IDF sets (CONFIG_SPIRAM_SPEED). At 200 MHz
-// an ESP32-P4 v0.1 reads a cache line wrong now and then; v1.0 showed no error
-// at 200 or 250 MHz, see SelfTest/psram_stress. Takes effect before
-// app_main(). -DRM_PSRAM_MHZ=<CONFIG_SPIRAM_SPEED> turns it off.
+// instead of the 200 MHz the IDF sets. At 200 MHz an ESP32-P4 v0.1 reads a
+// cache line wrong now and then; v1.0 showed no error, see
+// SelfTest/psram_stress. Takes effect before app_main(). -DRM_PSRAM_MHZ=200
+// turns it off.
 
 #pragma once
 
@@ -14,7 +14,7 @@
 #define RM_PSRAM_MHZ 160
 #endif
 
-// Chip revision, major * 100 + minor, from which the IDF's speed stays.
+// Chip revision, major * 100 + minor, from which the IDF's 200 MHz stays.
 #ifndef RM_PSRAM_FULL_SPEED_REV
 #define RM_PSRAM_FULL_SPEED_REV 100
 #endif
