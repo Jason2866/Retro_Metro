@@ -68,14 +68,19 @@ maps host PCs to firmware symbols.
 | hot code in upper internal RAM, lighter branch path (98414a0) | 13.24 → 12.98 ms | 14.75 → 14.42 ms |
 | native BIOS division (d6e1cca) | 12.98 → 12.79 ms | 14.42 → 14.24 ms |
 | PR review fixes (3de2576) | 12.82 ms | 14.30 ms |
-| block cache: per-page invalidation, two-way sets (a679f77) | **12.67 ms** | **14.10 ms** |
+| block cache: per-page invalidation, two-way sets (a679f77) | 12.67 ms | 14.10 ms |
+| no core data in LP SRAM (55dbb81), chip v1.0 | 12.44 → **11.74 ms** | 13.64 → **12.90 ms** |
+
+The last row comes from another board (chip rev v1.0, PSRAM at 200 MHz), so
+compare only its two values with each other. The rows above are from the v0.1
+board.
 
 The benchmark scene now runs faster than real time in both modes. That
 holds for this scene only. In the game, the main core also presents frames
 (about 6.3 ms per shown frame) and runs Wi-Fi and input. Heavier scenes can
 still drop below 60 emulated frames per second.
 
-Reference points from today's firmware:
+Reference points from the firmware at a679f77 (v0.1 board):
 
 | build | every 3rd frame drawn |
 | --- | --- |
@@ -220,12 +225,23 @@ Effect, Spyro over 30 s:
 - **Lighter branch path** (98414a0). `GBASetActiveRegion` runs on every
   branch. The common case (same region, no idle-loop work) no longer sets up
   a stack frame; region switches and idle-loop detection are out of line.
+- **No core data in LP SRAM** (55dbb81). `MALLOC_CAP_INTERNAL` falls back to
+  the 32 KB LP SRAM when L2MEM is full, and the CPU reaches that much slower
+  than cached PSRAM. The core's allocations now ask for `MALLOC_CAP_DMA` as
+  well, which LP SRAM doesn't have, and go to PSRAM if L2MEM can't hold them.
+  - Gain: 5.6 % (every 3rd frame drawn) and 5.4 % (every frame drawn), all
+    four checksums unchanged. The instruction and cache miss counts stayed
+    nearly the same, so the time saved is waiting for memory.
+  - About 16 KB of internal RAM became free. Which data had been in LP SRAM
+    was not looked up.
+  - FreeRTOS allocates the render task's stack (4 KB) itself; it can still
+    end up in LP SRAM.
 - **PSRAM at 160 MHz instead of 200 MHz** (ea332f7). This is a reliability
   fix, not a speed-up. At 200 MHz random cache lines were read wrong under
   load (`SelfTest/psram_stress`). Sequential throughput is 16 % lower.
   Only chips below rev v1.0 run at 160 MHz now; v1.0 showed no error at
-  200 MHz and keeps it (`src/boards/rm_psram_clock.h`). The measurements
-  here are from the v0.1 board at 160 MHz.
+  200 MHz and keeps it (`src/boards/rm_psram_clock.h`). Unless marked
+  otherwise, the measurements here are from the v0.1 board at 160 MHz.
 
 ### Correctness fixes from the PR #12 review (3de2576)
 
@@ -314,7 +330,7 @@ the same board and save state.
 They saved about 1 % of the instructions, and the extra instruction-cache
 misses cancelled that out. The likely cause is the moved code layout (see
 #3), not the changes themselves. The 12.67 ms in [Results](#results) is an
-older run; today's firmware measured 12.52 ms.
+older run; the firmware of that comparison measured 12.52 ms.
 
 - **Cheaper sample event body** (#1). The event still fired every 1024
   cycles.
@@ -386,20 +402,25 @@ block time.
 
 **What internal RAM offers today.**
 
-- While a game runs, about 31 KB of internal heap stays free, in pieces. The
-  largest piece before IWRAM is allocated is 38 KB.
-- That is room for about 800–1000 guest instructions: roughly 1/5 to 1/10 of
-  the assumed hot set.
+- While a game runs, only about 8 KB of L2MEM stays free, the largest block
+  7 KB (Spyro, 55dbb81). The largest piece before IWRAM is allocated is 38 KB.
+- The 31 KB given here earlier counted the slow LP SRAM too, which is no place
+  for generated code. The `heap game` log line now shows L2MEM separately.
+- 8 KB is room for about 200–270 guest instructions, a few percent of the
+  assumed hot set.
 - The [IRAM limit](#constraints) does **not** apply to a JIT buffer.
   - It concerns code linked into the bootloader's range, which runs without
     the instruction cache being emptied.
   - Generated code is published with an explicit instruction-cache invalidate
     (`jit_publish()`), so any `MALLOC_CAP_EXEC | MALLOC_CAP_INTERNAL` heap
-    block works.
+    block in L2MEM works. These flags can also return LP SRAM, and
+    `MALLOC_CAP_EXEC` can't be combined with `MALLOC_CAP_DMA`: check the
+    address of the block.
 
-**Verdict with internal RAM only: not enough for 30 ms games.** 31 KB allows only
-a hot tier: translate the hottest blocks and leave the rest to the block cache.
-The gain is *share of block time covered × (1 − 1/k)*. Example: the top 1000
+**Verdict with internal RAM only: not enough for 30 ms games.** 8 KB is too
+little even for a useful hot tier, that is, translating the hottest blocks and
+leaving the rest to the block cache. A hot tier first needs more room (below).
+Its gain is *share of block time covered × (1 − 1/k)*. Example: the top 1000
 guest instructions cover 50 % (*assumed*) and k = 3. Then the JIT saves
 21 × 0.5 × 0.67 ≈ 7 ms, and a 30 ms game goes to about 23 ms. That is clearly
 faster, but not full speed.
@@ -431,7 +452,7 @@ faster, but not full speed.
      spike's tests with a `MALLOC_CAP_SPIRAM` buffer and check whether
      `esp_cache_msync` also writes the L2 back for code. Then measure the
      8-instruction loop with a warm L2 and with a cold one.
-3. **Two tiers.** Keep the hottest blocks in internal RAM (31 KB, or 160 KB
+3. **Two tiers.** Keep the hottest blocks in internal RAM (8 KB, or about 136 KB
    with option 1) and the rest in PSRAM. Profile counts from the block cache
    decide which blocks get promoted.
 
@@ -474,8 +495,9 @@ assumed.
   RAM with `MGBA_HOT_HIGH`.
 - **Internal heap.** IWRAM (32 KB) must stay in internal RAM. When a game
   starts, the largest free internal block before IWRAM is allocated is
-  38 KB. While the game runs, about 31 KB of internal heap stays free, but
-  not as one 38 KB block.
+  38 KB. While the game runs, about 8 KB of L2MEM stays free (largest block
+  7 KB). The internal heap's free size also counts LP SRAM, which is too slow
+  for hot data: allocate with `MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA`.
 - **PSRAM.** Plenty of space (14 MB free), but every access that misses the
   caches costs about 24 host cycles or more.
 - **Power.** Without its own power supply the board browns out under load,
