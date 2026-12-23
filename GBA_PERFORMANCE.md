@@ -76,8 +76,9 @@ maps host PCs to firmware symbols.
 | JIT: blocks stay when a state is loaded, chip v1.0 | 9.68 → **9.61 ms** | 11.50 → **11.45 ms** |
 | ROM pages read ahead, chip v1.0 | 9.61 → **9.49 ms** | 11.45 → **11.41 ms** |
 | JIT: smaller code, chip v1.0 | 9.49 → **9.05 ms** | 11.41 → **11.13 ms** |
+| IWRAM and the core's data always in L2MEM, chip v1.0 | 9.10 → **9.07 ms** | 11.30 → **11.01 ms** |
 
-The last eight rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
+The last nine rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
 don't compare them with the rows above, which are from the v0.1 board.
 
 *Super Mario Ball*, a slow game with the stereo mixer (chip v1.0, scripted play
@@ -93,8 +94,9 @@ from power-on to the first table, then 600 frames):
 | going on in the middle of a block after an event, exact events | **10.89 ms** | 28.9 ms | **13.70 ms** |
 | blocks stay when a state is loaded | **10.62 ms** | 15.2 ms | not measured |
 | smaller code | **9.94 ms** | 14.8 ms | **13.51 ms** |
+| IWRAM and the core's data always in L2MEM (before: 9.89 and 13.53 ms) | **9.67 ms** | 12.9 ms | **13.14 ms** |
 
-Up to the last two rows the worst frames come right after the state is loaded, see
+Up to the last three rows the worst frames come right after the state is loaded, see
 [Loading a state](#loading-a-state). While the game runs, the worst one went from
 21–23 ms to 15–18 ms (every 3rd frame drawn).
 
@@ -445,9 +447,10 @@ block profiler build has none either.
 **Where the code is**
 
 - Every block starts in PSRAM.
-- 28–40 KB of L2MEM, reserved before the game's own memory, hold the stubs
-  (4 KB) and the hot blocks. Blocks count as hot when events keep falling due in
-  them. That is a sample of where the guest's time goes and costs nothing extra.
+- If 16 KB of L2MEM or more are left after IWRAM and the core's data, they hold the
+  stubs (4 KB) and the hot blocks. Blocks count as hot when events keep falling due in
+  them. That is a sample of where the guest's time goes and costs nothing extra. On
+  this board nothing is left, see [Data in L2MEM](#data-in-l2mem).
 - To make room, the ARM and Thumb handler tables (20 KB), `GBALoadMultiple`,
   `GBAStoreMultiple` (12 KB) and the block builder moved from internal RAM to
   flash.
@@ -483,8 +486,10 @@ every frame drawn (300 frames):
 
 - **The L2 cache stays at 256 KB.** With 128 KB both games are 2–4 % slower (every
   frame drawn: 6–7 %), although three times as much hot code is in L2MEM.
-- With 256 KB all placements are within 2 %. The current one stays. The 40 KB would
-  be free for something else at a cost of 1 % at most.
+- With 256 KB all placements are within 2 %. The 40 KB are free for something else at
+  a cost of 1 % at most.
+- In the runs with 256 KB, IWRAM was in PSRAM by mistake, in those with 128 KB it was
+  not. See [Data in L2MEM](#data-in-l2mem).
 - Checksums are the same in all.
 - Before the code got smaller, stubs in the 8 KB scratchpad (SPM) took Spyro 12 %
   longer. The reason was not measured, and it wasn't tried again.
@@ -590,6 +595,33 @@ starts as fast as before.
 - Right after the start, a loaded state still needs pages that aren't there: in
   the benchmark, which loads it at once, frame 0 went from 127 to 100 ms.
 
+### Data in L2MEM
+
+**IWRAM was often in PSRAM.** The JIT kept its place in L2MEM free only while it
+took its own share. Until IWRAM was allocated, small blocks went there, and whether
+the rest was large enough changed from start to start. Now `GBACoreReserveMemory()`
+takes the place first and keeps it. So the steps in [Results](#results) from the
+JIT on contain up to about 1 % that comes from this and not from the step.
+
+What is best in the other 40 KB, measured in ms per frame, every 3rd frame drawn (600
+frames) / every frame drawn (300 frames):
+
+| in L2MEM | Spyro | Super Mario Ball |
+| --- | --- | --- |
+| hot blocks, IWRAM in PSRAM (before) | 9.10 / 11.30 | 9.89 / 13.53 |
+| core, IWRAM in PSRAM | 9.12 / 11.09 | 9.82 / 13.38 |
+| IWRAM and hot blocks | 9.07 / 11.25 | 9.78 / 13.40 |
+| IWRAM and the code that draws tiled backgrounds (38 KB, else in flash) | 9.10 / 11.19 | 9.73 / 13.34 |
+| **IWRAM and core (now)** | **9.07 / 11.01** | **9.67 / 13.14** |
+
+- "Core" is `struct GBACore` (33 KB). It holds the renderer's line buffers, which get
+  most of the accesses when a frame is drawn.
+- The buffer between the two cores (`ring`, 256 KB in PSRAM) is as fast as one of 32 or
+  8 KB, or 4 KB in L2MEM.
+- A model of the caches in the simulator, with Spyro's benchmark scene, says why there
+  is little to gain: on the core that emulates, data rarely misses the L2 cache. The
+  model counts far fewer misses than the chip's counters do, so take it as a hint.
+
 ### Smaller code
 
 A block's code in PSRAM has to come through the caches, so its size costs time.
@@ -619,15 +651,11 @@ In this order. None of the gains have been measured.
 
 1. **The first frames of all.** With nothing translated yet, the first frame after
    loading a state takes about 34 ms, and some of the next ones more than 16.7 ms.
-2. **Use the 40 KB of L2MEM better.** Hot blocks gain almost nothing there. Find
-   out which data of the core miss the cache most, and put those there instead.
-3. **Translate BIOS code**, for games that use much of it.
-4. **Audio events**: numbers 1 and 2 in the table of
+2. **Translate BIOS code**, for games that use much of it.
+3. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
    blocks are faster.
-5. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
-    (`--enable-non-contiguous-regions discards section`), with or without the JIT.
-6. **Test more games on the board**, over longer play. So far it was two games
+4. **Test more games on the board**, over longer play. So far it was two games
     there, 600 frames at a time.
 
 ## Known deviations
@@ -658,9 +686,9 @@ Older checksums on this page differ for two reasons, both removed:
   this at link time). Less than 1 KB is left; new hot code goes to upper
   RAM with `MGBA_HOT_HIGH`.
 - **Internal heap.** IWRAM (32 KB) must stay in internal RAM. Before a game
-  starts, about 85 KB of L2MEM are free in two parts of 45 and 32 KB. IWRAM
-  takes one, the JIT most of the other. While Super Mario Ball runs, about 11 KB
-  stay free (largest block 6 KB). The internal heap's free size also counts LP SRAM, which is too slow
+  starts, about 87 KB of L2MEM are free, the largest part 44 KB. IWRAM takes one
+  part, `struct GBACore` (33 KB) the other. While a game runs, about 6 KB
+  stay free (largest block 5 KB). The internal heap's free size also counts LP SRAM, which is too slow
   for hot data: allocate with `MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA`.
 - **PSRAM.** Plenty of space (14 MB free), but every access that misses the
   caches costs about 24 host cycles or more.

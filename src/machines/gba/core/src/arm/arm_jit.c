@@ -2974,20 +2974,16 @@ bool ARMJitInit(void) {
 			ARMJitDeinit();
 			return false;
 		}
-		// Before the game's own memory breaks it up, but the guest's IWRAM needs its place more
-		void* iwram = heap_caps_get_largest_free_block(FAST_CAPS) > GBA_SIZE_IWRAM + 128
-		                  ? heap_caps_malloc(GBA_SIZE_IWRAM + 128, FAST_CAPS)
-		                  : NULL;
+		// Before the game's own memory breaks it up; IWRAM has its place already
 		uint32_t room = (uint32_t)heap_caps_get_largest_free_block(FAST_CAPS);
 		uint32_t bytes = room > FAST_SPARE ? (room - FAST_SPARE) & ~63u : 0;
 		if (bytes > FAST_MAX) {
 			bytes = FAST_MAX;
 		}
-		if (iwram && bytes >= FAST_MIN) {
+		if (bytes >= FAST_MIN) {
 			s.fast = heap_caps_aligned_alloc(64, bytes, FAST_CAPS);
 			s.fastBytes = s.fast ? bytes : 0;
 		}
-		heap_caps_free(iwram);
 		printf("gba: translator, %lu KB of internal RAM for hot code\n", (unsigned long)(s.fastBytes >> 10));
 	}
 	g_arm_jit_stale = true;

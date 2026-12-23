@@ -100,6 +100,26 @@ static const char GBA_BASE_WAITSTATES_SEQ_32[16] = {0, 0, 5, 0, 0, 1, 1, 0, 5, 5
 static const char GBA_ROM_WAITSTATES[] = {4, 3, 2, 8};
 static const char GBA_ROM_WAITSTATES_SEQ[] = {2, 1, 4, 1, 8, 1};
 
+#ifdef MGBA_STANDALONE
+static void* s_iwram; // reserved for the next GBAMemoryInit()
+
+/* Retro_Metro: IWRAM is the memory that games use most, so nothing else may take
+ * its place in the internal RAM: call this before other large allocations.
+ * A failed heap_caps alloc aborts while HEAP_ABORT_WHEN_ALLOCATION_FAILS is on,
+ * so check first. MALLOC_CAP_DMA: not the slow LP SRAM (see anonymousMemoryMap()). */
+void GBAMemoryReserveIWRAM(void) {
+	const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+	if (!s_iwram && heap_caps_get_largest_free_block(caps) >= GBA_SIZE_IWRAM + 0x400) {
+		s_iwram = heap_caps_aligned_alloc(64, GBA_SIZE_IWRAM, caps);
+	}
+}
+
+void GBAMemoryReleaseIWRAM(void) {
+	heap_caps_free(s_iwram);
+	s_iwram = NULL;
+}
+#endif
+
 void GBAMemoryInit(struct GBA* gba) {
 	struct ARMCore* cpu = gba->cpu;
 #ifdef MGBA_ROM_CACHE
@@ -169,27 +189,18 @@ void GBAMemoryInit(struct GBA* gba) {
 	if (!gba->memory.wram) {
 		gba->memory.wram = anonymousMemoryMap(GBA_SIZE_EWRAM);
 	}
-	/* Retro_Metro: iwram is hot (ARM stack) so internal SRAM is preferred,
-	 * but a failed heap_caps alloc aborts the boot while
-	 * HEAP_ABORT_WHEN_ALLOCATION_FAILS is on — and anonymousMemoryMap()
-	 * would retry INTERNAL first anyway. Check the largest free block up
-	 * front and go straight to PSRAM when internal RAM can't fit it.
-	 * MALLOC_CAP_DMA: not the slow LP SRAM (see anonymousMemoryMap()). */
-	const uint32_t iwram_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
-	size_t iwram_free = heap_caps_get_largest_free_block(iwram_caps);
-	bool iwram_internal = iwram_free >= GBA_SIZE_IWRAM + 0x400;
-	if (iwram_internal) {
-		gba->memory.iwram = heap_caps_aligned_calloc(64, 1, GBA_SIZE_IWRAM, iwram_caps);
-		iwram_internal = gba->memory.iwram != NULL;
-	}
-	if (!gba->memory.iwram) {
+	GBAMemoryReserveIWRAM();
+	gba->memory.iwram = s_iwram;
+	s_iwram = NULL;
+	if (gba->memory.iwram) {
+		memset(gba->memory.iwram, 0, GBA_SIZE_IWRAM);
+	} else {
 		gba->memory.iwram = heap_caps_aligned_calloc(64, 1, GBA_SIZE_IWRAM, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+		printf("gba: no internal RAM for IWRAM\n");
 	}
 	if (!gba->memory.iwram) {
 		gba->memory.iwram = anonymousMemoryMap(GBA_SIZE_IWRAM);
 	}
-	printf("gba: iwram %s (largest internal block %u KB)\n", iwram_internal ? "internal" : "PSRAM",
-	       (unsigned)(iwram_free / 1024));
 #else
 	gba->memory.wram = anonymousMemoryMap(GBA_SIZE_EWRAM + GBA_SIZE_IWRAM);
 	gba->memory.iwram = &gba->memory.wram[GBA_SIZE_EWRAM >> 2];

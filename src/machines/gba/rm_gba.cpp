@@ -45,6 +45,8 @@ extern "C" {
 // core.c: set GBAVideo.frameskipCounter for exactly the next emulated frame
 // (1 = skip scanline drawing, 0 = draw). See gba_skip_video below.
 extern "C" void GBACoreSkipFrameDraw(struct mCore* core, int skip);
+extern "C" void GBACoreReserveMemory(void);  // the fast memory it needs, before anything else takes it
+extern "C" void GBACoreReleaseMemory(void);
 extern "C" const void* GBACoreLatestFrame(struct mCore* core);
 }
 
@@ -153,6 +155,7 @@ void cleanup_resources() {
 		s_core = nullptr;
 	}
 	s_save_vf = nullptr;  // owned and closed by core->deinit()
+	GBACoreReleaseMemory();
 	ARMJitDeinit();
 	rom_cache_deinit();
 	if (s_has_zip_rom) {
@@ -187,6 +190,7 @@ bool gba_start_file(const char* path, uint32_t sample_rate, const char* save_pat
 #ifdef MGBA_BLOCK_PROFILE
 	ARMBlockProfInit();  // before the ROM cache takes the free PSRAM
 #endif
+	GBACoreReserveMemory();
 	ARMJitInit();  // this too; the game runs without it as well
 
 #ifdef ESP_PLATFORM
