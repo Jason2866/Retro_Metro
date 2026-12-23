@@ -26,9 +26,9 @@ for other buttons in the games `--seed`.
 | test | compared |
 | --- | --- |
 | `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
-| `jumps`: pieces of code in four ROM pages, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed | the same as `cpu` |
+| `jumps`: pieces of code in four ROM pages, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed; then again with other code in some of the RAM, as after loading a state | the same as `cpu` |
 | `mixer`: the three mixer loops with random pitch, volume, addresses and event times, alone and called from translated code | registers, flags, time and RAM, native against interpreted |
-| games with random buttons, no BIOS file | save state, picture and all sound, every 10 frames |
+| games with random buttons, no BIOS file; states are loaded four times and the game is reset once | save state, picture and all sound, every 10 frames |
 
 Each game runs three times: in the pure interpreter without block cache and native
 mixer, translated (`normal`), and translated with little internal RAM and a small ROM
@@ -39,9 +39,9 @@ game the first frames that differ and the words of the save state are printed.
 If a program never ends, `RVLIMIT=<n> build/rvsim ...` stops it after n
 instructions and shows where it was.
 
-To see whether the tests notice anything, three faults were put in on purpose: a
-wrong carry, mixer events that come late, and links left pointing to code that is
-gone. Each made the run fail.
+To see whether the tests notice anything, four faults were put in on purpose: a
+wrong carry, mixer events that come late, links left pointing to code that is
+gone, and blocks kept although a state changed their code. Each made the run fail.
 
 ## What it does not check
 

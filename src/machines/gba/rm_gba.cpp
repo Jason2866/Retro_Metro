@@ -14,6 +14,7 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+#include <unistd.h>
 
 #ifdef ESP_PLATFORM
 #include <esp_heap_caps.h>
@@ -461,22 +462,25 @@ const char* gba_state_load_error(void) {
 bool gba_state_load(const char* path) {
 	s_state_error = nullptr;
 	if (!s_core || !path) return false;
-	FILE* fp = fopen(path, "rb");
-	if (!fp) return false;
+	// Not through a FILE's small buffer: that took 0.3 s
+	int fd = open(path, O_RDONLY);
+	if (fd < 0) return false;
 	size_t sz = s_core->stateSize(s_core);
 #ifdef ESP_PLATFORM
-	void* buf = heap_caps_malloc(sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+	void* buf = heap_caps_aligned_alloc(128, sz, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);  // whole cache lines, for DMA
 	if (!buf) buf = malloc(sz);
 #else
 	void* buf = malloc(sz);
 #endif
 	bool ok = false;
 	if (buf) {
-		ok = fread(buf, 1, sz, fp) == sz && s_core->loadState(s_core, buf);
+		size_t got = 0;
+		for (ssize_t n; got < sz && (n = read(fd, (uint8_t*)buf + got, sz - got)) > 0;) got += (size_t)n;
+		ok = got == sz && s_core->loadState(s_core, buf);
 		if (!ok) s_state_error = state_bios_error(buf);
 		free(buf);
 	}
-	fclose(fp);
+	close(fd);
 	return ok;
 }
 

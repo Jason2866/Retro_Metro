@@ -83,6 +83,7 @@ int main(int argc, char** argv) {
 
 	size_t size = core->stateSize(core);
 	void* state = malloc(size);
+	void* kept[2] = {malloc(size), malloc(size)}; // early in the game, and later
 	for (int f = 0; f < frames; f++) {
 		if (f % 7 == 0) {
 			seed = seed * 1103515245u + 12345;
@@ -90,6 +91,12 @@ int main(int argc, char** argv) {
 			if (seed >> 28 < 6) keys = f / 7 & 1 ? 8 : 1; // Start or A, to get into the game
 			core->setKeys(core, keys);
 		}
+		// Blocks stay when a state is loaded, except where it changes the code in RAM
+		if (f == 40) core->saveState(core, kept[0]);
+		if (f == 140) core->saveState(core, kept[1]);
+		if (f == 170 || f == 230) core->loadState(core, kept[0]);
+		if (f == 200 || f == 260) core->loadState(core, kept[1]);
+		if (f == 280) core->reset(core);
 		core->runFrame(core);
 		if (f == dump) {
 			core->saveState(core, state);

@@ -73,8 +73,9 @@ maps host PCs to firmware symbols.
 | JIT: branches between ROM pages without C, chip v1.0 | 10.07 → **9.84 ms** | 11.71 → **11.60 ms** |
 | JIT: larger block table, mixer called from translated code, chip v1.0 | 9.84 → **9.78 ms** | 11.60 → **11.64 ms** |
 | JIT: going on in the middle of a block after an event, exact events, chip v1.0 | 9.78 → **9.68 ms** | 11.64 → **11.50 ms** |
+| JIT: blocks stay when a state is loaded, chip v1.0 | 9.68 → **9.61 ms** | 11.50 → **11.45 ms** |
 
-The last five rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
+The last six rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
 don't compare them with the rows above, which are from the v0.1 board.
 
 *Super Mario Ball*, a slow game with the stereo mixer (chip v1.0, scripted play
@@ -88,13 +89,15 @@ from power-on to the first table, then 600 frames):
 | block table with four ways, cheaper emptying of the internal RAM | **11.54 ms** | 30.3 ms | **14.05 ms** |
 | native mixer called from translated code | **11.37 ms** | 29.8 ms | **13.96 ms** |
 | going on in the middle of a block after an event, exact events | **10.89 ms** | 28.9 ms | **13.70 ms** |
+| blocks stay when a state is loaded | **10.62 ms** | 15.2 ms | not measured |
 
-The worst frames in this table come right after the state is loaded. While the
-game runs, the worst one went from 21–23 ms to 15–18 ms (every 3rd frame drawn).
+Up to the last row the worst frames come right after the state is loaded, see
+[Loading a state](#loading-a-state). While the game runs, the worst one went from
+21–23 ms to 15–18 ms (every 3rd frame drawn).
 
 Machine, picture and sound are the same in all. The average is now below
-16.74 ms. In Spyro the worst frame has become longer with the JIT, from 14.3 to
-23.6 ms, see [What to do next](#what-to-do-next).
+16.74 ms. In Spyro the worst frame had become longer with the JIT, from 14.3 to
+23.6 ms. It is 12.7 ms now, except after the first load.
 
 The benchmark scene now runs faster than real time in both modes. That
 holds for this scene only. In the game, the main core also presents frames
@@ -523,13 +526,47 @@ sampling profiler, stubs in PSRAM):
 - Without hot blocks in internal RAM there are no such frames either, but both games
   take about 2 % longer.
 
+### Loading a state
+
+The first frames after loading a state were long for two reasons.
+
+**Everything was translated again.** Loading a state emptied the block table. Now
+only the blocks go whose code in RAM differs in the state
+(`ARMBlockCacheReplaceWRAM`). Everything in ROM stays, with its translation. A
+reset, another game and cartridges that switch their ROM still empty the table.
+
+If a game has just started, there is nothing to keep. Then many blocks
+that run once per frame got to 12 runs in the same frame. They now start counting
+at 0 to 7, depending on their address, which spreads the work. Larger spreads
+and more runs were no better.
+
+| Super Mario Ball, every 3rd frame drawn | before | now |
+| --- | --- | --- |
+| longest of the first 40 frames, blocks still there | 32 ms | **12.2 ms** |
+| nothing translated yet: frame 0 | 32 ms | 34 ms |
+| nothing translated yet: frame 11 | 23.4 ms | **14.1 ms** |
+
+**Reading from the SD card was slow.** The ROM is read in pages of 64 KB when the
+game first needs them, through the small buffer of a `FILE`. Now the card's
+driver writes straight into PSRAM, for ROM pages and for the state.
+
+| Spyro, first load after the start | before | now |
+| --- | --- | --- |
+| a ROM page | 49 ms | **7 ms** |
+| reading and loading the state | 296 ms | **62 ms** |
+| frame 0, which needs 15 pages | 759 ms | **127 ms** |
+| a frame during the game that needs one page | 60 ms | **17–18 ms** |
+
+The last row concerns every game, without loading a state too: wherever it gets to
+code or data for the first time.
+
 ### What to do next
 
 In this order. None of the gains have been measured.
 
-1. **The first frames after loading a state** (up to 32 ms). Nothing is translated
-   then: about 1800 blocks are built in the first frame, and in the 12th about 800
-   reach 12 runs at once, which takes 15 ms. A limit per frame would spread that.
+1. **Read ROM pages ahead.** Each first use of a page still costs 7 ms in the
+   middle of a frame. Games that fit into PSRAM could be read completely at the
+   start (about 1 s for 8 MB, an estimate) or little by little while they run.
 2. **Smaller code.** About 170 bytes per block on average. Memory accesses are
    the largest part: passing the PC to the stubs costs up to 8 bytes each. Fewer
    L2 misses follow: the counter for them is about 6 times that of the build

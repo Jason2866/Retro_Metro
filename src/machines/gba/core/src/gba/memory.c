@@ -2083,11 +2083,15 @@ void GBAMemorySerialize(const struct GBAMemory* memory, struct GBASerializedStat
 }
 
 void GBAMemoryDeserialize(struct GBAMemory* memory, const struct GBASerializedState* state) {
+#ifndef MGBA_DISABLE_BLOCKCACHE
+	if (memory->unl.type != GBA_UNL_CART_NONE) {
+		ARMBlockCacheFlush(); // the state may have switched the ROM
+	} else {
+		ARMBlockCacheReplaceWRAM(memory->wram, state->wram, memory->iwram, state->iwram);
+	}
+#endif
 	memcpy(memory->wram, state->wram, GBA_SIZE_EWRAM);
 	memcpy(memory->iwram, state->iwram, GBA_SIZE_IWRAM);
-#ifndef MGBA_DISABLE_BLOCKCACHE
-	ARMBlockCacheFlush();
-#endif
 }
 
 void _pristineCow(struct GBA* gba) {

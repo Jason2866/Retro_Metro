@@ -61,6 +61,8 @@ static struct {
 	uint32_t random;    // for the time to the next event...
 	uint32_t longest;   // up to this (0: 300)...
 	int32_t interval;   // ...unless this is set
+	int32_t due;        // when, in cycles
+	int32_t before;     // cycles since the last event, up to a stop without one
 	int32_t time_left;
 	uint32_t program;   // address; it ends when the PC gets out of there
 	uint32_t bytes;
@@ -69,11 +71,21 @@ static struct {
 
 static void on_event(struct ARMCore* c) {
 	if (s_run.stopped) return;
+	if (c->cycles < s_run.due && !c->halted) {
+		// Only a store to a page that is marked as code. Which ones are depends on
+		// the blocks from before, and the guest can't tell.
+		s_run.due -= c->cycles;
+		s_run.time_left -= c->cycles;
+		s_run.before += c->cycles;
+		c->cycles = 0;
+		c->nextEvent = s_run.due;
+		return;
+	}
 	if (s_events < MAX_EVENTS) {
 		uint32_t* l = s_log[s_events++];
 		memcpy(l, c->gprs, 16 * 4);
 		l[16] = c->cpsr.packed;
-		l[17] = (uint32_t)c->cycles;
+		l[17] = (uint32_t)(s_run.before + c->cycles);
 		l[18] = gba->memory.lastPrefetchedPc;
 		l[19] = gba->lastJump;
 	}
@@ -89,8 +101,14 @@ static void on_event(struct ARMCore* c) {
 		uint32_t longest = next(&s_run.random) & 7 ? (s_run.longest ? s_run.longest : 300) : 12;
 		c->nextEvent = 1 + (int32_t)(next(&s_run.random) % longest);
 	}
+	s_run.due = c->nextEvent;
+	s_run.before = 0;
 	if (s_run.time_left < 0 || (uint32_t)c->gprs[ARM_PC] - s_run.program >= s_run.bytes) s_run.stopped = true;
 }
+
+// Programs that overwrite themselves get to the BIOS with any numbers, and it may
+// be busy for hours with them
+static void on_swi(struct ARMCore* c, int immediate) {}
 
 static void on_breakpoint(struct ARMCore* c, int immediate) {
 	s_run.stopped = true;
@@ -120,6 +138,7 @@ static void start_cpu(uint32_t pc) {
 	cpu->prefetch[1] = 0;
 	cpu->cycles = 0;
 	s_run.stopped = false;
+	s_run.before = 0;
 	s_events = 0;
 }
 
@@ -355,7 +374,11 @@ static uint32_t* host(uint32_t address) {
 	}
 }
 
-static void run_program(uint32_t test, uint32_t address, uint16_t waitcnt) {
+// `loaded`: the RAM comes as from a saved state, and blocks from before may stay
+static void run_program(uint32_t test, uint32_t address, uint16_t waitcnt, bool loaded) {
+	static uint8_t before_iwram[GBA_SIZE_IWRAM], before_ewram[GBA_SIZE_EWRAM];
+	memcpy(before_iwram, gba->memory.iwram, sizeof(before_iwram));
+	memcpy(before_ewram, gba->memory.wram, sizeof(before_ewram));
 	GBAAdjustWaitstates(gba, waitcnt);
 	memcpy(gba->memory.iwram, s_iwram, sizeof(s_iwram));
 	memset(gba->memory.wram, 0, GBA_SIZE_EWRAM);
@@ -372,14 +395,18 @@ static void run_program(uint32_t test, uint32_t address, uint16_t waitcnt) {
 	} else {
 		memcpy(host(address), s_program, sizeof(s_program));
 	}
-	ARMBlockCacheFlush();
+	if (loaded) {
+		ARMBlockCacheReplaceWRAM(before_ewram, gba->memory.wram, before_iwram, gba->memory.iwram);
+	} else {
+		ARMBlockCacheFlush();
+	}
 
 	seed(test, 0x5BD1E995);
 	for (int i = 0; i < 15; i++) cpu->gprs[i] = (int32_t)(one_in(3) ? below(300) : any32());
 	uint32_t flags = any32() & 3;
 	start_cpu(address);
 	cpu->cpsr.flags = flags << 4; // C and V: the JIT has no place for N and Z at once
-	cpu->nextEvent = 37;
+	cpu->nextEvent = s_run.due = 37;
 	s_run.random = s_random | 1;
 	s_run.interval = 0;
 	s_run.time_left = 40000;
@@ -414,41 +441,63 @@ static int test_cpu(uint32_t first, uint32_t count) {
 		bases[3] = 0x02006000;
 		bases[4] = one_in(6) ? 0x02007800 : 0x03006800;
 
-		ARMJitDeinit();
-		run_program(test, address, waitcnt);
-		unsigned ref_events = s_events;
-		memcpy(s_ref, s_log, sizeof(s_ref));
-		memcpy(s_ref_iwram, gba->memory.iwram, sizeof(s_ref_iwram));
-		memcpy(s_ref_ewram, gba->memory.wram, sizeof(s_ref_ewram));
-		if (!ARMJitInit()) {
-			puts("no memory for the JIT");
-			return 1;
-		}
-		run_program(test, address, waitcnt);
-		events += s_events;
-
-		unsigned same = 0;
-		while (same < s_events && same < ref_events && !memcmp(s_log[same], s_ref[same], sizeof(s_ref[0]))) same++;
-		bool ram = !memcmp(s_ref_iwram, gba->memory.iwram, sizeof(s_ref_iwram)) &&
-		           !memcmp(s_ref_ewram, gba->memory.wram, sizeof(s_ref_ewram));
-		if (same == s_events && same == ref_events && ram) continue;
-		failures++;
-		printf("%s %lu: %s at %08lx, WAITCNT %04x: event %u of %u (interpreter: %u)%s\n", s_jumps ? "jumps" : "cpu", (unsigned long)test,
-		       thumb ? "Thumb" : "ARM", (unsigned long)address, waitcnt, same, s_events, ref_events,
-		       ram ? "" : ", RAM differs");
-		if (same < s_events && same < ref_events) print_differences(s_ref[same], s_log[same], NOTED);
-		if (same) printf("  the event before was at pc %08lx\n", (unsigned long)s_ref[same - 1][ARM_PC]);
-		if (failures == 1) {
-			printf("  program:");
-			const uint32_t* words = s_jumps ? s_pieces[0] : s_program;
-			for (unsigned i = 0; i < (s_jumps ? PIECES * PIECE_WORDS : s_words); i++) {
-				printf(" %08lx", (unsigned long)words[i]);
+		// For jumps the second pass goes on with other code in some of the RAM, as
+		// after loading a state
+		for (int pass = 0; pass <= s_jumps; pass++) {
+			static uint32_t first_pieces[PIECES][PIECE_WORDS], new_pieces[PIECES][PIECE_WORDS];
+			if (pass) {
+				memcpy(first_pieces, s_pieces, sizeof(s_pieces));
+				seed(test, 3);
+				make_pieces();
+				for (unsigned i = 0; i < PIECES; i++) {
+					if (s_places[i] >= 0x08000000 || one_in(2))
+						memcpy(s_pieces[i], first_pieces[i], sizeof(s_pieces[i]));
+				}
+				memcpy(new_pieces, s_pieces, sizeof(s_pieces));
 			}
-			printf("\n");
+			ARMJitDeinit();
+			run_program(test, address, waitcnt, false);
+			unsigned ref_events = s_events;
+			memcpy(s_ref, s_log, sizeof(s_ref));
+			memcpy(s_ref_iwram, gba->memory.iwram, sizeof(s_ref_iwram));
+			memcpy(s_ref_ewram, gba->memory.wram, sizeof(s_ref_ewram));
+			if (!ARMJitInit()) {
+				puts("no memory for the JIT");
+				return 1;
+			}
+			if (pass) {
+				memcpy(s_pieces, first_pieces, sizeof(s_pieces));
+				run_program(test, address, waitcnt, false);
+				memcpy(s_pieces, new_pieces, sizeof(s_pieces));
+			}
+			run_program(test, address, waitcnt, pass);
+			events += s_events;
+
+			unsigned same = 0;
+			while (same < s_events && same < ref_events && !memcmp(s_log[same], s_ref[same], sizeof(s_ref[0]))) same++;
+			bool ram = !memcmp(s_ref_iwram, gba->memory.iwram, sizeof(s_ref_iwram)) &&
+			           !memcmp(s_ref_ewram, gba->memory.wram, sizeof(s_ref_ewram));
+			if (same == s_events && same == ref_events && ram) continue;
+			failures++;
+			printf("%s %lu: %s at %08lx, WAITCNT %04x: event %u of %u (interpreter: %u)%s%s\n",
+			       s_jumps ? "jumps" : "cpu", (unsigned long)test, thumb ? "Thumb" : "ARM", (unsigned long)address,
+			       waitcnt, same, s_events, ref_events, ram ? "" : ", RAM differs",
+			       pass ? ", after loading other code" : "");
+			if (same < s_events && same < ref_events) print_differences(s_ref[same], s_log[same], NOTED);
+			if (same) printf("  the event before was at pc %08lx\n", (unsigned long)s_ref[same - 1][ARM_PC]);
+			if (failures == 1) {
+				printf("  program:");
+				const uint32_t* words = s_jumps ? s_pieces[0] : s_program;
+				for (unsigned i = 0; i < (s_jumps ? PIECES * PIECE_WORDS : s_words); i++) {
+					printf(" %08lx", (unsigned long)words[i]);
+				}
+				printf("\n");
+			}
+			break;
 		}
 	}
-	printf("%s %lu to %lu: %d wrong, %lu events compared\n", s_jumps ? "jumps" : "cpu", (unsigned long)first, (unsigned long)(first + count - 1),
-	       failures, events);
+	printf("%s %lu to %lu: %d wrong, %lu events compared\n", s_jumps ? "jumps" : "cpu", (unsigned long)first,
+	       (unsigned long)(first + count - 1), failures, events);
 	return failures;
 }
 
@@ -495,7 +544,8 @@ static void place_loop(unsigned kind, uint32_t code, uint32_t distance, const ui
 		at[1] = code + ble * 4 + 8 + (uint32_t)((int32_t)(loop[ble] << 8) >> 6);
 	}
 	for (int i = 0; i < 2; i++) {
-		if (at[i]) *host(at[i]) = end[i] == BREAKPOINT ? BREAKPOINT : 0xEA000000 | ((end[i] - at[i] - 8) >> 2 & 0xFFFFFF);
+		if (at[i])
+			*host(at[i]) = end[i] == BREAKPOINT ? BREAKPOINT : 0xEA000000 | ((end[i] - at[i] - 8) >> 2 & 0xFFFFFF);
 	}
 }
 
@@ -534,7 +584,7 @@ static bool test_called(uint32_t test, unsigned kind, uint32_t code, uint32_t di
 		memcpy(cpu->gprs, start, 15 * 4);
 		cpu->gprs[ARM_SP] = DATA;
 		start_cpu(CALLER);
-		cpu->nextEvent = 100;
+		cpu->nextEvent = s_run.due = 100;
 		s_run.random = test * 2 + 1;
 		s_run.longest = test & 8 ? 3000 : 600;
 		s_run.interval = 0;
@@ -594,7 +644,7 @@ static int test_mixer(uint32_t first, uint32_t count) {
 			ARMBlockCacheFlush();
 			memcpy(cpu->gprs, start, sizeof(start));
 			start_cpu(code);
-			cpu->nextEvent = interval;
+			cpu->nextEvent = s_run.due = interval;
 			s_run.interval = interval;
 			s_run.time_left = 0x7FFFFFF;
 			s_run.program = 0x03001F00;
@@ -653,6 +703,8 @@ int main(int argc, char** argv) {
 	rom = gba->memory.rom;
 	cpu->irqh.processEvents = on_event;
 	cpu->irqh.bkpt32 = on_breakpoint;
+	cpu->irqh.swi16 = on_swi;
+	cpu->irqh.swi32 = on_swi;
 	s_jumps = !strcmp(argv[0], "jumps");
 	int (*test)(uint32_t, uint32_t) = strcmp(argv[0], "mixer") ? test_cpu : test_mixer;
 	return test((uint32_t)atoi(argv[1]), (uint32_t)atoi(argv[2])) ? 1 : 0;

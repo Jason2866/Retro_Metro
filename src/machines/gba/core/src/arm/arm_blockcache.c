@@ -242,6 +242,14 @@ static inline uint32_t bc_hash(uint32_t pc, enum ExecutionMode mode) {
 	return x & BC_SET_MASK;
 }
 
+#ifdef MGBA_JIT
+// Where a block starts to count its runs. Much of a game runs once per frame: if
+// all of it started at 0, all of it would be translated in the same frame.
+static inline uint32_t bc_cold(uint32_t tag) {
+	return (tag * 0x9E3779B1u) >> 29;
+}
+#endif
+
 static inline bool bc_is_cacheable_region(uint32_t region) {
 	return region == GBA_REGION_BIOS || region == GBA_REGION_EWRAM || region == GBA_REGION_IWRAM ||
 	       (region >= GBA_REGION_ROM0 && region <= GBA_REGION_ROM2_EX);
@@ -376,6 +384,26 @@ void ARMBlockCacheInvalidateWRAM(uint32_t bit) {
 	if (s_bc.cpu) {
 		s_bc.cpu->nextEvent = s_bc.cpu->cycles;
 	}
+}
+
+void ARMBlockCacheReplaceWRAM(const void* ewram, const void* newEwram, const void* iwram, const void* newIwram) {
+	// No guest code is running: the next event is the state's
+	int32_t next_event = s_bc.cpu ? s_bc.cpu->nextEvent : 0;
+	for (uint32_t bit = 0; bit < 4608u; ++bit) {
+		if (!(g_arm_bc_wram_pages[bit >> 5] >> (bit & 31u) & 1u)) {
+			continue;
+		}
+		size_t at = (bit < 4096u ? bit : bit - 4096u) * 64u;
+		const uint8_t* from = bit < 4096u ? ewram : iwram;
+		const uint8_t* to = bit < 4096u ? newEwram : newIwram;
+		if (memcmp(from + at, to + at, 64u)) {
+			ARMBlockCacheInvalidateWRAM(bit);
+		}
+	}
+	if (s_bc.cpu) {
+		s_bc.cpu->nextEvent = next_event;
+	}
+	s_bc.event_tag = 0;
 }
 
 static inline void bc_encode_thumb(ARMBlockInsn* out, uint16_t op, uint32_t cur_pc) {
@@ -535,6 +563,7 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
 	}
 	uint32_t code = 0;
 #ifdef MGBA_JIT
+	code = bc_cold(tag);
 	if (hdr->tag == tag && hdr->gone && !(hdr->is_wram && (uint16_t)hdr->epoch != s_page_gen[hdr->epoch >> 16])) {
 		code = hdr->code;
 	}
@@ -738,7 +767,7 @@ static __attribute__((noinline)) void bc_drop_code(struct ARMCore* cpu) {
 		if (s_table[i].gone) {
 			memset(&s_table[i], 0, sizeof(s_table[i]));
 		}
-		s_table[i].code = 0;
+		s_table[i].code = s_table[i].native ? 0 : bc_cold(s_table[i].tag);
 		s_table[i].due = 0;
 	}
 	ARMJitRestart(cpu);

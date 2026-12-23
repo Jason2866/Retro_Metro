@@ -22,6 +22,10 @@ void ARMBlockCacheRunLoop(struct ARMCore* cpu);
 void ARMBlockCacheFlush(void);
 // ARMReset: flushes, and notes the CPU whose blocks a code write must end.
 void ARMBlockCacheReset(struct ARMCore* cpu);
+// A saved state is about to replace the RAM, between two frames. Only the blocks
+// whose code differs there go; what a game keeps in ROM or has in RAM all the
+// time stays, translated too.
+void ARMBlockCacheReplaceWRAM(const void* ewram, const void* newEwram, const void* iwram, const void* newIwram);
 
 // Fast-path WRAM invalidation hook called on stores to EWRAM (0x02xxxxxx) or
 // IWRAM (0x03xxxxxx). Inline bitmap check keeps normal data writes ~free.

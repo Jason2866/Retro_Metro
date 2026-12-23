@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
@@ -43,6 +44,24 @@ static IRAM_ATTR uint32_t evict_lru_slot(void) {
 	return oldest_slot;
 }
 
+// Past the FILE's buffer: straight into PSRAM, in one transfer for each part of the
+// file that is in one piece. Through the buffer a page took 49 ms.
+static size_t read_at(FILE* fp, long offset, uint8_t* dst, size_t bytes) {
+	int fd = fileno(fp);
+	size_t got = 0;
+	if (lseek(fd, offset, SEEK_SET) != offset) {
+		return 0;
+	}
+	while (got < bytes) {
+		ssize_t n = read(fd, dst + got, bytes - got);
+		if (n <= 0) {
+			break;
+		}
+		got += (size_t)n;
+	}
+	return got;
+}
+
 static uint32_t IRAM_ATTR load_page(uint32_t page_idx) {
 	uint32_t slot = evict_lru_slot();
 	uint16_t old_page = s_cache.slot_to_page[slot];
@@ -60,8 +79,7 @@ static uint32_t IRAM_ATTR load_page(uint32_t page_idx) {
 		want = (long)(s_cache.rom_size - offset);
 	}
 	uint8_t* dst = (uint8_t*)s_cache.base + (size_t)slot * ROM_CACHE_PAGE_SIZE;
-	fseek(fp, offset, SEEK_SET);
-	size_t got = fread(dst, 1, (size_t)want, fp);
+	size_t got = read_at(fp, offset, dst, (size_t)want);
 	if ((long)got < want) {
 		ESP_LOGE(TAG, "page %u: short read (%u of %ld)", (unsigned)page_idx, (unsigned)got, want);
 		memset(dst + got, 0xFF, (size_t)((long)ROM_CACHE_PAGE_SIZE - (long)got));
@@ -168,7 +186,8 @@ bool rom_cache_init(const char* path, size_t cache_bytes) {
 	}
 
 	ESP_LOGW(TAG, "alloc cache buffer: %u KiB in PSRAM", (unsigned)(cache_bytes / 1024));
-	void* base = heap_caps_aligned_alloc(64, cache_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+	// On whole cache lines, for the SD card's DMA
+	void* base = heap_caps_aligned_alloc(128, cache_bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 	if (!base) {
 		ESP_LOGE(TAG, "cache buffer alloc failed: %u bytes", (unsigned)cache_bytes);
 		fclose(fp);
@@ -223,9 +242,8 @@ bool rom_cache_init(const char* path, size_t cache_bytes) {
 	g_rom_cache_check_mask = 0xFFFFFFFFu;
 
 	// Pin page 0 into slot 0 (cartridge header / vectors / mGBA init reads).
-	fseek(fp, 0, SEEK_SET);
 	long want0 = ROM_CACHE_PAGE_SIZE < (size_t)size ? ROM_CACHE_PAGE_SIZE : size;
-	fread((uint8_t*)base, 1, (size_t)want0, fp);
+	read_at(fp, 0, base, (size_t)want0);
 	if ((size_t)want0 < ROM_CACHE_PAGE_SIZE) {
 		memset((uint8_t*)base + want0, 0xFF, ROM_CACHE_PAGE_SIZE - want0);
 	}
