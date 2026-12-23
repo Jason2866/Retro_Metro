@@ -39,9 +39,11 @@ extern uint32_t g_rom_cache_check_mask;
 #endif
 
 #define BC_MAX_BLOCK_LEN 16u
-#define BC_POOL_CAP 32768u
+#define BC_POOL_CAP 65536u // as far as a header's offset reaches
 #define BC_SETS 8192u
-#define BC_WAYS 2u  // the newest block of a set first
+// The newest block of a set first. Games use up to 12000 blocks within seconds;
+// with two ways, blocks that ran in every frame pushed each other out.
+#define BC_WAYS 4u
 #define BC_SET_MASK (BC_SETS - 1u)
 
 typedef struct {
@@ -70,6 +72,7 @@ typedef struct {
 #define BC_NO_CODE 255u // can't be translated
 _Static_assert(sizeof(ARMBlockHeader) == ARM_JIT_HEADER_BYTES, "header layout");
 _Static_assert(offsetof(ARMBlockHeader, code) == ARM_JIT_HEADER_CODE, "header layout");
+_Static_assert(BC_SETS == ARM_JIT_SETS && BC_WAYS == ARM_JIT_WAYS, "table layout");
 _Static_assert(BC_NO_CODE < ARM_JIT_CODE_MIN, "code or count");
 #endif
 
@@ -77,7 +80,7 @@ _Static_assert(BC_NO_CODE < ARM_JIT_CODE_MIN, "code or count");
 // Kept in internal DRAM so GBAStore* never touches PSRAM on normal data writes.
 uint32_t g_arm_bc_wram_pages[144];
 
-// In PSRAM (448 KiB): a game runs through thousands of blocks every second.
+// In PSRAM (1 MiB): a game runs through thousands of blocks every second.
 // The ones in use stay in the L1 and L2 caches; what doesn't fit costs a cache
 // miss there, far less than decoding the block again.
 static BC_LARGE ARMBlockInsn s_pool[BC_POOL_CAP];
@@ -484,18 +487,33 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
 
 	// A block that was invalidated (code written to WRAM) takes its old place
 	// in the set, and in the pool if it still fits. A new one goes first in
-	// its set; the one there moves second, the second one is dropped.
+	// its set, and the others move back. The last one is dropped, but rather
+	// one that isn't translated.
 	uint32_t tag = (start_pc & ~1u) | (uint32_t)mode | plain;
 	ARMBlockHeader* ways = &s_table[bc_hash(tag & ~1u, mode) * BC_WAYS];
 	ARMBlockHeader* hdr = ways;
-	if (ways[1].count && ways[1].tag == tag) {
-		hdr = &ways[1];
-	} else if (ways[0].count && ways[0].tag != tag) {
+	uint32_t way = 0;
+	while (way < BC_WAYS && !(ways[way].count && ways[way].tag == tag)) {
+		++way;
+	}
+	if (way < BC_WAYS) {
+		hdr = &ways[way];
+	} else {
+		uint32_t drop = BC_WAYS - 1u;
 #ifdef MGBA_JIT
-		// Rather drop a block that isn't translated
-		if (ways[1].code < ARM_JIT_CODE_MIN || ways[0].code >= ARM_JIT_CODE_MIN)
+		while (drop && ways[drop].code >= ARM_JIT_CODE_MIN) {
+			--drop;
+		}
+		if (ways[drop].code >= ARM_JIT_CODE_MIN) {
+			drop = BC_WAYS - 1u;
+		}
 #endif
-			ways[1] = ways[0];
+		for (uint32_t i = 0; i < drop; ++i) {
+			if (!ways[i].count) {
+				drop = i;
+			}
+		}
+		memmove(&ways[1], &ways[0], drop * sizeof(*ways));
 	}
 	uint32_t code = 0;
 #ifdef MGBA_JIT
@@ -661,16 +679,29 @@ static inline bool bc_miss(const ARMBlockHeader* hdr, uint32_t tag) {
 
 static inline const ARMBlockHeader* bc_find(uint32_t tag) {
 	const ARMBlockHeader* hdr = &s_table[bc_hash(tag & ~1u, (enum ExecutionMode)(tag & 1u)) * BC_WAYS];
-	if (bc_miss(hdr, tag) && (++hdr, bc_miss(hdr, tag))) {
-		return NULL;
+	for (uint32_t i = 0; i < BC_WAYS; ++i, ++hdr) {
+		if (!bc_miss(hdr, tag)) {
+			return hdr;
+		}
 	}
-	return hdr;
+	return NULL;
 }
 
 #ifdef MGBA_JIT
 uint32_t ARMBlockCacheFindCode(uint32_t tag) {
 	const ARMBlockHeader* hdr = bc_find(tag);
 	return hdr && hdr->code >= ARM_JIT_CODE_MIN ? hdr->code : 0;
+}
+
+// The block loses its place in internal RAM
+void ARMBlockCacheSetSlow(uint32_t tag, uint32_t fast, uint32_t slow) {
+	ARMBlockHeader* hdr = &s_table[bc_hash(tag & ~1u, (enum ExecutionMode)(tag & 1u)) * BC_WAYS];
+	for (uint32_t i = 0; i < BC_WAYS; ++i, ++hdr) {
+		if (hdr->tag == tag && hdr->code == fast) {
+			hdr->code = slow;
+			hdr->due = 0;
+		}
+	}
 }
 
 // Out of the way of the run loop: see bc_build_block()
@@ -735,12 +766,6 @@ static __attribute__((noinline)) void bc_sample(struct ARMCore* cpu, uint32_t ta
 		if (!empty) {
 			return;
 		}
-		for (uint32_t i = 0; i < BC_SETS * BC_WAYS; ++i) {
-			if (s_table[i].code >= ARM_JIT_CODE_MIN && ARMJitIsFast(s_table[i].code)) {
-				s_table[i].code = ARMJitSlowCode(s_table[i].code);
-			}
-			s_table[i].due = 0;
-		}
 		ARMJitEmptyFast();
 		return;
 	}
@@ -759,18 +784,24 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 		uint32_t start_pc = (cpu->gprs[ARM_PC] - step) & ~(step - 1u);
 		uint32_t tag = start_pc | (uint32_t)mode;
 
-		uint32_t set = bc_hash(start_pc, mode);
-		const ARMBlockHeader* hdr = &s_table[set * BC_WAYS];
-
-		// The first way, and only if that misses the second.
-		if (__builtin_expect(bc_miss(hdr, tag), 0) && (++hdr, bc_miss(hdr, tag))) {
 #ifdef MGBA_BLOCK_PROFILE
-			if (!hdr[-1].count && !hdr[0].count) {
-				BP_COUNT(miss_cold);
-			} else if (hdr[-1].tag != tag && hdr[0].tag != tag) {
+		uint32_t set = bc_hash(start_pc, mode);
+#endif
+		const ARMBlockHeader* hdr = bc_find(tag);
+		if (__builtin_expect(!hdr, 0)) {
+#ifdef MGBA_BLOCK_PROFILE
+			uint32_t used = 0, same = 0;
+			for (uint32_t i = 0; i < BC_WAYS; ++i) {
+				const ARMBlockHeader* way = &s_table[set * BC_WAYS + i];
+				used += way->count != 0;
+				same += way->count && way->tag == tag;
+			}
+			if (same) {
+				BP_COUNT(miss_stale);
+			} else if (used == BC_WAYS) {
 				BP_COUNT(miss_conflict);
 			} else {
-				BP_COUNT(miss_stale);
+				BP_COUNT(miss_cold);
 			}
 #endif
 			BP_BUILD_BEGIN();

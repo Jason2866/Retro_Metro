@@ -60,11 +60,10 @@ void ARMJitRestart(struct ARMCore* cpu);
 uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, uint32_t slow);
 
 // The part in internal RAM: is this code there, is there room, its version in
-// PSRAM, and back to that for all (the block table has to follow first).
+// PSRAM, and back to that for all.
 bool ARMJitIsFast(uint32_t code);
 bool ARMJitHasFast(void);
 bool ARMJitFastFull(void);
-uint32_t ARMJitSlowCode(uint32_t code);
 void ARMJitEmptyFast(void);
 
 extern struct ARMJitStats {
@@ -79,8 +78,11 @@ extern const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t
 extern const void* const g_arm_bc_table;
 #define ARM_JIT_HEADER_BYTES 16
 #define ARM_JIT_HEADER_CODE 12
+#define ARM_JIT_SETS 8192
+#define ARM_JIT_WAYS 4
 #define ARM_JIT_CODE_MIN 256u // smaller values in the header's code field are no code
 uint32_t ARMBlockCacheFindCode(uint32_t tag);
+void ARMBlockCacheSetSlow(uint32_t tag, uint32_t fast, uint32_t slow);
 #else
 static inline void ARMJitInvalidate(void) {}
 #endif

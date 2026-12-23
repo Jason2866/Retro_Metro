@@ -87,10 +87,14 @@ from power-on to the first table, then 600 frames):
 | block cache only | 22.05 ms | 32.1 ms | 23.59 ms |
 | JIT and stereo mixer | **12.71 ms** | 29.9 ms | **14.41 ms** |
 | branches between ROM pages without C | **11.63 ms** | 29.1 ms | **14.03 ms** |
+| block table with four ways, cheaper emptying of the internal RAM | **11.54 ms** | 30.3 ms | **14.05 ms** |
+
+The worst frames in this table come right after the state is loaded. While the
+game runs, the worst one went from 21–23 ms to 15–18 ms (every 3rd frame drawn).
 
 Machine, picture and sound are the same in all. The average is now below
-16.74 ms, single frames are not. In Spyro the worst frame even went from
-14.3 to 20.4 ms, see [What to do next](#what-to-do-next).
+16.74 ms. In Spyro the worst frame has become longer with the JIT, from 14.3 to
+23.6 ms, see [What to do next](#what-to-do-next).
 
 The benchmark scene now runs faster than real time in both modes. That
 holds for this scene only. In the game, the main core also presents frames
@@ -482,38 +486,59 @@ sampling profiler, stubs in PSRAM):
 | blocks interpreted | 532 |
 | stops because an event is due | 293 |
 | stops although no event is due yet (the check is for a whole run) | 230 |
-| blocks built again | 86 |
+| blocks built again | 86, now about 0.2 |
+
+**Why blocks were built again**
+
+- The table was too small. Super Mario Ball runs through 10300 different blocks in
+  10 seconds, Fire Emblem through 12400 in 20. With 8192 sets of two, 1310 of
+  the 10300 had no place.
+- Three blocks in one set pushed each other out in every frame. Each time they
+  lost their count of runs, so they were never translated.
+- A better hash function hardly helps: the best of 11 left 1139 without a place.
+  With four ways it is 61.
+- The instruction pool was too small as well. Each time it was full, all blocks
+  that weren't translated were dropped. It has twice the size now.
+- Both together take 512 KB more PSRAM. The average hardly changed (the first 600
+  frames after the start: 11.55 to 11.15 ms).
+
+**Why single frames took 21–23 ms**
+
+- Each of them was a frame in which the internal RAM for hot blocks was emptied, every
+  5 seconds or so. That searched the whole block table and all links in PSRAM and
+  took 7–11 ms.
+- Now only the links that lead to internal RAM are noted, and the blocks there know
+  their tag: 1.3–1.8 ms.
+- Without hot blocks in internal RAM there are no such frames either, but both games
+  take about 2 % longer.
 
 ### What to do next
 
 In this order. None of the gains have been measured.
 
-1. **Find out why 86 blocks are built again in every frame.** There should be
-   almost none after the start. Candidates: two blocks pushing each other out of
-   a set, or data next to code in IWRAM.
-2. **Fewer stops and shorter ways back.** After a stop the interpreter finishes
+1. **Fewer stops and shorter ways back.** After a stop the interpreter finishes
    the block. A second entry in the middle of the block, or checks for shorter
    runs, would avoid that. Most of these stops are at the mixer
    (`0x030061a4`–`0x030061fc`).
-3. **Call the native mixer from translated code** instead of through the run loop
+2. **Call the native mixer from translated code** instead of through the run loop
    (135 per frame).
-4. **Worst frames** (20 ms in Spyro, 30 ms in Super Mario Ball). Probably many
-   new blocks translated in one frame. Measure first; then a limit per frame,
-   publishing several blocks at once, or a higher count before translating.
-5. **Smaller code.** About 170 bytes per block on average. Memory accesses are
+3. **The first frames after loading a state** (up to 32 ms). Nothing is translated
+   then: about 1800 blocks are built in the first frame, and in the 12th about 800
+   reach 12 runs at once, which takes 15 ms. A limit per frame would spread that.
+4. **Smaller code.** About 170 bytes per block on average. Memory accesses are
    the largest part: passing the PC to the stubs costs up to 8 bytes each. Fewer
    L2 misses follow: the counter for them is about 6 times that of the build
    without JIT.
-6. **Settle the placement of stubs and blocks** once 1–3 are done, with the table
+5. **Settle the placement of stubs and blocks** once 1 and 2 are done, with the table
    above. Then also test `CONFIG_CACHE_L2_CACHE_128KB`, which gives 128 KB more
    L2MEM but slows down everything else in PSRAM and flash.
-7. **Translate BIOS code**, for games that use much of it.
-8. **Audio events**: numbers 1 and 2 in the table of
+6. **Translate BIOS code**, for games that use much of it.
+7. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
    blocks are faster.
-9. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
+8. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
     (`--enable-non-contiguous-regions discards section`), with or without the JIT.
-10. **Test more games on the board**, over longer play. So far it was two games
+9. **Test more games on the board**, over longer play. So far it was two games
     there, 600 frames at a time.
 
 ## Known deviations

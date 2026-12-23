@@ -62,6 +62,7 @@ extern uint32_t g_rom_cache_fast_mask;
 // Not the RTC memory, which is internal as well, but slow
 #define FAST_CAPS (MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT)
 #define MAX_SLOTS 32768u
+#define FAST_SLOTS (FAST_MAX / 12) // a link is a jump and two words
 
 // Code: 16 or 32 bits each
 typedef uint32_t __attribute__((aligned(2), may_alias)) insn_t;
@@ -71,6 +72,7 @@ struct FastBlock {
 	insn_t* slow;    // its first version, which now sends its callers here
 	uint32_t old[2]; // what that began with
 	uint32_t bytes;  // from here to the next one
+	uint32_t tag;
 };
 
 enum {
@@ -113,8 +115,9 @@ static struct {
 	uint32_t bytes;
 	insn_t* next;
 	insn_t* limit;
-	uint32_t* slots; // where links to other blocks keep their targets
-	uint32_t nSlots;
+	uint32_t nSlots;   // links to other blocks from PSRAM
+	uint32_t* links;   // those of them that lead to internal RAM
+	uint32_t* linksEnd;
 	uint8_t* fast;   // internal RAM: the stubs, then blocks
 	uint32_t fastBytes;
 	uint8_t* fastStart;
@@ -829,21 +832,44 @@ static void emitDispatch(bool link, bool self) {
 	ANDI(T1, A0, 1);
 	SLLI(T1, T1, 7);
 	XOR(T0, T0, T1);
-	SLLI(T0, T0, 19);
-	SRLI(T0, T0, 19 - 5); // 8192 sets of two headers
+	_Static_assert(ARM_JIT_SETS == 1 << 13 && ARM_JIT_WAYS * ARM_JIT_HEADER_BYTES == 1 << 6, "table layout");
+	SLLI(T0, T0, 32 - 13);
+	SRLI(T0, T0, 32 - 13 - 6);
 	li(T1, (uint32_t)(uintptr_t)g_arm_bc_table);
 	ADD(T0, T0, T1);
-	LW(T1, 0, T0);
-	insn_t* first = br(BEQ, T1, A0);
-	ADDI(T0, T0, ARM_JIT_HEADER_BYTES);
-	LW(T1, 0, T0);
-	insn_t* none = br(BNE, T1, A0);
-	here(first);
+	insn_t* found[ARM_JIT_WAYS - 1];
+	insn_t* none = NULL;
+	for (int i = 0; i < ARM_JIT_WAYS; ++i) {
+		if (i) {
+			ADDI(T0, T0, ARM_JIT_HEADER_BYTES);
+		}
+		LW(T1, 0, T0);
+		if (i < ARM_JIT_WAYS - 1) {
+			found[i] = br(BEQ, T1, A0);
+		} else {
+			none = br(BNE, T1, A0);
+		}
+	}
+	for (int i = 0; i < ARM_JIT_WAYS - 1; ++i) {
+		here(found[i]);
+	}
 	LW(T1, ARM_JIT_HEADER_CODE, T0);
 	SLTIU(T2, T1, ARM_JIT_CODE_MIN);
 	insn_t* cold = br(BNE, T2, X0);
 	insn_t* same = self ? br(BEQ, T1, A1) : NULL;
 	if (link) {
+		if (s.fast) {
+			li(T2, (uint32_t)(uintptr_t)s.fast);
+			SUB(T2, T1, T2);
+			li(T0, s.fastBytes);
+			insn_t* slow = br(BGEU, T2, T0);
+			int32_t end = la_hi(T2, &s.linksEnd);
+			LW(T0, end, T2);
+			SW(A1, 0, T0);
+			ADDI(T0, T0, 4);
+			SW(T0, end, T2);
+			here(slow);
+		}
 		SW(T1, 0, A1);
 	}
 	JR(T1);
@@ -1899,9 +1925,7 @@ static void linkWords(uint32_t tag) {
 			to = NULL;
 		}
 	}
-	if (s.nSlots < MAX_SLOTS) {
-		s.slots[s.nSlots++] = (uint32_t)(uintptr_t)e;
-	} else {
+	if (!s.inFast && ++s.nSlots > MAX_SLOTS) {
 		s.full = true;
 		g_arm_jit_stale = true;
 	}
@@ -2698,6 +2722,7 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	struct FastBlock* f = (struct FastBlock*)s.fastNext;
 	insn_t* first = (insn_t*)(uintptr_t)slow;
 	f->slow = first;
+	f->tag = block->tag;
 	f->old[0] = first[0];
 	f->old[1] = first[1];
 	f->bytes = (uint32_t)(end - (uintptr_t)f);
@@ -2711,30 +2736,21 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	return (uint32_t)(uintptr_t)b.entry;
 }
 
-uint32_t ARMJitSlowCode(uint32_t code) {
-	return (uint32_t)(uintptr_t)((const struct FastBlock*)(uintptr_t)code)[-1].slow;
-}
-
 void ARMJitEmptyFast(void) {
 	for (uint8_t* p = s.fastStart; p < s.fastNext;) {
 		struct FastBlock* f = (struct FastBlock*)p;
 		f->slow[0] = f->old[0];
 		f->slow[1] = f->old[1];
+		ARMBlockCacheSetSlow(f->tag, (uint32_t)(uintptr_t)(f + 1), (uint32_t)(uintptr_t)f->slow);
 		publish(f->slow, f->slow + 2);
 		p += f->bytes;
 	}
-	uint32_t kept = 0;
-	for (uint32_t i = 0; i < s.nSlots; ++i) {
-		if (ARMJitIsFast(s.slots[i])) {
-			continue; // gone with its block
+	for (uint32_t* link = s.links; link < s.linksEnd; ++link) {
+		if (!ARMJitIsFast(*link)) { // else gone with its block
+			*(uint32_t*)(uintptr_t)*link = (uint32_t)(uintptr_t)s.resolve;
 		}
-		uint32_t* slot = (uint32_t*)(uintptr_t)s.slots[i];
-		if (ARMJitIsFast(*slot)) {
-			*slot = (uint32_t)(uintptr_t)s.resolve;
-		}
-		s.slots[kept++] = s.slots[i];
 	}
-	s.nSlots = kept;
+	s.linksEnd = s.links;
 	s.fastNext = s.fastStart;
 	g_arm_jit_stats.fastFlushes++;
 }
@@ -2795,6 +2811,7 @@ void ARMJitRestart(struct ARMCore* cpu) {
 	s.next = s.fast ? s.pool : (insn_t*)behind;
 	s.limit = s.pool + s.bytes / 4;
 	s.nSlots = 0;
+	s.linksEnd = s.links;
 	g_arm_jit_stats.flushes++;
 }
 
@@ -2807,9 +2824,9 @@ bool ARMJitInit(void) {
 			s.pool = heap_caps_aligned_alloc(64, s.bytes, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
 		}
 	}
-	if (s.pool && !s.slots) {
-		s.slots = heap_caps_malloc(MAX_SLOTS * sizeof(*s.slots), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-		if (!s.slots) {
+	if (s.pool && !s.links) {
+		s.links = heap_caps_malloc((MAX_SLOTS + FAST_SLOTS) * sizeof(*s.links), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+		if (!s.links) {
 			ARMJitDeinit();
 			return false;
 		}
@@ -2835,10 +2852,10 @@ bool ARMJitInit(void) {
 
 void ARMJitDeinit(void) {
 	heap_caps_free(s.pool);
-	heap_caps_free(s.slots);
+	heap_caps_free(s.links);
 	heap_caps_free(s.fast);
 	s.pool = NULL;
-	s.slots = NULL;
+	s.links = s.linksEnd = NULL;
 	s.fast = NULL;
 	s.fastBytes = 0;
 	s.gba = NULL;
