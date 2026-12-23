@@ -424,14 +424,14 @@ block profiler build has none either.
   `GBAStoreMultiple` (12 KB) and the block builder moved from internal RAM to
   flash.
 
-**Checks**
+**Checks** (all but the last with
+[SelfTest/gba_jit_sim](SelfTest/gba_jit_sim/README.md), on the computer; run it
+after every change here)
 
 - 8 games in a simulator, JIT against interpreter: same state, picture and sound.
 - Random ARM and Thumb programs, compared at every event: no difference.
 - Mixer loops against the interpreter, compared at every event: no difference.
 - On the board: the checksums above, in both games.
-
-The simulator and the random tests are not in the repository yet.
 
 ### What was measured
 
@@ -504,8 +504,7 @@ In this order. None of the gains have been measured.
 9. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
    blocks are faster.
-10. **Put the tests in the repository**: the simulator and the random programs. And
-    repair `SelfTest/jit_spike`, which no longer links with the current ESP-IDF
+10. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
     (`--enable-non-contiguous-regions discards section`), with or without the JIT.
 11. **Test more games on the board**, over longer play. So far it was two games
     there, 600 frames at a time.

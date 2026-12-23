@@ -1,0 +1,59 @@
+# GBA JIT against interpreter, on the computer
+
+Checks that the GBA core's translator (`arm_jit.c`) and its native sound mixer
+(`arm_mixer*.S`) do exactly what the interpreter does. No board needed. The
+firmware's own core is compiled for RISC-V and runs in a small simulator,
+`rvsim.c`, so the generated code really runs.
+
+## Run it
+
+    python3 SelfTest/gba_jit_sim/run.py                 # random tests
+    python3 SelfTest/gba_jit_sim/run.py ~/roms/gba      # and games: files or folders
+
+It takes about half a minute with seven games on eight cores. The last line is
+`all the same` or `FAILED`, and the exit code is 0 or 1. Run it after every
+change to the CPU, the block cache, the JIT or the mixer.
+
+It needs Python 3, a C compiler (`cc`, or set `CC`) and the RISC-V compiler that
+PlatformIO installs for the firmware (or `--gcc`). Games are not in the
+repository. `--help` lists the options. For other random tests use `--first`,
+for other buttons in the games `--seed`.
+
+## What it checks
+
+| test | compared |
+| --- | --- |
+| `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
+| `mixer`: the three mixer loops with random pitch, volume, addresses and event times | the same, native against interpreted |
+| games with random buttons, no BIOS file | save state, picture and all sound, every 10 frames |
+
+Each game runs three times: in the interpreter without native mixer, translated
+(`normal`), and translated with little internal RAM (`stress`), so that hot blocks
+are thrown out of it often.
+
+If a random test fails, `--first <its number> --programs 1` repeats it. For a
+game the first frames that differ and the words of the save state are printed.
+If a program never ends, `RVLIMIT=<n> build/rvsim ...` stops it after n
+instructions and shows where it was.
+
+To see whether the tests notice anything, three faults were put in on purpose: a
+wrong carry, mixer events that come late, and links left pointing to code that is
+gone. Each made the run fail.
+
+## What it does not check
+
+- **Speed.** Use the benchmark on the board, see `GBA_PERFORMANCE.md`.
+- **Caches.** The simulator has none. If the JIT forgot to publish code, it would
+  only show on the board.
+- **The second core.** The picture is drawn by the same one.
+- **The original BIOS** and its native division (`arm_bios.c`).
+- Self-modifying code in the random programs. Games do that, though.
+
+## Files
+
+| file | |
+| --- | --- |
+| `run.py` | builds everything to `build/`, runs it and compares |
+| `rvsim.c` | the simulator: RV32IMAC and a few system calls |
+| `random.c`, `game.c` | the test programs, run in it |
+| `sys.c`, `include/` | in place of ESP-IDF |
