@@ -560,13 +560,30 @@ driver writes straight into PSRAM, for ROM pages and for the state.
 The last row concerns every game, without loading a state too: wherever it gets to
 code or data for the first time.
 
+**ROM pages are read ahead.** A task of low priority on the other core
+(`gba_ahead`, in [rom_cache.c](src/machines/gba/core/rom_cache.c)) reads the pages
+that the game hasn't needed yet, from the last one it did need onwards. The game
+starts as fast as before.
+
+- 8 MB (Spyro) are there after 1.3 s. After that the game doesn't wait for the
+  card any more: the 17–18 ms frames above are gone.
+- A page that the game needs before that is still read at once. If the other task
+  is reading just then, it takes longer: 12 instead of 7 ms on average, as the
+  game waits for a part of 16 KB at most.
+- Only the game's task changes the page table, so nothing changed for translated
+  code. The other one fills slots and marks them as ready.
+- ROMs larger than the free PSRAM (about 20 MB) get as many pages as fit. Pages
+  that weren't used yet are the first to go. Tested on the board with Spyro and
+  only 3 MB of cache, not with a 32 MB game.
+- Right after the start, a loaded state still needs pages that aren't there: in
+  the benchmark, which loads it at once, frame 0 went from 127 to 100 ms.
+
 ### What to do next
 
 In this order. None of the gains have been measured.
 
-1. **Read ROM pages ahead.** Each first use of a page still costs 7 ms in the
-   middle of a frame. Games that fit into PSRAM could be read completely at the
-   start (about 1 s for 8 MB, an estimate) or little by little while they run.
+1. **The first frames of all.** With nothing translated yet, the first frame after
+   loading a state takes about 34 ms, and some of the next ones more than 16.7 ms.
 2. **Smaller code.** About 170 bytes per block on average. Memory accesses are
    the largest part: passing the PC to the stubs costs up to 8 bytes each. Fewer
    L2 misses follow: the counter for them is about 6 times that of the build

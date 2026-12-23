@@ -36,6 +36,10 @@ typedef struct {
 // PSRAM and opens the ROM file for paging. Returns false on failure.
 bool rom_cache_init(const char* path, size_t cache_bytes);
 
+// Reads one more page that the game hasn't asked for yet. False if there is none
+// left. On the board a task of its own does that from rom_cache_init() on.
+bool rom_cache_read_ahead(void);
+
 // The cache itself, for generated code that looks pages up without a call.
 rom_cache_t* rom_cache_get(void);
 

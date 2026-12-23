@@ -1,11 +1,20 @@
 // One heap for everything. SIM_INTERNAL is the largest free block of internal
 // RAM the core is told about; it decides how much the JIT takes for hot code.
 #pragma once
+#ifndef __APPLE__
 #include <malloc.h>
+#endif
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef __APPLE__ // rom_cache_threads.c
+static inline void* memalign(size_t align, size_t size) {
+	void* p;
+	return posix_memalign(&p, align, size) ? NULL : p;
+}
+#endif
 
 #define MALLOC_CAP_SPIRAM 1
 #define MALLOC_CAP_8BIT 2

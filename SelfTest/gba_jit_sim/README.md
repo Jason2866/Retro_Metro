@@ -28,6 +28,7 @@ for other buttons in the games `--seed`.
 | `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
 | `jumps`: pieces of code in four ROM pages, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed; then again with other code in some of the RAM, as after loading a state | the same as `cpu` |
 | `mixer`: the three mixer loops with random pitch, volume, addresses and event times, alone and called from translated code | registers, flags, time and RAM, native against interpreted |
+| ROM cache: a second thread reads pages ahead while others are used, with room for all, some or few of them; on this computer, not in the simulator | the contents of the pages, no access outside of memory |
 | games with random buttons, no BIOS file; states are loaded four times and the game is reset once | save state, picture and all sound, every 10 frames |
 
 Each game runs three times: in the pure interpreter without block cache and native
@@ -39,9 +40,10 @@ game the first frames that differ and the words of the save state are printed.
 If a program never ends, `RVLIMIT=<n> build/rvsim ...` stops it after n
 instructions and shows where it was.
 
-To see whether the tests notice anything, four faults were put in on purpose: a
+To see whether the tests notice anything, five faults were put in on purpose: a
 wrong carry, mixer events that come late, links left pointing to code that is
-gone, and blocks kept although a state changed their code. Each made the run fail.
+gone, blocks kept although a state changed their code, and a ROM page put where the
+reader is still writing. Each made the run fail.
 
 ## What it does not check
 
@@ -57,6 +59,7 @@ gone, and blocks kept although a state changed their code. Each made the run fai
 | file | |
 | --- | --- |
 | `run.py` | builds everything to `build/`, runs it and compares |
+| `rom_cache_threads.c` | the ROM cache with two threads |
 | `rvsim.c` | the simulator: RV32IMAC and a few system calls |
 | `random.c`, `game.c` | the test programs, run in it |
 | `sys.c`, `include/` | in place of ESP-IDF |

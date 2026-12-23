@@ -138,6 +138,14 @@ def main():
     if not os.path.exists(sim) or os.path.getmtime(sim) < os.path.getmtime(source):
         check(run([os.environ.get("CC", "cc"), "-O3", "-o", sim, source]), "rvsim.c")
 
+    # For this computer itself: the ROM cache and its second thread
+    threads = os.path.join(BUILD, "rom_cache_threads")
+    sanitize = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
+    source = HERE + "/rom_cache_threads.c"
+    if not os.path.exists(threads) or os.path.getmtime(threads) < newest([source, CORE + "/rom_cache.c", CORE + "/rom_cache.h"]):
+        cc = [os.environ.get("CC", "cc"), "-O1", "-g", "-w", "-pthread", *sanitize, "-I", HERE + "/include", "-I", CORE]
+        check(run([*cc, "-o", threads, source]), "rom_cache_threads.c")
+
     failed = 0
     with ThreadPoolExecutor(JOBS) as pool:
         random_elf = build(args.gcc, "normal", "random", pool)
@@ -150,6 +158,7 @@ def main():
             for first in range(args.first, args.first + count, step):
                 n = min(step, args.first + count - first)
                 jobs.append(pool.submit(run, [sim, random_elf, kind, str(first), str(n)]))
+        jobs.append(pool.submit(run, [threads, os.path.join(BUILD, "threads.bin"), "400", str(args.seed)]))
         games = []
         for i, rom in enumerate(roms):
             seed = 2 * (args.seed * 1000 + i) + 1

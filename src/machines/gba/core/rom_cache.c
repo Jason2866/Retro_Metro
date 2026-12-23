@@ -1,5 +1,7 @@
 #include "rom_cache.h"
 
+#include <fcntl.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,6 +10,11 @@
 #include "esp_attr.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#ifdef ESP_PLATFORM
+#include "freertos/FreeRTOS.h"
+#include "freertos/idf_additions.h"
+#include "freertos/task.h"
+#endif
 
 static const char* TAG = "rom_cache";
 
@@ -26,7 +33,27 @@ extern uint32_t g_rom_cache_check_mask;
 // mGBA reads addresses inside the padded power-of-two view but past the
 // real ROM size. Skip both when picking an LRU victim.
 #define ROM_CACHE_PINNED_SLOTS 2u
-static IRAM_ATTR uint32_t evict_lru_slot(void) {
+// Reading ahead. Page p waits in slot p + 1, as long as that has no other use.
+// Only the game's task changes the tables above; the other one just fills slots.
+// It never holds the game up for longer than one part of a page.
+enum { AHEAD_NONE, AHEAD_WANTED, AHEAD_READING, AHEAD_READY };
+#define AHEAD_PART (16u * 1024u)
+static _Atomic uint8_t s_ahead[ROM_CACHE_MAX_PAGES];
+static _Atomic uint32_t s_ahead_next; // where the game was last: go on from there
+static _Atomic uint32_t s_ahead_slot; // being filled, or 0
+static _Atomic bool s_ahead_stop;
+static int s_ahead_fd = -1;
+#ifdef ESP_PLATFORM
+static TaskHandle_t s_ahead_task;
+static _Atomic bool s_ahead_done;
+#endif
+
+// Takes a page's state away from the reader. The state it had.
+static uint32_t ahead_take(uint32_t page_idx) {
+	return atomic_exchange(&s_ahead[page_idx], AHEAD_NONE);
+}
+
+static uint32_t evict_lru_slot(void) {
 	uint32_t oldest_slot = ROM_CACHE_PINNED_SLOTS;
 	uint32_t oldest_ts = UINT32_MAX;
 	for (uint32_t i = ROM_CACHE_PINNED_SLOTS; i < s_cache.slot_count; ++i) {
@@ -36,7 +63,9 @@ static IRAM_ATTR uint32_t evict_lru_slot(void) {
 		if (s_cache.slot_to_page[i] == s_exec_page) {
 			continue;
 		}
-		if (s_cache.slot_last_used[i] < oldest_ts) {
+		// Of those that nobody has used yet the last one: games keep more of
+		// what they need at the start
+		if (s_cache.slot_last_used[i] < oldest_ts || (!oldest_ts && !s_cache.slot_last_used[i])) {
 			oldest_ts = s_cache.slot_last_used[i];
 			oldest_slot = i;
 		}
@@ -46,8 +75,7 @@ static IRAM_ATTR uint32_t evict_lru_slot(void) {
 
 // Past the FILE's buffer: straight into PSRAM, in one transfer for each part of the
 // file that is in one piece. Through the buffer a page took 49 ms.
-static size_t read_at(FILE* fp, long offset, uint8_t* dst, size_t bytes) {
-	int fd = fileno(fp);
+static size_t read_at(int fd, long offset, uint8_t* dst, size_t bytes) {
 	size_t got = 0;
 	if (lseek(fd, offset, SEEK_SET) != offset) {
 		return 0;
@@ -62,8 +90,31 @@ static size_t read_at(FILE* fp, long offset, uint8_t* dst, size_t bytes) {
 	return got;
 }
 
-static uint32_t IRAM_ATTR load_page(uint32_t page_idx) {
-	uint32_t slot = evict_lru_slot();
+// A slot for the page, with its contents if they are there already (*ready)
+static uint32_t find_slot(uint32_t page_idx, bool* ready) {
+	uint32_t state = ahead_take(page_idx);
+	*ready = state == AHEAD_READY;
+	if (state != AHEAD_NONE) {
+		// If the reader is at it, both write the same there
+		return page_idx + 1;
+	}
+	for (;;) {
+		uint32_t slot = evict_lru_slot();
+		if (s_cache.slot_to_page[slot] == SLOT_INVALID) {
+			ahead_take(slot - 1); // what was read ahead goes first
+		}
+		if (atomic_load(&s_ahead_slot) != slot) {
+			return slot;
+		}
+#ifdef ESP_PLATFORM
+		vTaskDelay(1); // it sees that nobody wants the page any more
+#endif
+	}
+}
+
+static uint32_t load_page(uint32_t page_idx) {
+	bool ready;
+	uint32_t slot = find_slot(page_idx, &ready);
 	uint16_t old_page = s_cache.slot_to_page[slot];
 	if (old_page != SLOT_INVALID) {
 		s_cache.page_to_slot[old_page] = SLOT_INVALID;
@@ -71,6 +122,10 @@ static uint32_t IRAM_ATTR load_page(uint32_t page_idx) {
 	s_cache.page_to_slot[page_idx] = (uint16_t)slot;
 	s_cache.slot_to_page[slot] = (uint16_t)page_idx;
 	s_cache.slot_last_used[slot] = ++s_cache.lru_counter;
+	atomic_store(&s_ahead_next, page_idx + 1);
+	if (ready) {
+		return slot;
+	}
 
 	FILE* fp = (FILE*)s_cache.fp;
 	long offset = (long)page_idx * ROM_CACHE_PAGE_SIZE;
@@ -79,7 +134,7 @@ static uint32_t IRAM_ATTR load_page(uint32_t page_idx) {
 		want = (long)(s_cache.rom_size - offset);
 	}
 	uint8_t* dst = (uint8_t*)s_cache.base + (size_t)slot * ROM_CACHE_PAGE_SIZE;
-	size_t got = read_at(fp, offset, dst, (size_t)want);
+	size_t got = read_at(fileno(fp), offset, dst, (size_t)want);
 	if ((long)got < want) {
 		ESP_LOGE(TAG, "page %u: short read (%u of %ld)", (unsigned)page_idx, (unsigned)got, want);
 		memset(dst + got, 0xFF, (size_t)((long)ROM_CACHE_PAGE_SIZE - (long)got));
@@ -89,6 +144,104 @@ static uint32_t IRAM_ATTR load_page(uint32_t page_idx) {
 	}
 	s_cache.miss_count++;
 	return slot;
+}
+
+bool rom_cache_read_ahead(void) {
+	uint32_t page = atomic_load(&s_ahead_next);
+	for (uint32_t i = 0;; ++i, ++page) {
+		if (i >= s_cache.rom_pages) {
+			return false;
+		}
+		if (page >= s_cache.rom_pages) {
+			page = 0;
+		}
+		if (atomic_load(&s_ahead[page]) != AHEAD_WANTED) {
+			continue;
+		}
+		atomic_store(&s_ahead_slot, page + 1); // before it is ours: see find_slot()
+		uint8_t wanted = AHEAD_WANTED;
+		if (atomic_compare_exchange_strong(&s_ahead[page], &wanted, AHEAD_READING)) {
+			break;
+		}
+		atomic_store(&s_ahead_slot, 0);
+	}
+	uint8_t* dst = (uint8_t*)s_cache.base + (size_t)(page + 1) * ROM_CACHE_PAGE_SIZE;
+	size_t offset = (size_t)page * ROM_CACHE_PAGE_SIZE;
+	size_t want = s_cache.rom_size - offset;
+	if (want > ROM_CACHE_PAGE_SIZE) {
+		want = ROM_CACHE_PAGE_SIZE;
+	}
+	bool ok = true;
+	for (size_t at = 0; at < want && ok; at += AHEAD_PART) {
+		size_t part = want - at < AHEAD_PART ? want - at : AHEAD_PART;
+		ok = atomic_load(&s_ahead[page]) == AHEAD_READING && !atomic_load(&s_ahead_stop) &&
+		     read_at(s_ahead_fd, (long)(offset + at), dst + at, part) == part;
+	}
+	if (ok && want < ROM_CACHE_PAGE_SIZE) {
+		memset(dst + want, 0xFF, ROM_CACHE_PAGE_SIZE - want);
+	}
+	// If the game has taken the page meanwhile, it has read it itself. If the
+	// card gave nothing, the game tries again when it needs the page.
+	uint8_t reading = AHEAD_READING;
+	atomic_compare_exchange_strong(&s_ahead[page], &reading, ok ? AHEAD_READY : AHEAD_NONE);
+	atomic_store(&s_ahead_slot, 0);
+	return !atomic_load(&s_ahead_stop);
+}
+
+#ifdef ESP_PLATFORM
+static void ahead_task(void* arg) {
+	while (rom_cache_read_ahead()) {
+	}
+	atomic_store(&s_ahead_done, true);
+	vTaskSuspend(NULL); // ahead_end() deletes it
+}
+#endif
+
+static void ahead_begin(const char* path) {
+	// A second file: its position is its own
+	s_ahead_fd = open(path, O_RDONLY);
+	if (s_ahead_fd < 0) {
+		return;
+	}
+	atomic_store(&s_ahead_stop, false);
+	atomic_store(&s_ahead_slot, 0);
+	atomic_store(&s_ahead_next, 1);
+	for (uint32_t page = 1; page < s_cache.rom_pages && page + 1 < s_cache.slot_count; ++page) {
+		atomic_store(&s_ahead[page], AHEAD_WANTED);
+	}
+#ifdef ESP_PLATFORM
+	// On the other core than the game, below everything else there. In PSRAM:
+	// internal RAM is short.
+	atomic_store(&s_ahead_done, false);
+	if (xTaskCreatePinnedToCoreWithCaps(ahead_task, "gba_ahead", 4096, NULL, 1, &s_ahead_task, 0,
+	                                    MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT) != pdPASS) {
+		s_ahead_task = NULL;
+		ESP_LOGW(TAG, "no task to read ahead");
+		for (uint32_t page = 0; page < ROM_CACHE_MAX_PAGES; ++page) {
+			atomic_store(&s_ahead[page], AHEAD_NONE);
+		}
+	}
+#endif
+}
+
+static void ahead_end(void) {
+	atomic_store(&s_ahead_stop, true);
+#ifdef ESP_PLATFORM
+	if (s_ahead_task) {
+		while (!atomic_load(&s_ahead_done)) {
+			vTaskDelay(1);
+		}
+		vTaskDeleteWithCaps(s_ahead_task);
+		s_ahead_task = NULL;
+	}
+#endif
+	if (s_ahead_fd >= 0) {
+		close(s_ahead_fd);
+		s_ahead_fd = -1;
+	}
+	for (uint32_t page = 0; page < ROM_CACHE_MAX_PAGES; ++page) {
+		atomic_store(&s_ahead[page], AHEAD_NONE);
+	}
 }
 
 rom_cache_t* rom_cache_get(void) {
@@ -243,7 +396,7 @@ bool rom_cache_init(const char* path, size_t cache_bytes) {
 
 	// Pin page 0 into slot 0 (cartridge header / vectors / mGBA init reads).
 	long want0 = ROM_CACHE_PAGE_SIZE < (size_t)size ? ROM_CACHE_PAGE_SIZE : size;
-	read_at(fp, 0, base, (size_t)want0);
+	read_at(fileno(fp), 0, base, (size_t)want0);
 	if ((size_t)want0 < ROM_CACHE_PAGE_SIZE) {
 		memset((uint8_t*)base + want0, 0xFF, ROM_CACHE_PAGE_SIZE - want0);
 	}
@@ -259,6 +412,7 @@ bool rom_cache_init(const char* path, size_t cache_bytes) {
 
 	ESP_LOGW(TAG, "ROM %ld bytes (padded %u), %u pages, %u-slot (%u KiB) cache; page 0 pinned, slot 1 padding", size,
 	         (unsigned)padded, (unsigned)rom_pages, (unsigned)slot_count, (unsigned)(cache_bytes / 1024));
+	ahead_begin(path);
 	return true;
 }
 
@@ -274,6 +428,7 @@ void rom_cache_deinit(void) {
 	if (!s_active) {
 		return;
 	}
+	ahead_end();
 	if (s_cache.fp) {
 		fclose((FILE*)s_cache.fp);
 	}

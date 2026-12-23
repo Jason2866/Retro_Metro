@@ -97,6 +97,7 @@ int main(int argc, char** argv) {
 		if (f == 170 || f == 230) core->loadState(core, kept[0]);
 		if (f == 200 || f == 260) core->loadState(core, kept[1]);
 		if (f == 280) core->reset(core);
+		if (f % 3 == 0) rom_cache_read_ahead(); // on the board another task does it all the time
 		core->runFrame(core);
 		if (f == dump) {
 			core->saveState(core, state);
