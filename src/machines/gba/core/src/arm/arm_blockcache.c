@@ -5,6 +5,7 @@
 #include "arm_blockcache.h"
 #include "arm_bios.h"
 #include "arm_blockprof.h"
+#include "arm_jit.h"
 #include "arm_mixer.h"
 
 #include <mgba/internal/arm/arm.h>
@@ -13,6 +14,7 @@
 #include <mgba/internal/arm/isa-thumb.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/memory.h>
+#include <stddef.h>
 #include <string.h>
 
 #ifdef MGBA_STANDALONE
@@ -48,13 +50,28 @@ typedef struct {
 } ARMBlockInsn;
 
 typedef struct {
-	uint32_t tag;     // start_pc | mode (bit 0 = MODE_THUMB)
+	uint32_t tag;     // start_pc | mode (bit 0 = MODE_THUMB) | BC_PLAIN
 	uint32_t epoch;   // WRAM blocks: page << 16 | s_page_gen[page]; 0 for ROM/BIOS
 	uint16_t offset;  // index in s_pool
 	uint8_t count;    // number of instructions in block (0 = empty)
 	uint8_t is_wram : 1; // EWRAM/IWRAM
-	uint8_t native : 3;  // ARMMixerFind(), ARMBiosFind(): no instructions in the pool
+	uint8_t native : 4;  // ARMMixerFind(), ARMBiosFind(): no instructions in the pool
+	uint8_t gone : 1;    // translated, and its instructions have left the pool
+	uint8_t due : 2;     // events that came due in it, see bc_sample()
+	uint32_t code;       // the translated block, or how often it ran (up to BC_NO_CODE)
 } ARMBlockHeader;
+
+#ifdef MGBA_JIT
+#define BC_HEAT 12u     // runs before a block is translated: most never get there
+#ifndef BC_WINDOW
+#define BC_WINDOW 100000u // events; some seconds
+#endif
+#define BC_DUE 3u       // events in a block before it moves to internal RAM
+#define BC_NO_CODE 255u // can't be translated
+_Static_assert(sizeof(ARMBlockHeader) == ARM_JIT_HEADER_BYTES, "header layout");
+_Static_assert(offsetof(ARMBlockHeader, code) == ARM_JIT_HEADER_CODE, "header layout");
+_Static_assert(BC_NO_CODE < ARM_JIT_CODE_MIN, "code or count");
+#endif
 
 // 4096 EWRAM 64B pages + 512 IWRAM 64B pages = 4608 bits = 144 uint32_t words (576 bytes).
 // Kept in internal DRAM so GBAStore* never touches PSRAM on normal data writes.
@@ -68,8 +85,11 @@ static BC_LARGE ARMBlockHeader s_table[BC_SETS * BC_WAYS];
 // A generation per WRAM page (the bits of g_arm_bc_wram_pages): a store of
 // code to a page ends the blocks over it, and only those.
 static BC_LARGE uint16_t s_page_gen[4608];
+#ifdef MGBA_JIT
+const void* const g_arm_bc_table = s_table;
+#endif
 // A block covers its first page and at most the two after it (the native
-// mixer loop, 88 bytes; other blocks 64 at most).
+// mixer loops, up to 112 bytes; other blocks 64 at most).
 #define BC_WRAM_SPAN_PAGES 3u
 
 static struct {
@@ -130,7 +150,7 @@ static BC_HOT void bc_thumb_cmp_imm_bcc(struct ARMCore* cpu, unsigned arg) {
 	uint8_t cond = (arg >> 3) & 0xFu;
 	int32_t n = (int32_t)((arg >> 7) & 0xFFu);
 	int32_t m = cpu->gprs[rd];
-	int32_t d = m - n;
+	int32_t d = (int32_t)((uint32_t)m - (uint32_t)n);
 	cpu->cpsr.flags = 0;
 	cpu->cpsr.n = ARM_SIGN(d);
 	cpu->cpsr.z = !d;
@@ -155,7 +175,7 @@ static BC_HOT void bc_thumb_cmp_reg_bcc(struct ARMCore* cpu, unsigned arg) {
 	uint8_t cond = (arg >> 6) & 0xFu;
 	int32_t m = cpu->gprs[rd];
 	int32_t n = cpu->gprs[rm];
-	int32_t d = m - n;
+	int32_t d = (int32_t)((uint32_t)m - (uint32_t)n);
 	cpu->cpsr.flags = 0;
 	cpu->cpsr.n = ARM_SIGN(d);
 	cpu->cpsr.z = !d;
@@ -201,6 +221,13 @@ static BC_HOT void bc_thumb_ldr_pc(struct ARMCore* cpu, unsigned arg) {
 	cpu->gprs[rd] = (int32_t)cpu->memory.load32(cpu, addr, &cur);
 	cur += (int)cpu->memory.activeNonseqCycles16 - (int)cpu->memory.activeSeqCycles16;
 	cpu->cycles += cur;
+}
+
+// In an ARM block's tag: made of the guest's instructions, although the native
+// mixer knows the loop there. It runs when an event is too close for that.
+#define BC_PLAIN 2u
+static inline uint32_t bc_tag_pc(uint32_t tag) {
+	return tag & (tag & 1u ? ~1u : ~3u);
 }
 
 static inline uint32_t bc_hash(uint32_t pc, enum ExecutionMode mode) {
@@ -297,6 +324,25 @@ void ARMBlockCacheReset(struct ARMCore* cpu) {
 void ARMBlockCacheFlush(void) {
 	memset(s_table, 0, sizeof(s_table));
 	memset(g_arm_bc_wram_pages, 0, sizeof(g_arm_bc_wram_pages));
+	s_bc.pool_used = 0;
+	ARMJitInvalidate();
+}
+
+// The instruction pool is full. Translated blocks stay; they rarely need theirs.
+static void bc_empty_pool(void) {
+#ifdef MGBA_JIT
+	for (uint32_t i = 0; i < BC_SETS * BC_WAYS; ++i) {
+		if (s_table[i].code >= ARM_JIT_CODE_MIN) {
+			s_table[i].gone = 1u;
+		} else {
+			memset(&s_table[i], 0, sizeof(s_table[i]));
+		}
+	}
+	// g_arm_bc_wram_pages stays: too many marks only cost a check
+#else
+	memset(s_table, 0, sizeof(s_table));
+	memset(g_arm_bc_wram_pages, 0, sizeof(g_arm_bc_wram_pages));
+#endif
 	s_bc.pool_used = 0;
 }
 
@@ -417,9 +463,14 @@ static inline BC_HOT void bc_activate(struct ARMCore* cpu, uint32_t pc) {
 }
 
 // Not inlined into the run loop: IRAM is full, and this is the rare path.
-static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_block(struct ARMCore* cpu,
+#ifdef MGBA_JIT
+#define BC_BUILD // internal RAM is for the translated code
+#else
+#define BC_BUILD MGBA_HOT_HIGH
+#endif
+static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(struct ARMCore* cpu,
                                                                                     uint32_t start_pc,
-                                                                                    enum ExecutionMode mode) {
+                                                                                    enum ExecutionMode mode, uint32_t plain) {
 	uint32_t region = start_pc >> 24;
 	if (!bc_is_cacheable_region(region)) {
 		return NULL;
@@ -434,22 +485,30 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 	// A block that was invalidated (code written to WRAM) takes its old place
 	// in the set, and in the pool if it still fits. A new one goes first in
 	// its set; the one there moves second, the second one is dropped.
-	ARMBlockHeader* ways = &s_table[bc_hash(start_pc, mode) * BC_WAYS];
-	uint32_t tag = (start_pc & ~1u) | (uint32_t)mode;
+	uint32_t tag = (start_pc & ~1u) | (uint32_t)mode | plain;
+	ARMBlockHeader* ways = &s_table[bc_hash(tag & ~1u, mode) * BC_WAYS];
 	ARMBlockHeader* hdr = ways;
 	if (ways[1].count && ways[1].tag == tag) {
 		hdr = &ways[1];
 	} else if (ways[0].count && ways[0].tag != tag) {
-		ways[1] = ways[0];
+#ifdef MGBA_JIT
+		// Rather drop a block that isn't translated
+		if (ways[1].code < ARM_JIT_CODE_MIN || ways[0].code >= ARM_JIT_CODE_MIN)
+#endif
+			ways[1] = ways[0];
 	}
-	uint32_t old_count = hdr->tag == tag && !hdr->native ? hdr->count : 0;
+	uint32_t code = 0;
+#ifdef MGBA_JIT
+	if (hdr->tag == tag && hdr->gone && !(hdr->is_wram && (uint16_t)hdr->epoch != s_page_gen[hdr->epoch >> 16])) {
+		code = hdr->code;
+	}
+#endif
+	uint32_t old_count = hdr->tag == tag && !hdr->native && !hdr->gone ? hdr->count : 0;
 	uint32_t old_offset = hdr->offset;
 
 	if (s_bc.pool_used + BC_MAX_BLOCK_LEN > BC_POOL_CAP) {
 		BP_COUNT(pool_flushes);
-		memset(s_table, 0, sizeof(s_table));
-		memset(g_arm_bc_wram_pages, 0, sizeof(g_arm_bc_wram_pages));
-		s_bc.pool_used = 0;
+		bc_empty_pool();
 		old_count = 0;
 	}
 
@@ -463,16 +522,19 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 			hdr->count = 1;
 			hdr->is_wram = 0u;
 			hdr->native = native;
+			hdr->gone = 0u;
+			hdr->due = 0u;
+			hdr->code = 0;
 			return hdr;
 		}
 	}
 #endif
 
 #ifdef MGBA_NATIVE_MIXER
-	if (mode == MODE_ARM && region == GBA_REGION_IWRAM) {
+	if (mode == MODE_ARM && region == GBA_REGION_IWRAM && !plain) {
 		unsigned native = ARMMixerFind(cpu->memory.activeRegion, start_pc & cpu->memory.activeMask);
 		if (native) {
-			uint32_t loop = native == ARM_MIXER_AT_38 ? start_pc - WORD_SIZE_ARM : start_pc;
+			uint32_t loop = start_pc - ARMMixerEntry(native);
 			bc_mark_wram_pages(loop, ARM_MIXER_BYTES);
 			hdr->tag = tag;
 			hdr->epoch = bc_wram_epoch(loop);
@@ -480,6 +542,9 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 			hdr->count = 1;
 			hdr->is_wram = 1u;
 			hdr->native = native;
+			hdr->gone = 0u;
+			hdr->due = 0u;
+			hdr->code = 0;
 			return hdr;
 		}
 	}
@@ -562,6 +627,9 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 	hdr->count = (uint8_t)count;
 	hdr->is_wram = is_wram ? 1u : 0u;
 	hdr->native = 0u;
+	hdr->gone = 0u;
+	hdr->due = 0u;
+	hdr->code = code;
 	return hdr;
 }
 
@@ -591,6 +659,98 @@ static inline bool bc_miss(const ARMBlockHeader* hdr, uint32_t tag) {
 	return hdr->count == 0 || hdr->tag != tag || (hdr->is_wram && (uint16_t)hdr->epoch != s_page_gen[hdr->epoch >> 16]);
 }
 
+static inline const ARMBlockHeader* bc_find(uint32_t tag) {
+	const ARMBlockHeader* hdr = &s_table[bc_hash(tag & ~1u, (enum ExecutionMode)(tag & 1u)) * BC_WAYS];
+	if (bc_miss(hdr, tag) && (++hdr, bc_miss(hdr, tag))) {
+		return NULL;
+	}
+	return hdr;
+}
+
+#ifdef MGBA_JIT
+uint32_t ARMBlockCacheFindCode(uint32_t tag) {
+	const ARMBlockHeader* hdr = bc_find(tag);
+	return hdr && hdr->code >= ARM_JIT_CODE_MIN ? hdr->code : 0;
+}
+
+// Out of the way of the run loop: see bc_build_block()
+static __attribute__((noinline)) void bc_drop_code(struct ARMCore* cpu) {
+	for (uint32_t i = 0; i < BC_SETS * BC_WAYS; ++i) {
+		if (s_table[i].gone) {
+			memset(&s_table[i], 0, sizeof(s_table[i]));
+		}
+		s_table[i].code = 0;
+		s_table[i].due = 0;
+	}
+	ARMJitRestart(cpu);
+}
+
+static __attribute__((noinline)) void bc_translate(struct ARMCore* cpu, ARMBlockHeader* hdr, uint32_t slow) {
+	uint32_t start_pc = bc_tag_pc(hdr->tag);
+	bool thumb = hdr->tag & 1u;
+	uint8_t handler[BC_MAX_BLOCK_LEN];
+	uint32_t count = 0;
+	for (uint32_t i = 0; i < hdr->count; ++i) {
+		const void* fn = s_pool[hdr->offset + i].fn;
+		handler[count++] = (uint8_t)i;
+		if (fn == (void*)bc_thumb_cmp_imm_bcc || fn == (void*)bc_thumb_cmp_reg_bcc || fn == (void*)bc_thumb_extend) {
+			handler[count++] = (uint8_t)i;
+		}
+	}
+	struct ARMJitBlock block = {
+		.tag = hdr->tag,
+		.code = (const uint8_t*)cpu->memory.activeRegion + (start_pc & cpu->memory.activeMask & (thumb ? ~1u : ~3u)),
+		.count = count,
+		.handler = handler,
+		.gen = hdr->is_wram ? &s_page_gen[hdr->epoch >> 16] : NULL,
+		.genValue = (uint16_t)hdr->epoch,
+	};
+	uint32_t code = ARMJitTranslate(cpu, &block, slow);
+	hdr->code = code ? code : slow ? slow : BC_NO_CODE;
+}
+
+// An event came due in the translated block `tag`. That happens a few hundred
+// times per frame, wherever the time goes: the blocks it keeps happening in
+// get the internal RAM.
+static __attribute__((noinline)) void bc_sample(struct ARMCore* cpu, uint32_t tag) {
+	static uint32_t window, missed;
+	ARMBlockHeader* hdr = (ARMBlockHeader*)bc_find(tag);
+	if (!hdr || hdr->code < ARM_JIT_CODE_MIN || g_arm_jit_stale || !ARMJitHasFast()) {
+		return;
+	}
+	++window;
+	++g_arm_jit_stats.samples;
+	if (ARMJitIsFast(hdr->code)) {
+		++g_arm_jit_stats.fastSamples;
+		return;
+	}
+	++missed;
+	if (ARMJitFastFull()) {
+		// The game has moved on if much of it runs elsewhere now
+		if (window < BC_WINDOW) {
+			return;
+		}
+		bool empty = missed > window / 4;
+		window = missed = 0;
+		if (!empty) {
+			return;
+		}
+		for (uint32_t i = 0; i < BC_SETS * BC_WAYS; ++i) {
+			if (s_table[i].code >= ARM_JIT_CODE_MIN && ARMJitIsFast(s_table[i].code)) {
+				s_table[i].code = ARMJitSlowCode(s_table[i].code);
+			}
+			s_table[i].due = 0;
+		}
+		ARMJitEmptyFast();
+		return;
+	}
+	if (hdr->due < BC_DUE && ++hdr->due == BC_DUE && !hdr->gone && !hdr->native) {
+		bc_activate(cpu, bc_tag_pc(tag));
+		bc_translate(cpu, hdr, hdr->code);
+	}
+}
+#endif
+
 BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 	BP_ENTER(cpu);
 	while (cpu->cycles < cpu->nextEvent) {
@@ -614,7 +774,7 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 			}
 #endif
 			BP_BUILD_BEGIN();
-			hdr = bc_build_block(cpu, start_pc, mode);
+			hdr = bc_build_block(cpu, start_pc, mode, 0);
 			if (__builtin_expect(!hdr, 0)) {
 				BP_COUNT(fallbacks);
 				bc_sync_prefetch(cpu);
@@ -632,12 +792,65 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 #endif
 		}
 
+		uint32_t first = 0;
+#ifdef MGBA_NATIVE_MIXER
+		if (__builtin_expect(hdr->native && (int)start_pc >> 24 == GBA_REGION_IWRAM, 0)) {
+			if (ARMMixerRun(cpu, hdr->native)) {
+				BP_BLOCK_BEGIN(tag, set);
+				BP_BLOCK_END(cpu, 1);
+				continue;
+			}
+			tag |= BC_PLAIN;
+			hdr = bc_find(tag);
+			if (!hdr) {
+				hdr = bc_build_block(cpu, start_pc, mode, BC_PLAIN);
+			}
+		}
+#endif
+#ifdef MGBA_JIT
+		if (__builtin_expect(g_arm_jit_stale, 0)) {
+			bc_drop_code(cpu);
+			continue; // the block may be gone with it
+		}
+		// N and Z at once (only MSR can do that) has no place in the translated code's registers
+		if (hdr->code >= ARM_JIT_CODE_MIN && !(cpu->cpsr.n && cpu->cpsr.z)) {
+			const struct ARMJitStop* stop = g_arm_jit_enter(cpu, hdr->code);
+			if (!stop) {
+				continue;
+			}
+			if (cpu->cycles >= cpu->nextEvent) {
+				bc_sample(cpu, stop->tag);
+				goto exit_loop;
+			}
+			mode = (enum ExecutionMode)(stop->tag & 1u);
+			first = stop->index;
+			tag = stop->tag;
+			hdr = bc_find(tag);
+			if (__builtin_expect(!hdr, 0)) {
+				continue; // a block of its own from here
+			}
+		}
+		if (__builtin_expect(hdr->gone, 0)) {
+			hdr = bc_build_block(cpu, bc_tag_pc(tag), mode, tag & 1u ? 0 : tag & BC_PLAIN);
+			if (__builtin_expect(!hdr, 0)) {
+				bc_sync_prefetch(cpu);
+				ARMRun(cpu);
+				return;
+			}
+		}
+		if (hdr->code < BC_HEAT && !hdr->native) {
+			ARMBlockHeader* heat = (ARMBlockHeader*)hdr;
+			if (++heat->code == BC_HEAT) {
+				bc_translate(cpu, heat, 0);
+			}
+		}
+#endif
 		const ARMBlockInsn* insns = &s_pool[hdr->offset];
 		uint32_t count = hdr->count;
 		BP_BLOCK_BEGIN(tag, set);
 
 		if (mode == MODE_THUMB) {
-			for (uint32_t i = 0; i < count; ++i) {
+			for (uint32_t i = first; i < count; ++i) {
 				cpu->gprs[ARM_PC] += WORD_SIZE_THUMB;
 				((ThumbInstruction)insns[i].fn)(cpu, insns[i].arg);
 				if (cpu->cycles >= cpu->nextEvent) {
@@ -646,23 +859,14 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 				}
 			}
 		} else {
-#if defined(MGBA_NATIVE_MIXER) || defined(MGBA_NATIVE_BIOS)
-			if (__builtin_expect(hdr->native, 0)) {
 #ifdef MGBA_NATIVE_BIOS
-				if (hdr->native >= ARM_BIOS_DIV_SHIFT) {
-					ARMBiosRun(cpu, hdr->native);
-				} else
-#endif
-				{
-#ifdef MGBA_NATIVE_MIXER
-					ARMMixerRun(cpu, hdr->native);
-#endif
-				}
+			if (__builtin_expect(hdr->native, 0)) {
+				ARMBiosRun(cpu, hdr->native);
 				BP_BLOCK_END(cpu, count);
 				continue;
 			}
 #endif
-			for (uint32_t i = 0; i < count; ++i) {
+			for (uint32_t i = first; i < count; ++i) {
 				uint32_t op = insns[i].arg;
 				cpu->gprs[ARM_PC] += WORD_SIZE_ARM;
 				unsigned cond = op >> 28;

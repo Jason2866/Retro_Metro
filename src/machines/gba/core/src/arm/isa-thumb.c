@@ -8,10 +8,16 @@
 #include <mgba/internal/arm/isa-inlines.h>
 #include <mgba/internal/arm/emitter-thumb.h>
 
+#include "arm_jit.h"
+
 #ifdef MGBA_STANDALONE
 #include <esp_attr.h>
 #define MGBA_HOT IRAM_ATTR
+#ifdef MGBA_JIT
+#define MGBA_HOT_DATA // internal RAM is for the translated code
+#else
 #define MGBA_HOT_DATA DRAM_ATTR
+#endif
 #else
 #define MGBA_HOT
 #define MGBA_HOT_DATA
@@ -48,16 +54,17 @@
 	cpu->cpsr.n = ARM_SIGN(D);   \
 	cpu->cpsr.z = !(D);
 
+// The sums are unsigned: a signed overflow would let the compiler drop V.
 #define THUMB_ADDITION(D, M, N) \
 	int n = N;                  \
 	int m = M;                  \
-	D = M + N;                  \
+	D = (uint32_t)m + n;        \
 	THUMB_ADDITION_S(m, n, D)
 
 #define THUMB_SUBTRACTION(D, M, N) \
 	int n = N;                     \
 	int m = M;                     \
-	D = M - N;                     \
+	D = (uint32_t)m - n;           \
 	THUMB_SUBTRACTION_S(m, n, D)
 
 #define THUMB_PREFETCH_CYCLES (1 + cpu->memory.activeSeqCycles16)
@@ -144,7 +151,7 @@ DEFINE_DATA_FORM_2_INSTRUCTION_THUMB(SUB1, THUMB_SUBTRACTION(cpu->gprs[rd], cpu-
 	DEFINE_INSTRUCTION_THUMB(NAME, int rd = (opcode >> 8) & 0x0007; int immediate = opcode & 0x00FF; BODY;)
 
 DEFINE_DATA_FORM_3_INSTRUCTION_THUMB(ADD2, THUMB_ADDITION(cpu->gprs[rd], cpu->gprs[rd], immediate))
-DEFINE_DATA_FORM_3_INSTRUCTION_THUMB(CMP1, int aluOut = cpu->gprs[rd] - immediate;
+DEFINE_DATA_FORM_3_INSTRUCTION_THUMB(CMP1, int aluOut = (uint32_t)cpu->gprs[rd] - immediate;
                                      THUMB_SUBTRACTION_S(cpu->gprs[rd], immediate, aluOut))
 DEFINE_DATA_FORM_3_INSTRUCTION_THUMB(MOV1, cpu->gprs[rd] = immediate; THUMB_NEUTRAL_S(, , cpu->gprs[rd]))
 DEFINE_DATA_FORM_3_INSTRUCTION_THUMB(SUB2, THUMB_SUBTRACTION(cpu->gprs[rd], cpu->gprs[rd], immediate))
@@ -205,10 +212,10 @@ DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(
 	THUMB_NEUTRAL_S(, , cpu->gprs[rd]))
 
 DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(ADC, int n = cpu->gprs[rn]; int d = cpu->gprs[rd];
-                                     cpu->gprs[rd] = d + n + cpu->cpsr.c; THUMB_ADDITION_S(d, n, cpu->gprs[rd]);)
+                                     cpu->gprs[rd] = (uint32_t)d + n + cpu->cpsr.c; THUMB_ADDITION_S(d, n, cpu->gprs[rd]);)
 
 DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(SBC, int n = cpu->gprs[rn]; int d = cpu->gprs[rd];
-                                     cpu->gprs[rd] = d - n - !cpu->cpsr.c;
+                                     cpu->gprs[rd] = (uint32_t)d - n - !cpu->cpsr.c;
                                      THUMB_SUBTRACTION_CARRY_S(d, n, cpu->gprs[rd], !cpu->cpsr.c);)
 
 DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(
@@ -225,9 +232,9 @@ DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(
 DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(TST, int32_t aluOut = cpu->gprs[rd] & cpu->gprs[rn];
                                      THUMB_NEUTRAL_S(cpu->gprs[rd], cpu->gprs[rn], aluOut))
 DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(NEG, THUMB_SUBTRACTION(cpu->gprs[rd], 0, cpu->gprs[rn]))
-DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(CMP2, int32_t aluOut = cpu->gprs[rd] - cpu->gprs[rn];
+DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(CMP2, int32_t aluOut = (uint32_t)cpu->gprs[rd] - cpu->gprs[rn];
                                      THUMB_SUBTRACTION_S(cpu->gprs[rd], cpu->gprs[rn], aluOut))
-DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(CMN, int32_t aluOut = cpu->gprs[rd] + cpu->gprs[rn];
+DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(CMN, int32_t aluOut = (uint32_t)cpu->gprs[rd] + cpu->gprs[rn];
                                      THUMB_ADDITION_S(cpu->gprs[rd], cpu->gprs[rn], aluOut))
 DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(ORR, cpu->gprs[rd] = cpu->gprs[rd] | cpu->gprs[rn];
                                      THUMB_NEUTRAL_S(, , cpu->gprs[rd]))
@@ -250,7 +257,7 @@ DEFINE_DATA_FORM_5_INSTRUCTION_THUMB(MVN, cpu->gprs[rd] = ~cpu->gprs[rn]; THUMB_
 DEFINE_INSTRUCTION_WITH_HIGH_THUMB(
 	ADD4, cpu->gprs[rd] += cpu->gprs[rm]; if (rd == ARM_PC) { currentCycles += ThumbWritePC(cpu); })
 
-DEFINE_INSTRUCTION_WITH_HIGH_THUMB(CMP3, int32_t aluOut = cpu->gprs[rd] - cpu->gprs[rm];
+DEFINE_INSTRUCTION_WITH_HIGH_THUMB(CMP3, int32_t aluOut = (uint32_t)cpu->gprs[rd] - cpu->gprs[rm];
                                    THUMB_SUBTRACTION_S(cpu->gprs[rd], cpu->gprs[rm], aluOut))
 DEFINE_INSTRUCTION_WITH_HIGH_THUMB(
 	MOV3, cpu->gprs[rd] = cpu->gprs[rm]; if (rd == ARM_PC) { currentCycles += ThumbWritePC(cpu); })

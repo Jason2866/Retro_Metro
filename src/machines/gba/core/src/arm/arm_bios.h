@@ -16,11 +16,11 @@
 
 struct ARMCore;
 
-// Values of the block cache's native field; 1 and 2 are the mixer's.
+// Values of the block cache's native field; those below 8 are the mixer's.
 enum {
 	ARM_BIOS_NONE = 0,
-	ARM_BIOS_DIV_SHIFT = 3, // Div: shifts the divisor up to the dividend
-	ARM_BIOS_DIV_LOOP = 4,  // Div: one quotient bit per round
+	ARM_BIOS_DIV_SHIFT = 8, // Div: shifts the divisor up to the dividend
+	ARM_BIOS_DIV_LOOP = 9,  // Div: one quotient bit per round
 };
 
 #ifdef __cplusplus

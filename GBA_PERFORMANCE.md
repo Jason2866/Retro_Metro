@@ -35,11 +35,13 @@ speed.
 | --- | --- | --- |
 | machine | hash of a save state after 600 frames | `41982fc0` |
 | picture | hash of the last frame | `2c629e6a` |
-| sound | hash of all audio output | `b71d32ec` |
+| sound | hash of all audio output | `5282713e` |
 | after 2 resets | picture after two resets (renderer down and up) | `1a87dfb9` |
 
-A speed change must leave all four unchanged. The sound value changed once
-on purpose, in a679f77 (see [Block cache](#block-cache)).
+A speed change must leave all four unchanged. The sound value changed twice on
+purpose: in a679f77 (see [Block cache](#block-cache)), and from `b71d32ec` to
+`5282713e` when the native mixer became exact. The new value is the one the
+block cache gives without the native mixer.
 
 These checksums come from the block-cache build. They are not the same as a
 pure interpreter build (`-DMGBA_DISABLE_BLOCKCACHE=1`), which gives machine
@@ -71,9 +73,22 @@ maps host PCs to firmware symbols.
 | block cache: per-page invalidation, two-way sets (a679f77) | 12.67 ms | 14.10 ms |
 | no core data in LP SRAM (55dbb81), chip v1.0 | 12.44 → **11.74 ms** | 13.64 → **12.90 ms** |
 
-The last row comes from another board (chip rev v1.0, PSRAM at 200 MHz), so
-compare only its two values with each other. The rows above are from the v0.1
-board.
+| JIT, native mixer exact, chip v1.0 | 11.74 → **10.07 ms** | 12.90 → **11.71 ms** |
+
+The last two rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
+don't compare them with the rows above, which are from the v0.1 board.
+
+*Super Mario Ball*, a slow game with the stereo mixer (chip v1.0, scripted play
+from power-on to the first table, then 600 frames):
+
+| build | every 3rd frame drawn | worst frame | every frame drawn |
+| --- | --- | --- | --- |
+| block cache only | 22.05 ms | 32.1 ms | 23.59 ms |
+| JIT and stereo mixer | **12.71 ms** | 29.9 ms | **14.41 ms** |
+
+Machine, picture and sound are the same in both. The average is now below
+16.74 ms, single frames are not. In Spyro the worst frame even went from
+14.3 to 20.4 ms, see [What to do next](#what-to-do-next).
 
 The benchmark scene now runs faster than real time in both modes. That
 holds for this scene only. In the game, the main core also presents frames
@@ -156,12 +171,20 @@ Effect, Spyro over 30 s:
   - guest registers in host registers;
   - cycles counted exactly;
   - fast paths for IWRAM/ROM accesses;
-  - an event check on each backward branch.
+  - on each backward branch it leaves if an event could fall due within the
+    next round. The rest up to the event runs as an ordinary block, so events
+    come at the exact instruction.
 
   It runs wherever IWRAM holds exactly that loop. It brings by far the
   largest single gain, 17.41 → 12.67 ms. Since 3de2576 it saves the cycle
   count before calls into the core and reloads the next event time after
   them.
+- **MP2K sound mixer, stereo**
+  ([arm_mixer_stereo.S](src/machines/gba/core/src/arm/arm_mixer_stereo.S)).
+  The same for the two loops of the driver's stereo build: with resampling, and
+  for samples played at their own rate. The two mixing buffers may be any
+  distance apart. Super Mario Ball, without the JIT: 22.6 → 16.8 ms (measured
+  before the exact event check).
 - **BIOS division** (`SWI 6`,
   [arm_bios.c](src/machines/gba/core/src/arm/arm_bios.c), d6e1cca). The two
   loops of the original BIOS's Div routine run natively, instruction by
@@ -258,6 +281,9 @@ None of these changed the benchmark checksums. Together they cost about
 
 ## Where the time goes now
 
+This profile is from before the JIT. For the time with it see
+[JIT and internal RAM](#jit-and-internal-ram).
+
 Block profiler, Spyro, 30 s window, after a679f77. The profiler build is
 slower than the bench build; the shares are what matter.
 
@@ -295,20 +321,21 @@ Other measured facts:
 
 ## Remaining optimization opportunities
 
-The gains below are estimates from the profile, not measurements.
+The gains below are estimates from the profile before the JIT, not
+measurements. What to do about the JIT itself is in
+[What to do next](#what-to-do-next). Numbers 4 and 10 were block chaining and the
+JIT, which are done.
 
 | # | opportunity | expected gain | effort | risk / notes |
 | --- | --- | --- | --- | --- |
 | 1 | **Cheaper audio sample event**: generate PSG samples in batches instead of 274 single events per frame, or speed up `GBAudioSamplePSG` | 3–5 % | medium | a cheaper event body was tried: no gain, see [Tried without gain](#tried-without-gain-sample-event-and-fifo-dma). Fewer events (batching) is still open |
 | 2 | **Merge sound-FIFO DMA into the audio path**: FIFO refills run as DMA events (most of the 430 per frame); serving them without a timing event each | 2–4 % | medium | batching units 2–4 of a refill (2 events instead of 5) was tried: no gain, see [Tried without gain](#tried-without-gain-sample-event-and-fifo-dma) |
 | 3 | **Code layout for the I-cache**: place the hottest handlers, the run loop and the event code next to each other, ordered by profile (linker ordering or one hot section) | 2–5 % | low–medium | L1 code miss rate is 11 %; the IRAM limit restricts what can move |
-| 4 | **Block chaining**: a block remembers its successor (or both branch targets), skipping hash and lookup | 2–4 % | medium | needs to be undone when a block is dropped (WRAM generations, flushes) |
 | 5 | **Native BIOS interrupt path**: IRQ entry/exit (0x140–0x184) natively, like Div | 2–4 % (original BIOS only) | medium | only for the original BIOS; the HLE BIOS already avoids it |
 | 6 | **Native `CpuSet` copy**: a native fill was tried and gave nothing; copies were not tried | 0–2 % | low | the dispatcher around it costs as much as the copy |
 | 7 | **More Thumb fusions**: frequent pairs in the hot ROM blocks (load + add, compare + branch variants) | 1–3 % | low per pattern | every fused handler must reproduce flags and cycles exactly |
 | 8 | **Smaller block headers** (12 → 8 bytes) or a smaller table | 0.5–1.5 % | low | fewer data-cache misses on dispatch |
 | 9 | **Native translation of game-specific hot loops** (e.g. the IWRAM loop at `0x03005710`) | up to 4 % in Spyro | medium | helps one game only; the mixer is worth it because most games share it |
-| 10 | **Dynamic recompiler (JIT)**: generate RISC-V code per block | large (2× or more for the block share) | very high | `SelfTest/jit_spike` shows it is feasible: generated code runs at full speed. Publishing code costs about 7 µs for a single cache line and about 12 µs for a whole 16 KiB batch at once, so blocks should be published in batches. It needs space for generated code: see [JIT and internal RAM](#jit-and-internal-ram) |
 
 Already tried, no gain: native `CpuSet` fill loop, waking the render task
 every 8 lines instead of per frame, `-Os` for the core (slower), a cheaper
@@ -367,104 +394,121 @@ larger change.
 
 ## JIT and internal RAM
 
-Other games take about 30 ms per frame, so they need 1.8× overall to reach
-16.74 ms. This section works out whether a JIT can deliver that within the
-memory the firmware has. Figures marked *assumed* are estimates, not
-measurements.
+[arm_jit.c](src/machines/gba/core/src/arm/arm_jit.c) translates the guest's ARM
+and Thumb blocks to RISC-V. The block cache decides which blocks (those that ran
+12 times), enters them and interprets the rest. `-DMGBA_NO_JIT` leaves it out; the
+block profiler build has none either.
 
-**Speed-up the JIT must reach.** Assume the 30 ms games split their time like
-Spyro: 70 % blocks (21 ms) and 30 % events (9 ms). The JIT speeds up blocks by
-a factor k and leaves events alone.
+**How it works**
 
-| goal | needs | k with today's events | k if #1 and #2 save 2 ms of events |
-| --- | --- | --- | --- |
-| benchmark at 16.74 ms | blocks ≤ 7.7 ms | **2.7×** | 2.2× |
-| in game (presenting costs about 2.1 ms per emulated frame) | blocks ≤ 5.6 ms | **3.7×** | 2.8× |
+- Guest registers, flags, the cycle count and the next event stay in host
+  registers from block to block.
+- Events come at the same instruction as in the interpreter. A run of
+  instructions with a fixed cost is paid for at its start. If that reaches the
+  next event, the interpreter takes over there.
+- IWRAM, EWRAM and cartridge accesses go through small stubs, everything else
+  through the core's functions.
+- Blocks link to each other through slots that are filled in on first use.
+- 16-bit instructions are used where there are any.
+- BIOS code is not translated.
+- When the code area (2 MB) is full, or wait states or the idle loop change, all
+  code is dropped.
 
-These factors apply to *all* block time, not just a hot subset. Before
-building anything, run the block profiler on one or two of the 30 ms games
-to check the 70/30 assumption.
+**Where the code is**
 
-**Code size per guest instruction.** The hand-written mixer turns 22 guest ARM
-instructions into about 200 RISC-V instructions, slow paths included. That is
-about 9 per guest instruction, even with guest registers held in host
-registers. A general translator also needs exact cycle counts, flags and calls
-into the memory handlers (`lui`+`addi`+`jalr`, since flash is out of `jal`
-range). *Assumed:* 8–12 host instructions, so **30–40 bytes per guest
-instruction** with compressed instructions.
+- Every block starts in PSRAM.
+- 28–40 KB of L2MEM, reserved before the game's own memory, hold the stubs
+  (4 KB) and the hot blocks. Blocks count as hot when events keep falling due in
+  them. That is a sample of where the guest's time goes and costs nothing extra.
+- To make room, the ARM and Thumb handler tables (20 KB), `GBALoadMultiple`,
+  `GBAStoreMultiple` (12 KB) and the block builder moved from internal RAM to
+  flash.
 
-**How much code needs translating.** In 30 s the pool never filled (0
-flushes, see [Block cache](#block-cache)). So everything Spyro built after its
-last flush is under 32768 guest instructions, which is ≤ 1.1–1.3 MB of
-generated code. How much of that is hot has not been measured. *Assumed:* 4–8
-k guest instructions, or **140–320 KB of generated code**, to cover nearly all
-block time.
+**Checks**
 
-**What internal RAM offers today.**
+- 8 games in a simulator, JIT against interpreter: same state, picture and sound.
+- Random ARM and Thumb programs, compared at every event: no difference.
+- Mixer loops against the interpreter, compared at every event: no difference.
+- On the board: the checksums above, in both games.
 
-- While a game runs, only about 8 KB of L2MEM stays free, the largest block
-  7 KB (Spyro, 55dbb81). The largest piece before IWRAM is allocated is 38 KB.
-- The 31 KB given here earlier counted the slow LP SRAM too, which is no place
-  for generated code. The `heap game` log line now shows L2MEM separately.
-- 8 KB is room for about 200–270 guest instructions, a few percent of the
-  assumed hot set.
-- The [IRAM limit](#constraints) does **not** apply to a JIT buffer.
-  - It concerns code linked into the bootloader's range, which runs without
-    the instruction cache being emptied.
-  - Generated code is published with an explicit instruction-cache invalidate
-    (`jit_publish()`), so any `MALLOC_CAP_EXEC | MALLOC_CAP_INTERNAL` heap
-    block in L2MEM works. These flags can also return LP SRAM, and
-    `MALLOC_CAP_EXEC` can't be combined with `MALLOC_CAP_DMA`: check the
-    address of the block.
+The simulator and the random tests are not in the repository yet.
 
-**Verdict with internal RAM only: not enough for 30 ms games.** 8 KB is too
-little even for a useful hot tier, that is, translating the hottest blocks and
-leaving the rest to the block cache. A hot tier first needs more room (below).
-Its gain is *share of block time covered × (1 − 1/k)*. Example: the top 1000
-guest instructions cover 50 % (*assumed*) and k = 3. Then the JIT saves
-21 × 0.5 × 0.67 ≈ 7 ms, and a 30 ms game goes to about 23 ms. That is clearly
-faster, but not full speed.
+### What was measured
 
-**Ways to get more room**, cheapest first:
+**Internal RAM has not made it faster so far.** Times are for every 3rd frame
+drawn:
 
-1. **Smaller L2 cache** (`CONFIG_CACHE_L2_CACHE_128KB`).
-   - ESP-IDF takes the L2 cache from the top of the 768 KB internal RAM
-     (`SRAM_HIGH_SIZE = 0x80000 − L2 size` in `memory.ld.in`). 256 → 128 KB
-     gives 128 KB more upper RAM, enough for about 3.5–4 k guest
-     instructions.
-   - Cost: the L2 caches flash code and all PSRAM data: ROM, EWRAM, and the
-     block table and pool (448 KB).
-   - A JIT replaces most of the table and pool traffic, which partly makes up
-     for the smaller cache.
-   - **Testable now** with one benchmark run and no code change. It measures
-     what the smaller L2 costs the current build.
-2. **Generated code in PSRAM.**
-   - For chip rev < 3 with `CONFIG_ESP_SYSTEM_MEMPROT=n`,
-     `cpu_region_protect.c` sets no PMP entry over the PSRAM window
-     (0x48000000–0x4c000000). PMA entry 13 marks that window RWX. So
-     machine-mode code can execute there; flash XIP from PSRAM relies on the
-     same path.
-   - Space is not a problem then (14 MB free).
-   - Cost: every L1 I-cache miss goes to the 256 KB L2, and on an L2 miss to
-     PSRAM (≥ 24 host cycles per line). It only pays off if the hot code
-     stays in L2.
-   - **Not tested.** `jit_spike` only used internal RAM. Next step: run the
-     spike's tests with a `MALLOC_CAP_SPIRAM` buffer and check whether
-     `esp_cache_msync` also writes the L2 back for code. Then measure the
-     8-instruction loop with a warm L2 and with a cold one.
-3. **Two tiers.** Keep the hottest blocks in internal RAM (8 KB, or about 136 KB
-   with option 1) and the rest in PSRAM. Profile counts from the block cache
-   decide which blocks get promoted.
+| code placement | Spyro | Super Mario Ball |
+| --- | --- | --- |
+| all in PSRAM (mixer not exact yet) | 9.64 ms | 11.91 ms |
+| stubs in PSRAM, hot blocks in L2MEM | 10.02 ms | 12.39 ms |
+| stubs in the 8 KB scratchpad (SPM), hot blocks in L2MEM | 11.23 ms | — |
+| stubs and hot blocks in L2MEM (current) | 10.07 ms | 12.71 ms |
 
-**Missing measurements**, all from the existing block profiler:
+- The first row can't be compared directly: the exact mixer costs time as well.
+  How much was not measured alone.
+- In Spyro 89 % of the sampled events fell due in blocks in L2MEM, in Super Mario
+  Ball 56 %. So where the blocks are is not what holds it back most.
+- The scratchpad is slower for code. The reason was not measured.
 
-- the time split for one or two 30 ms games;
-- the cumulative share of block time against guest instructions, sorted by
-  heat (for example 500 / 1 k / 2 k / 4 k / 8 k instructions). This curve
-  tells how much internal RAM a hot tier needs.
+**Half of the time is spent outside translated code** (Super Mario Ball,
+sampling profiler, stubs in PSRAM):
 
-Then each option's gain can be computed from the formula above instead of
-assumed.
+| | share |
+| --- | --- |
+| translated code | up to 49 % (all samples outside flash and IRAM) |
+| run loop | 7.9 % |
+| `_GBASwitchRegion`, `_branchFar`, `GBASetActiveRegion`, `rom_cache_page_for_addr` | 8.0 % |
+| `GBAAudioSample`, `_sample` | 4.1 % |
+| building blocks | 3.0 % |
+| DMA events | 2.1 % |
+
+**Why it leaves translated code**, per frame:
+
+| | count |
+| --- | --- |
+| branches to another 64 KB page or another memory | 1021 |
+| entries from the run loop | 838 |
+| blocks interpreted | 532 |
+| stops because an event is due | 293 |
+| stops although no event is due yet (the check is for a whole run) | 230 |
+| blocks built again | 86 |
+
+### What to do next
+
+In this order. None of the gains have been measured.
+
+1. **Branches to another page without C.** 1021 per frame, about 8 % of the
+   time. Direct links between ROM pages, with the bookkeeping of
+   `GBASetActiveRegion()` and the ROM cache done in a stub.
+2. **Find out why 86 blocks are built again in every frame.** There should be
+   almost none after the start. Candidates: two blocks pushing each other out of
+   a set, or data next to code in IWRAM.
+3. **Fewer stops and shorter ways back.** After a stop the interpreter finishes
+   the block. A second entry in the middle of the block, or checks for shorter
+   runs, would avoid that. Most of these stops are at the mixer
+   (`0x030061a4`–`0x030061fc`).
+4. **Call the native mixer from translated code** instead of through the run loop
+   (135 per frame).
+5. **Worst frames** (20 ms in Spyro, 30 ms in Super Mario Ball). Probably many
+   new blocks translated in one frame. Measure first; then a limit per frame,
+   publishing several blocks at once, or a higher count before translating.
+6. **Smaller code.** About 170 bytes per block on average. Memory accesses are
+   the largest part: passing the PC to the stubs costs up to 8 bytes each. Fewer
+   L2 misses follow: the counter for them is about 6 times that of the build
+   without JIT.
+7. **Settle the placement of stubs and blocks** once 1–4 are done, with the table
+   above. Then also test `CONFIG_CACHE_L2_CACHE_128KB`, which gives 128 KB more
+   L2MEM but slows down everything else in PSRAM and flash.
+8. **Translate BIOS code**, for games that use much of it.
+9. **Audio events**: numbers 1 and 2 in the table of
+   [opportunities](#remaining-optimization-opportunities) weigh more now that the
+   blocks are faster.
+10. **Put the tests in the repository**: the simulator and the random programs. And
+    repair `SelfTest/jit_spike`, which no longer links with the current ESP-IDF
+    (`--enable-non-contiguous-regions discards section`), with or without the JIT.
+11. **Test more games on the board**, over longer play. So far it was two games
+    there, 600 frames at a time.
 
 ## Known deviations
 
@@ -472,14 +516,6 @@ assumed.
   run as one handler. An event that falls due after the first instruction
   of a pair is processed only after the second. Event times stay exact.
 
-- **Native mixer and event order** (PR review point 137). The native mixer
-  checks events only on backward branches. An event that falls due inside
-  a loop iteration is processed a few instructions later than the
-  interpreter would. Event times stay exact, but the order relative to the
-  mixer's stores can differ: with and without the native mixer the sound
-  checksum differs (`b71d32ec` vs. `5282713e`). Exact behavior would need
-  exits at every instruction where an event can fall due, which costs much
-  of the mixer's gain.
 - **Block cache vs. pure interpreter.** Even without the native mixer the
   final machine state differs from the interpreter's (`41982fc0` vs.
   `c17121a0`). The cause is not found yet. Since a679f77 the result no
@@ -493,10 +529,10 @@ assumed.
   without emptying the instruction cache (`RetroMetro/iram_limit.ld` checks
   this at link time). Less than 1 KB is left; new hot code goes to upper
   RAM with `MGBA_HOT_HIGH`.
-- **Internal heap.** IWRAM (32 KB) must stay in internal RAM. When a game
-  starts, the largest free internal block before IWRAM is allocated is
-  38 KB. While the game runs, about 8 KB of L2MEM stays free (largest block
-  7 KB). The internal heap's free size also counts LP SRAM, which is too slow
+- **Internal heap.** IWRAM (32 KB) must stay in internal RAM. Before a game
+  starts, about 85 KB of L2MEM are free in two parts of 45 and 32 KB. IWRAM
+  takes one, the JIT most of the other. While Super Mario Ball runs, about 11 KB
+  stay free (largest block 6 KB). The internal heap's free size also counts LP SRAM, which is too slow
   for hot data: allocate with `MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA`.
 - **PSRAM.** Plenty of space (14 MB free), but every access that misses the
   caches costs about 24 host cycles or more.

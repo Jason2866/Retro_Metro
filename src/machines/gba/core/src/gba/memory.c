@@ -13,6 +13,7 @@
 #include <mgba/internal/gba/io.h>
 #include <mgba/internal/gba/serialize.h>
 #include "gba/hle-bios.h"
+#include "arm/arm_jit.h"
 #ifndef MGBA_DISABLE_BLOCKCACHE
 #include "arm/arm_blockcache.h"
 #endif
@@ -28,6 +29,12 @@
 #define MGBA_HOT IRAM_ATTR
 #else
 #define MGBA_HOT
+#endif
+// With the translator these are the way out for odd cases only
+#ifdef MGBA_JIT
+#define MGBA_HOT_LDM
+#else
+#define MGBA_HOT_LDM MGBA_HOT
 #endif
 
 #ifdef MGBA_ROM_CACHE
@@ -330,6 +337,7 @@ static void _analyzeForIdleLoop(struct GBA* gba, struct ARMCore* cpu, uint32_t a
 					if ((uint32_t)info.op1.immediate + nextAddress + WORD_SIZE_THUMB * 2 == address) {
 						gba->idleLoop = address;
 						gba->idleOptimization = IDLE_LOOP_REMOVE;
+						ARMJitInvalidate();
 					}
 					gba->idleDetectionStep = -1;
 					return;
@@ -355,6 +363,7 @@ static void __attribute__((noinline)) _GBAIdleLoopStep(struct GBA* gba, struct A
 				++gba->idleDetectionFailures;
 				if (gba->idleDetectionFailures > IDLE_LOOP_THRESHOLD) {
 					gba->idleOptimization = IDLE_LOOP_IGNORE;
+					ARMJitInvalidate();
 				}
 				break;
 			}
@@ -1645,7 +1654,7 @@ void GBAPatch8(struct ARMCore* cpu, uint32_t address, int8_t value, int8_t* old)
 		}                                \
 	}
 
-MGBA_HOT uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction,
+MGBA_HOT_LDM uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction,
                                   int* cycleCounter) {
 	struct GBA* gba = (struct GBA*)cpu->master;
 	struct GBAMemory* memory = &gba->memory;
@@ -1747,7 +1756,7 @@ MGBA_HOT uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mas
 		}                                                                                               \
 	}
 
-MGBA_HOT uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction,
+MGBA_HOT_LDM uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction,
                                    int* cycleCounter) {
 	struct GBA* gba = (struct GBA*)cpu->master;
 	struct GBAMemory* memory = &gba->memory;
@@ -1824,6 +1833,15 @@ MGBA_HOT uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int ma
 	return address | addressMisalign;
 }
 
+#ifdef MGBA_JIT
+static void _copyWaitstates(char out[4][16], const struct GBAMemory* memory) {
+	memcpy(out[0], memory->waitstatesSeq16, 16);
+	memcpy(out[1], memory->waitstatesNonseq16, 16);
+	memcpy(out[2], memory->waitstatesSeq32, 16);
+	memcpy(out[3], memory->waitstatesNonseq32, 16);
+}
+#endif
+
 void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 	struct GBAMemory* memory = &gba->memory;
 	struct ARMCore* cpu = gba->cpu;
@@ -1835,6 +1853,11 @@ void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 	int ws2 = (parameters & 0x0300) >> 8;
 	int ws2seq = (parameters & 0x0400) >> 10;
 	int prefetch = parameters & 0x4000;
+#ifdef MGBA_JIT
+	char before[4][16];
+	bool hadPrefetch = memory->prefetch;
+	_copyWaitstates(before, memory);
+#endif
 
 	memory->waitstatesNonseq16[GBA_REGION_SRAM] = memory->waitstatesNonseq16[GBA_REGION_SRAM_MIRROR] =
 		GBA_ROM_WAITSTATES[sram];
@@ -1874,6 +1897,13 @@ void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 		2 * memory->waitstatesSeq16[GBA_REGION_ROM2] + 1;
 
 	memory->prefetch = prefetch;
+#ifdef MGBA_JIT
+	char after[4][16];
+	_copyWaitstates(after, memory);
+	if (memcmp(before, after, sizeof(before)) || hadPrefetch != memory->prefetch) {
+		ARMJitInvalidate();
+	}
+#endif
 
 	cpu->memory.activeSeqCycles32 = memory->waitstatesSeq32[memory->activeRegion];
 	cpu->memory.activeSeqCycles16 = memory->waitstatesSeq16[memory->activeRegion];
@@ -1915,6 +1945,9 @@ void GBAAdjustEWRAMWaitstates(struct GBA* gba, uint16_t parameters) {
 
 	int wait = 15 - ((parameters >> 8) & 0xF);
 	if (wait) {
+		if (memory->waitstatesNonseq16[GBA_REGION_EWRAM] != wait) {
+			ARMJitInvalidate();
+		}
 		memory->waitstatesNonseq16[GBA_REGION_EWRAM] = wait;
 		memory->waitstatesSeq16[GBA_REGION_EWRAM] = wait;
 		memory->waitstatesNonseq32[GBA_REGION_EWRAM] = 2 * wait + 1;

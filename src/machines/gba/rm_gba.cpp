@@ -32,6 +32,7 @@
 #include "settings/rm_settings.h"
 #include "rom_cache.h"
 #include "arm/arm_blockprof.h"
+#include "arm/arm_jit.h"
 
 extern "C" {
 #include <mgba/core/core.h>
@@ -151,6 +152,7 @@ void cleanup_resources() {
 		s_core = nullptr;
 	}
 	s_save_vf = nullptr;  // owned and closed by core->deinit()
+	ARMJitDeinit();
 	rom_cache_deinit();
 	if (s_has_zip_rom) {
 		rm_rom_free(&s_zip_rom);
@@ -184,6 +186,7 @@ bool gba_start_file(const char* path, uint32_t sample_rate, const char* save_pat
 #ifdef MGBA_BLOCK_PROFILE
 	ARMBlockProfInit();  // before the ROM cache takes the free PSRAM
 #endif
+	ARMJitInit();  // this too; the game runs without it as well
 
 #ifdef ESP_PLATFORM
 	s_fb = (uint16_t*)heap_caps_aligned_calloc(128, 1, (size_t)GBA_W * GBA_H * 2, MALLOC_CAP_SPIRAM);
@@ -620,6 +623,15 @@ void bench_run(void) {
 			round, FRAMES, busy / 1000.0 / FRAMES, worst / 1000.0, (g_gba_scanline_us - r0) / 1000.0 / FRAMES,
 			(unsigned long)machine, (unsigned long)fnv1a(2166136261u, gba_frame_exact(), (size_t)GBA_W * GBA_H * 2),
 			(unsigned long)sound);
+#ifdef MGBA_JIT
+		const struct ARMJitStats& j = g_arm_jit_stats;
+		printf(
+			"bench: translated since the start: %lu blocks, %lu KB; %lu again into internal RAM; dropped all %lu times, "
+			"internal %lu; of the events in translated code %lu of %lu came in internal RAM\n",
+			(unsigned long)j.slowBlocks, (unsigned long)(j.slowBytes >> 10), (unsigned long)j.fastBlocks,
+			(unsigned long)j.flushes, (unsigned long)j.fastFlushes, (unsigned long)j.fastSamples,
+			(unsigned long)j.samples);
+#endif
 		printf("bench: waiting for the other core %.2f ms/frame, it drew %.2f ms/frame\n",
 		       (g_gba_thread_wait_us - wait0) / 1000.0 / FRAMES, (g_gba_thread_busy_us - busy0) / 1000.0 / FRAMES);
 		printf(

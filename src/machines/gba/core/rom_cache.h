@@ -36,6 +36,9 @@ typedef struct {
 // PSRAM and opens the ROM file for paging. Returns false on failure.
 bool rom_cache_init(const char* path, size_t cache_bytes);
 
+// The cache itself, for generated code that looks pages up without a call.
+rom_cache_t* rom_cache_get(void);
+
 // Tear down the global cache, free PSRAM and close the file.
 void rom_cache_deinit(void);
 

@@ -1,0 +1,92 @@
+/* Copyright (c) 2026
+ * Translates the guest's hot blocks to RISC-V (RV32IM). The block cache
+ * (arm_blockcache.c) decides which, enters them, and interprets the rest.
+ *
+ * Translated code is exact: at every point where the interpreter would take an
+ * event, it leaves with the state and the cycle count the interpreter would
+ * have there. -DMGBA_NO_JIT leaves it out; without memory for it, or on other
+ * hosts, the interpreter does everything.
+ */
+#ifndef ARM_JIT_H
+#define ARM_JIT_H
+
+#if defined(__riscv) && !defined(MGBA_NO_JIT) && !defined(MGBA_BLOCK_PROFILE) && !defined(MGBA_DISABLE_BLOCKCACHE)
+#define MGBA_JIT 1
+#endif
+
+#include <stdbool.h>
+#include <stdint.h>
+
+struct ARMCore;
+
+// Where translated code stopped inside a block: an event may be due before the
+// next check, so the interpreter goes on from handler `index` of block `tag`.
+struct ARMJitStop {
+	uint32_t index;
+	uint32_t pc;   // gprs[ARM_PC] there
+	uint32_t tag;
+};
+
+struct ARMJitBlock {
+	uint32_t tag;            // start address | mode
+	const void* code;        // the guest's instructions
+	uint32_t count;          // how many
+	const uint8_t* handler;  // the handler of each; two instructions can share one
+	const uint16_t* gen;     // RAM blocks: valid while *gen == genValue
+	uint16_t genValue;
+};
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Memory for the code. Call before the ROM cache takes what is free.
+bool ARMJitInit(void);
+void ARMJitDeinit(void);
+
+#ifdef MGBA_JIT
+// Something the code has built in has changed (wait states, idle loop, a new
+// game): drop it all before running any of it again.
+extern bool g_arm_jit_stale;
+static inline void ARMJitInvalidate(void) {
+	g_arm_jit_stale = true;
+}
+// Forgets all code and prepares for the CPU as it is set up now.
+void ARMJitRestart(struct ARMCore* cpu);
+
+// Entry of the translated block, 0 if it can't be translated. Sets
+// g_arm_jit_stale if there was no room. With `slow`, its code in PSRAM: writes
+// it again in internal RAM, 0 if that is full.
+uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, uint32_t slow);
+
+// The part in internal RAM: is this code there, is there room, its version in
+// PSRAM, and back to that for all (the block table has to follow first).
+bool ARMJitIsFast(uint32_t code);
+bool ARMJitHasFast(void);
+bool ARMJitFastFull(void);
+uint32_t ARMJitSlowCode(uint32_t code);
+void ARMJitEmptyFast(void);
+
+extern struct ARMJitStats {
+	uint32_t stubBytes, slowBlocks, slowBytes, fastBlocks, fastFlushes, flushes;
+	uint32_t samples, fastSamples; // events that came due in translated code
+} g_arm_jit_stats;
+
+// Runs from `code` until C is needed: NULL to go on at gprs[ARM_PC].
+extern const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t code);
+
+// From the block cache, for the translated code.
+extern const void* const g_arm_bc_table;
+#define ARM_JIT_HEADER_BYTES 16
+#define ARM_JIT_HEADER_CODE 12
+#define ARM_JIT_CODE_MIN 256u // smaller values in the header's code field are no code
+uint32_t ARMBlockCacheFindCode(uint32_t tag);
+#else
+static inline void ARMJitInvalidate(void) {}
+#endif
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif
