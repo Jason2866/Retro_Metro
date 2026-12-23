@@ -167,8 +167,11 @@ bool rom_cache_init(const char* path, size_t cache_bytes) {
 		return false;
 	}
 	ESP_LOGW(TAG, "cache buffer at %p", base);
-	uint16_t* slot_to_page = heap_caps_malloc(slot_count * sizeof(uint16_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-	uint32_t* slot_last_used = heap_caps_calloc(slot_count, sizeof(uint32_t), MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	// MALLOC_CAP_DMA: not the slow LP SRAM, PSRAM rather than that.
+	const uint32_t internal = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+	const uint32_t external = MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT;
+	uint16_t* slot_to_page = heap_caps_malloc_prefer(slot_count * sizeof(uint16_t), 2, internal, external);
+	uint32_t* slot_last_used = heap_caps_calloc_prefer(slot_count, sizeof(uint32_t), 2, internal, external);
 	if (!slot_to_page || !slot_last_used) {
 		ESP_LOGE(TAG, "metadata alloc failed: stp=%p slu=%p", (void*)slot_to_page, (void*)slot_last_used);
 		free(slot_to_page);

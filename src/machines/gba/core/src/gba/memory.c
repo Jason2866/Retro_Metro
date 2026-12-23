@@ -166,11 +166,13 @@ void GBAMemoryInit(struct GBA* gba) {
 	 * but a failed heap_caps alloc aborts the boot while
 	 * HEAP_ABORT_WHEN_ALLOCATION_FAILS is on — and anonymousMemoryMap()
 	 * would retry INTERNAL first anyway. Check the largest free block up
-	 * front and go straight to PSRAM when internal RAM can't fit it. */
-	size_t iwram_free = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	 * front and go straight to PSRAM when internal RAM can't fit it.
+	 * MALLOC_CAP_DMA: not the slow LP SRAM (see anonymousMemoryMap()). */
+	const uint32_t iwram_caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+	size_t iwram_free = heap_caps_get_largest_free_block(iwram_caps);
 	bool iwram_internal = iwram_free >= GBA_SIZE_IWRAM + 0x400;
 	if (iwram_internal) {
-		gba->memory.iwram = heap_caps_aligned_calloc(64, 1, GBA_SIZE_IWRAM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+		gba->memory.iwram = heap_caps_aligned_calloc(64, 1, GBA_SIZE_IWRAM, iwram_caps);
 		iwram_internal = gba->memory.iwram != NULL;
 	}
 	if (!gba->memory.iwram) {
