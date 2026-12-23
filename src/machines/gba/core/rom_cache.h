@@ -39,6 +39,9 @@ bool rom_cache_init(const char* path, size_t cache_bytes);
 // The cache itself, for generated code that looks pages up without a call.
 rom_cache_t* rom_cache_get(void);
 
+// Where rom_cache_set_exec_page() keeps the page, for the same purpose.
+uint32_t* rom_cache_exec_page(void);
+
 // Tear down the global cache, free PSRAM and close the file.
 void rom_cache_deinit(void);
 

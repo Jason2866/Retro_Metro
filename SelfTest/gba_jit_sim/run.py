@@ -17,7 +17,7 @@ ARCH = ["-march=rv32imac_zicsr_zifencei", "-mabi=ilp32"]
 JOBS = max(1, (os.cpu_count() or 2) - 1)
 
 # The second one has little internal RAM for hot code and empties it all the time
-VARIANTS = {"normal": [], "stress": ["-DSIM_INTERNAL=33000", "-DBC_WINDOW=500"]}
+VARIANTS = {"normal": [], "stress": ["-DSIM_INTERNAL=33000", "-DBC_WINDOW=500", "-DROM_CACHE_BYTES=0x180000"]}
 
 
 def newest(paths):
@@ -123,7 +123,7 @@ def main():
         print("built", flush=True)
 
         jobs = []
-        for kind, count in (("cpu", args.programs), ("mixer", args.mixer)):
+        for kind, count in (("cpu", args.programs), ("jumps", args.programs), ("mixer", args.mixer)):
             step = max(1, -(-count // JOBS))
             for first in range(args.first, args.first + count, step):
                 n = min(step, args.first + count - first)

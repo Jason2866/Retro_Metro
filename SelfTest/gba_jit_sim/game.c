@@ -17,6 +17,10 @@
 #include "arm/arm_mixer.h"
 #include "rom_cache.h"
 
+#ifndef ROM_CACHE_BYTES
+#define ROM_CACHE_BYTES (12u << 20)
+#endif
+
 static uint16_t s_picture[GBA_VIDEO_HORIZONTAL_PIXELS * GBA_VIDEO_VERTICAL_PIXELS];
 static uint32_t s_sound = 1;
 
@@ -53,7 +57,7 @@ int main(int argc, char** argv) {
 	// In the firmware's order: the JIT takes its memory first
 	g_arm_mixer_native = translate;
 	if (translate) ARMJitInit();
-	if (!rom_cache_init(argv[0], 12u << 20)) {
+	if (!rom_cache_init(argv[0], ROM_CACHE_BYTES)) {
 		puts("can't load the game");
 		return 2;
 	}

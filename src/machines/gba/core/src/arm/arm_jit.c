@@ -41,6 +41,9 @@
 
 #ifdef MGBA_ROM_CACHE
 #include "rom_cache.h"
+extern uint32_t g_rom_cache_pc_lo;
+extern uint32_t g_rom_cache_pc_hi;
+extern uint32_t g_rom_cache_fast_mask;
 #endif
 
 #ifdef ESP_PLATFORM
@@ -133,7 +136,9 @@ static struct {
 	insn_t* ldm[2];
 	insn_t* stm[2];
 	insn_t* branch;
-	insn_t* far;
+	insn_t* farBios;
+	insn_t* far[2];   // [thumb]
+	insn_t* farGo[2];
 	insn_t* call;
 	insn_t* dispatch;
 	insn_t* dispatchMem;
@@ -490,6 +495,8 @@ static uint32_t _branchFar(struct ARMCore* cpu, uint32_t target) {
 #define CPU_PSR ((int32_t)offsetof(struct ARMCore, cpsr))
 #define CPU_CYCLES ((int32_t)offsetof(struct ARMCore, cycles))
 #define CPU_NEXT ((int32_t)offsetof(struct ARMCore, nextEvent))
+#define CPU_MEM(FIELD) ((int32_t)offsetof(struct ARMCore, memory.FIELD))
+_Static_assert(offsetof(struct ARMCore, memory) + sizeof(struct ARMMemory) < 2048, "offset doesn't fit");
 
 static void emitSpill(void) {
 	for (int i = 0; i < 15; ++i) {
@@ -847,6 +854,169 @@ static void emitDispatch(bool link, bool self) {
 	}
 }
 
+// GBASetActiveRegion() for a branch out of the page, from code that isn't in the
+// BIOS: A0 = target (kept), A1 = PC. Adds the branch's cycles. What needs more
+// than new pointers goes to C: pages that aren't in memory, idle loops, the BIOS
+// and invalid addresses. The prefetch words stay as they are: before anything
+// reads them they are fetched anew, except those of the BIOS.
+static insn_t* emitHop(bool thumb) {
+	struct GBA* gba = s.gba;
+	struct GBAMemory* memory = &gba->memory;
+	const uint32_t step = thumb ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
+	const uint8_t* n = thumb ? s.n16 : s.n32;
+	const uint8_t* sq = thumb ? s.s16 : s.s32;
+	insn_t* slow[8];
+	int nSlow = 0;
+	insn_t* at = e;
+	SRLI(T0, A0, 24);
+	if (!thumb) {
+		ANDI(T1, A0, 3);
+		slow[nSlow++] = br(BNE, T1, X0);
+	}
+	if (gba->idleOptimization >= IDLE_LOOP_REMOVE && gba->idleLoop != GBA_IDLE_LOOP_NONE) {
+		li(T1, gba->idleLoop);
+		slow[nSlow++] = br(BEQ, A0, T1);
+	}
+	if (gba->idleOptimization >= IDLE_LOOP_DETECT) {
+		int32_t active = la_hi(T1, &memory->activeRegion);
+		LW(T1, active, T1);
+		insn_t* other = br(BNE, T1, T0);
+		int32_t jumpAt = la_hi(T1, &gba->lastJump);
+		LW(T1, jumpAt, T1);
+		slow[nSlow++] = br(BEQ, T1, A0);
+		int32_t count = la_hi(T1, &gba->idleDetectionStep);
+		SW(X0, count, T1);
+		here(other);
+	}
+	ADDI(T1, T0, -GBA_REGION_ROM0);
+	SLTIU(T1, T1, 2);
+	insn_t* wram = br(BEQ, T1, X0);
+
+	bool paged = false;
+#ifdef MGBA_ROM_CACHE
+	paged = g_rom_cache_fast_mask != 0;
+	if (paged) {
+		rom_cache_t* cache = rom_cache_get();
+		uint32_t pages = s.romSize >> ROM_CACHE_PAGE_SHIFT;
+		if (pages > cache->rom_pages) {
+			pages = cache->rom_pages; // behind it is padding
+		}
+		SLLI(A2, A0, 7);
+		SRLI(A2, A2, 7 + ROM_CACHE_PAGE_SHIFT);
+		li(T1, pages);
+		slow[nSlow++] = br(BGEU, A2, T1);
+		SLLI(T2, A2, 1);
+		int32_t map = la_hi(T1, cache->page_to_slot);
+		ADD(T2, T2, T1);
+		LH(T2, map, T2);
+		slow[nSlow++] = br(BLT, T2, X0); // not in memory
+		if (cache->slot_count < cache->rom_pages + 1) {
+			// Not all of the ROM fits: keep the order of use, and this page
+			int32_t exec = la_hi(T1, rom_cache_exec_page());
+			SW(A2, exec, T1);
+			int32_t counter = la_hi(T1, &cache->lru_counter);
+			LW(A2, counter, T1);
+			ADDI(A2, A2, 1);
+			SW(A2, counter, T1);
+			SLLI(A1, T2, 2);
+			int32_t used = la_hi(T1, cache->slot_last_used);
+			ADD(A1, A1, T1);
+			SW(A2, used, A1);
+		}
+		SLLI(T2, T2, ROM_CACHE_PAGE_SHIFT);
+		li(T1, (uint32_t)(uintptr_t)cache->base);
+		ADD(T2, T2, T1);
+		SW(T2, CPU_MEM(activeRegion), CPU);
+		li(T2, ROM_CACHE_PAGE_MASK & -step);
+		SW(T2, CPU_MEM(activeMask), CPU);
+		LUI(T1, ROM_CACHE_PAGE_SIZE >> 12);
+		SRLI(T2, A0, ROM_CACHE_PAGE_SHIFT);
+		SLLI(T2, T2, ROM_CACHE_PAGE_SHIFT);
+		int32_t lo = la_hi(A2, &g_rom_cache_pc_lo);
+		SW(T2, lo, A2);
+		ADD(T2, T2, T1);
+		int32_t hi = la_hi(A2, &g_rom_cache_pc_hi);
+		SW(T2, hi, A2);
+	}
+#endif
+	if (!paged) {
+		SLLI(A2, A0, 7);
+		SRLI(A2, A2, 7);
+		li(T1, s.romSize);
+		slow[nSlow++] = br(BGEU, A2, T1);
+		int32_t rom = la_hi(T1, &memory->rom);
+		LW(T1, rom, T1);
+		SW(T1, CPU_MEM(activeRegion), CPU);
+		li(T1, memory->romMask & -step);
+		SW(T1, CPU_MEM(activeMask), CPU);
+	}
+	insn_t* ends[2];
+	insn_t* same = NULL;
+	for (int i = 0; i < 3; ++i) {
+		static const uint8_t regions[] = {GBA_REGION_ROM0, GBA_REGION_IWRAM, GBA_REGION_EWRAM};
+		int region = regions[i];
+		if (i) {
+			here(wram);
+			ADDI(T1, T0, -region);
+			insn_t* not = br(BNE, T1, X0);
+			if (i == 1) {
+				wram = not;
+			} else {
+				slow[nSlow++] = not;
+			}
+			li(T1, (uint32_t)(uintptr_t)(i == 1 ? memory->iwram : memory->wram));
+			SW(T1, CPU_MEM(activeRegion), CPU);
+			li(T1, ((i == 1 ? GBA_SIZE_IWRAM : GBA_SIZE_EWRAM) - 1) & -step);
+			SW(T1, CPU_MEM(activeMask), CPU);
+			if (paged) {
+				int32_t lo = la_hi(T1, &g_rom_cache_pc_lo);
+				SW(X0, lo, T1);
+				li(T2, 0xFFFFFFFFu);
+				int32_t hi = la_hi(T1, &g_rom_cache_pc_hi);
+				SW(T2, hi, T1);
+			}
+		}
+		addCycles(2 + n[region] + sq[region]);
+		int32_t active = la_hi(T1, &memory->activeRegion);
+		if (!i) {
+			LW(T2, active, T1);
+			same = br(BEQ, T2, T0);
+		}
+		SW(T0, active, T1);
+		li(T1, s.s32[region]);
+		SW(T1, CPU_MEM(activeSeqCycles32), CPU);
+		li(T1, s.s16[region]);
+		SW(T1, CPU_MEM(activeSeqCycles16), CPU);
+		li(T1, s.n32[region]);
+		SW(T1, CPU_MEM(activeNonseqCycles32), CPU);
+		li(T1, s.n16[region]);
+		SW(T1, CPU_MEM(activeNonseqCycles16), CPU);
+		if (i < 2) {
+			ends[i] = jump();
+		}
+	}
+	here(ends[0]);
+	here(ends[1]);
+	here(same);
+	int32_t jumpAt = la_hi(T1, &gba->lastJump);
+	SW(A0, jumpAt, T1);
+	int32_t lastPc = la_hi(T1, &memory->lastPrefetchedPc);
+	SW(X0, lastPc, T1);
+	RET();
+
+	while (nSlow) {
+		here(slow[--nSlow]);
+	}
+	SW(RA, F_RA2, SP);
+	MV(A2, A1);
+	MV(A1, A0);
+	li(T0, (uint32_t)(uintptr_t)_branchFar);
+	CALL(s.call);
+	LW(RA, F_RA2, SP);
+	RET();
+	return at;
+}
+
 static void emitStubs(void) {
 	struct GBA* gba = s.gba;
 
@@ -1036,8 +1206,38 @@ static void emitStubs(void) {
 	LW(T2, F_LINK, SP);
 	op_i(0x67, 0, X0, T2, 12);
 
-	// A branch to anywhere: A0 = target, A1 = PC, T2 = the instruction's own cycles
-	s.far = e;
+	// Branches out of the page. To an address in A0, with A1 = PC and T2 = the
+	// instruction's own cycles; or T2 = the words from emitBranchTo()
+	for (int thumb = 0; thumb < 2; ++thumb) {
+		insn_t* hop = emitHop(thumb);
+		s.far[thumb] = e;
+		SW(T2, F_EXTRA, SP);
+		CALL(hop);
+		LW(T2, F_EXTRA, SP);
+		if (thumb) {
+			ORI(A0, A0, 1);
+		} else {
+			ANDI(A0, A0, -4);
+		}
+		ADD(CYC, CYC, T2);
+		J(s.dispatch);
+		s.farGo[thumb] = e;
+		SW(T2, F_LINK, SP);
+		LW(A0, 4, T2);
+		LW(A1, 8, T2);
+		if (thumb) {
+			ANDI(A0, A0, -2);
+		}
+		CALL(hop);
+		LW(T2, F_LINK, SP);
+		LW(T1, 12, T2);
+		LW(T0, 0, T2);
+		ADD(CYC, CYC, T1);
+		JR(T0);
+	}
+
+	// The same out of the BIOS
+	s.farBios = e;
 	SW(T2, F_EXTRA, SP);
 	MV(A2, A1);
 	MV(A1, A0);
@@ -1724,11 +1924,17 @@ static void emitBranchTo(uint32_t target, uint32_t pc, int32_t own) {
 		linkWords(target | b.thumb);
 		*e++ = pc;
 		*e++ = (uint32_t)(own + 2 + b.n + b.sq);
+	} else if (b.region != GBA_REGION_BIOS) {
+		align4();
+		jal(T2, s.farGo[b.thumb]);
+		linkWords(b.thumb ? target | 1 : target & ~3u);
+		*e++ = pc;
+		*e++ = (uint32_t)own;
 	} else {
 		li(A0, target);
 		li_near(A1, pc, A0, target);
 		li(T2, (uint32_t)own);
-		J(s.far);
+		J(s.farBios);
 	}
 }
 
@@ -1746,7 +1952,7 @@ static void emitBranchReg(int32_t own) {
 	J(s.dispatch);
 	here(other);
 	li(T2, (uint32_t)own);
-	J(s.far);
+	J(b.region == GBA_REGION_BIOS ? s.farBios : s.far[b.thumb]);
 }
 
 // BX: a change of mode is left to the handler

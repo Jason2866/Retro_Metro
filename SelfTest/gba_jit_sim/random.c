@@ -2,7 +2,7 @@
 // values. Each runs twice: in the interpreter, then translated or natively.
 // Registers, flags and time have to be the same at every event, and the RAM at
 // the end.
-// Arguments: cpu first count | mixer first count
+// Arguments: cpu first count | jumps first count | mixer first count
 #include <malloc.h>
 #include <mgba-util/vfs.h>
 #include <mgba/core/core.h>
@@ -77,6 +77,10 @@ static void on_event(struct ARMCore* c) {
 		l[19] = gba->lastJump;
 	}
 	s_run.time_left -= c->cycles;
+	if (c->halted) { // by an idle loop: here every event wakes it up
+		c->halted = 0;
+		s_run.time_left -= 100;
+	}
 	c->cycles = 0; // as the core does
 	if (s_run.interval) {
 		c->nextEvent = s_run.interval;
@@ -284,6 +288,61 @@ static void make_program(bool thumb) {
 	s_words = (unsigned)(p - s_program) + 1;
 }
 
+// Pieces of code in several ROM pages and in both RAMs that branch to each other
+#define PIECES 7
+#define PIECE_WORDS 24
+static const uint32_t s_places[PIECES] = {0x08002000, 0x08012100, 0x0801FF90, 0x08150200,
+                                          0x03001000, 0x03001200, 0x02008000};
+static uint32_t s_pieces[PIECES][PIECE_WORDS];
+static bool s_jumps;
+
+static void make_pieces(void) {
+	bool thumb[PIECES];
+	for (unsigned i = 0; i < PIECES; i++) thumb[i] = i && one_in(2); // the first one sets the registers
+	memset(s_pieces, 0, sizeof(s_pieces));
+	for (unsigned i = 0; i < PIECES; i++) {
+		uint32_t* p = s_pieces[i];
+		unsigned n = 1 + below(6), to = below(PIECES), maybe = below(PIECES);
+		uint32_t target = s_places[to] + (to ? thumb[to] : 12), there = s_places[maybe] + (maybe ? 0 : 12);
+		bool near = thumb[maybe] == thumb[i] && s_places[maybe] >> 24 == s_places[i] >> 24;
+		if (!i) {
+			*p++ = 0xE3A0C403; // as in make_program()
+			*p++ = 0xE28CCA07;
+			*p++ = 0xE89C2CC0;
+		}
+		if (thumb[i]) {
+			uint16_t* start = (uint16_t*)p;
+			uint16_t* t = start;
+			for (unsigned k = 0; k < n; k++) *t++ = (uint16_t)random_thumb();
+			if (near && one_in(2)) { // over a BL, which reaches other pages
+				*t++ = (uint16_t)(0xD000 | below(14) << 8 | 1);
+				uint32_t offset = there - (s_places[i] + (uint32_t)((uint8_t*)t - (uint8_t*)s_pieces[i])) - 4;
+				*t++ = (uint16_t)(0xF000 | (offset >> 12 & 0x7FF));
+				*t++ = (uint16_t)(0xF800 | (offset >> 1 & 0x7FF));
+			}
+			if ((t - start) & 1) *t++ = 0x46C0;
+			uint32_t r = below(6);
+			*t++ = (uint16_t)(0x4800 | r << 8); // ldr r, [pc]; bx r
+			*t++ = (uint16_t)(0x4700 | r << 3);
+			p += (t - start) / 2;
+		} else {
+			for (unsigned k = 0; k < n; k++) *p++ = random_arm();
+			if (near) { // B or BL
+				uint32_t offset = there - (s_places[i] + (uint32_t)((uint8_t*)p - (uint8_t*)s_pieces[i])) - 8;
+				*p++ = below(14) << 28 | 0x0A000000 | below(2) << 24 | (offset >> 2 & 0xFFFFFF);
+			}
+			if (one_in(2) && !(target & 1)) {
+				*p++ = 0xE51FF004; // ldr pc, [pc, #-4]
+			} else {
+				uint32_t r = free_reg();
+				*p++ = 0xE59F0000 | r << 12; // ldr r, [pc]; bx r
+				*p++ = 0xE12FFF10 | r;
+			}
+		}
+		*p = target;
+	}
+}
+
 static uint32_t s_iwram[IWRAM_WORDS], s_ewram[EWRAM_WORDS]; // at the start
 static uint32_t s_ref_iwram[IWRAM_WORDS], s_ref_ewram[EWRAM_WORDS];
 
@@ -307,7 +366,11 @@ static void run_program(uint32_t test, uint32_t address, uint16_t waitcnt) {
 	if (gba->memory.savedata.data && gba->memory.savedata.type == GBA_SAVEDATA_SRAM) {
 		memset(gba->memory.savedata.data, 0xFF, GBA_SIZE_SRAM);
 	}
-	memcpy(host(address), s_program, sizeof(s_program));
+	if (s_jumps) {
+		for (unsigned i = 0; i < PIECES; i++) memcpy(host(s_places[i]), s_pieces[i], sizeof(s_pieces[i]));
+	} else {
+		memcpy(host(address), s_program, sizeof(s_program));
+	}
 	ARMBlockCacheFlush();
 
 	seed(test, 0x5BD1E995);
@@ -319,8 +382,8 @@ static void run_program(uint32_t test, uint32_t address, uint16_t waitcnt) {
 	s_run.random = s_random | 1;
 	s_run.interval = 0;
 	s_run.time_left = 40000;
-	s_run.program = address;
-	s_run.bytes = 400;
+	s_run.program = s_jumps ? 0x02000000 : address;
+	s_run.bytes = s_jumps ? 0x07000000 : 400;
 	while (!s_run.stopped) ARMRunLoop(cpu);
 }
 
@@ -333,7 +396,12 @@ static int test_cpu(uint32_t first, uint32_t count) {
 		// IWRAM, ROM (sometimes across the end of a 64 KB page) or EWRAM
 		uint32_t address = one_in(3) ? 0x03001000 : one_in(4) ? 0x02008000 : 0x08002000 + (one_in(40) ? 0xDF80 : 0);
 		uint16_t waitcnt = (uint16_t)((one_in(4) ? any32() : 0x4317) & 0x67FF);
-		make_program(thumb);
+		if (s_jumps) {
+			address = s_places[0];
+			make_pieces();
+		} else {
+			make_program(thumb);
+		}
 		for (unsigned i = 0; i < IWRAM_WORDS; i++) s_iwram[i] = any32();
 		for (unsigned i = 0; i < EWRAM_WORDS; i++) s_ewram[i] = any32();
 		uint32_t* bases = &s_iwram[0x7000 / 4]; // r6, r7, r10, r11, sp
@@ -364,18 +432,21 @@ static int test_cpu(uint32_t first, uint32_t count) {
 		           !memcmp(s_ref_ewram, gba->memory.wram, sizeof(s_ref_ewram));
 		if (same == s_events && same == ref_events && ram) continue;
 		failures++;
-		printf("cpu %lu: %s at %08lx, WAITCNT %04x: event %u of %u (interpreter: %u)%s\n", (unsigned long)test,
+		printf("%s %lu: %s at %08lx, WAITCNT %04x: event %u of %u (interpreter: %u)%s\n", s_jumps ? "jumps" : "cpu", (unsigned long)test,
 		       thumb ? "Thumb" : "ARM", (unsigned long)address, waitcnt, same, s_events, ref_events,
 		       ram ? "" : ", RAM differs");
 		if (same < s_events && same < ref_events) print_differences(s_ref[same], s_log[same], NOTED);
 		if (same) printf("  the event before was at pc %08lx\n", (unsigned long)s_ref[same - 1][ARM_PC]);
 		if (failures == 1) {
 			printf("  program:");
-			for (unsigned i = 0; i < s_words; i++) printf(" %08lx", (unsigned long)s_program[i]);
+			const uint32_t* words = s_jumps ? s_pieces[0] : s_program;
+			for (unsigned i = 0; i < (s_jumps ? PIECES * PIECE_WORDS : s_words); i++) {
+				printf(" %08lx", (unsigned long)words[i]);
+			}
 			printf("\n");
 		}
 	}
-	printf("cpu %lu to %lu: %d wrong, %lu events compared\n", (unsigned long)first, (unsigned long)(first + count - 1),
+	printf("%s %lu to %lu: %d wrong, %lu events compared\n", s_jumps ? "jumps" : "cpu", (unsigned long)first, (unsigned long)(first + count - 1),
 	       failures, events);
 	return failures;
 }
@@ -482,7 +553,7 @@ static void no_log(struct mLogger* logger, int category, enum mLogLevel level, c
 
 int main(int argc, char** argv) {
 	if (argc < 3) {
-		puts("arguments: cpu first count | mixer first count");
+		puts("arguments: cpu first count | jumps first count | mixer first count");
 		return 2;
 	}
 	static struct mLogger logger = {.log = no_log};
@@ -507,6 +578,7 @@ int main(int argc, char** argv) {
 	rom = gba->memory.rom;
 	cpu->irqh.processEvents = on_event;
 	cpu->irqh.bkpt32 = on_breakpoint;
+	s_jumps = !strcmp(argv[0], "jumps");
 	int (*test)(uint32_t, uint32_t) = strcmp(argv[0], "mixer") ? test_cpu : test_mixer;
 	return test((uint32_t)atoi(argv[1]), (uint32_t)atoi(argv[2])) ? 1 : 0;
 }

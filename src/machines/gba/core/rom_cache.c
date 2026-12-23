@@ -77,6 +77,10 @@ rom_cache_t* rom_cache_get(void) {
 	return &s_cache;
 }
 
+uint32_t* rom_cache_exec_page(void) {
+	return &s_exec_page;
+}
+
 const uint8_t* IRAM_ATTR rom_cache_page_for_addr(uint32_t rom_offset) {
 	uint32_t page_idx = rom_offset >> ROM_CACHE_PAGE_SHIFT;
 	if (page_idx >= s_cache.rom_pages) {

@@ -74,8 +74,9 @@ maps host PCs to firmware symbols.
 | no core data in LP SRAM (55dbb81), chip v1.0 | 12.44 → **11.74 ms** | 13.64 → **12.90 ms** |
 
 | JIT, native mixer exact, chip v1.0 | 11.74 → **10.07 ms** | 12.90 → **11.71 ms** |
+| JIT: branches between ROM pages without C, chip v1.0 | 10.07 → **9.84 ms** | 11.71 → **11.60 ms** |
 
-The last two rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
+The last three rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
 don't compare them with the rows above, which are from the v0.1 board.
 
 *Super Mario Ball*, a slow game with the stereo mixer (chip v1.0, scripted play
@@ -85,8 +86,9 @@ from power-on to the first table, then 600 frames):
 | --- | --- | --- | --- |
 | block cache only | 22.05 ms | 32.1 ms | 23.59 ms |
 | JIT and stereo mixer | **12.71 ms** | 29.9 ms | **14.41 ms** |
+| branches between ROM pages without C | **11.63 ms** | 29.1 ms | **14.03 ms** |
 
-Machine, picture and sound are the same in both. The average is now below
+Machine, picture and sound are the same in all. The average is now below
 16.74 ms, single frames are not. In Spyro the worst frame even went from
 14.3 to 20.4 ms, see [What to do next](#what-to-do-next).
 
@@ -409,6 +411,11 @@ block profiler build has none either.
 - IWRAM, EWRAM and cartridge accesses go through small stubs, everything else
   through the core's functions.
 - Blocks link to each other through slots that are filled in on first use.
+- Branches to another 64 KB ROM page or between ROM, IWRAM and EWRAM stay in
+  translated code as well (`emitHop()`): a stub does what `GBASetActiveRegion()`
+  does. C is left with pages that aren't in memory, idle loops, the BIOS and
+  invalid addresses, about 1 branch per frame in Super Mario Ball. The stub
+  doesn't fetch the prefetch words: whatever reads them fetches them first.
 - 16-bit instructions are used where there are any.
 - BIOS code is not translated.
 - When the code area (2 MB) is full, or wait states or the idle loop change, all
@@ -429,7 +436,8 @@ block profiler build has none either.
 after every change here)
 
 - 8 games in a simulator, JIT against interpreter: same state, picture and sound.
-- Random ARM and Thumb programs, compared at every event: no difference.
+- Random ARM and Thumb programs, also with branches between ROM pages, IWRAM and
+  EWRAM, compared at every event: no difference.
 - Mixer loops against the interpreter, compared at every event: no difference.
 - On the board: the checksums above, in both games.
 
@@ -444,6 +452,8 @@ drawn:
 | stubs in PSRAM, hot blocks in L2MEM | 10.02 ms | 12.39 ms |
 | stubs in the 8 KB scratchpad (SPM), hot blocks in L2MEM | 11.23 ms | — |
 | stubs and hot blocks in L2MEM (current) | 10.07 ms | 12.71 ms |
+
+These and the two tables below are from before branches between pages did without C.
 
 - The first row can't be compared directly: the exact mixer costs time as well.
   How much was not measured alone.
@@ -467,7 +477,7 @@ sampling profiler, stubs in PSRAM):
 
 | | count |
 | --- | --- |
-| branches to another 64 KB page or another memory | 1021 |
+| branches to another 64 KB page or another memory | 1021, now 1 |
 | entries from the run loop | 838 |
 | blocks interpreted | 532 |
 | stops because an event is due | 293 |
@@ -478,35 +488,32 @@ sampling profiler, stubs in PSRAM):
 
 In this order. None of the gains have been measured.
 
-1. **Branches to another page without C.** 1021 per frame, about 8 % of the
-   time. Direct links between ROM pages, with the bookkeeping of
-   `GBASetActiveRegion()` and the ROM cache done in a stub.
-2. **Find out why 86 blocks are built again in every frame.** There should be
+1. **Find out why 86 blocks are built again in every frame.** There should be
    almost none after the start. Candidates: two blocks pushing each other out of
    a set, or data next to code in IWRAM.
-3. **Fewer stops and shorter ways back.** After a stop the interpreter finishes
+2. **Fewer stops and shorter ways back.** After a stop the interpreter finishes
    the block. A second entry in the middle of the block, or checks for shorter
    runs, would avoid that. Most of these stops are at the mixer
    (`0x030061a4`–`0x030061fc`).
-4. **Call the native mixer from translated code** instead of through the run loop
+3. **Call the native mixer from translated code** instead of through the run loop
    (135 per frame).
-5. **Worst frames** (20 ms in Spyro, 30 ms in Super Mario Ball). Probably many
+4. **Worst frames** (20 ms in Spyro, 30 ms in Super Mario Ball). Probably many
    new blocks translated in one frame. Measure first; then a limit per frame,
    publishing several blocks at once, or a higher count before translating.
-6. **Smaller code.** About 170 bytes per block on average. Memory accesses are
+5. **Smaller code.** About 170 bytes per block on average. Memory accesses are
    the largest part: passing the PC to the stubs costs up to 8 bytes each. Fewer
    L2 misses follow: the counter for them is about 6 times that of the build
    without JIT.
-7. **Settle the placement of stubs and blocks** once 1–4 are done, with the table
+6. **Settle the placement of stubs and blocks** once 1–3 are done, with the table
    above. Then also test `CONFIG_CACHE_L2_CACHE_128KB`, which gives 128 KB more
    L2MEM but slows down everything else in PSRAM and flash.
-8. **Translate BIOS code**, for games that use much of it.
-9. **Audio events**: numbers 1 and 2 in the table of
+7. **Translate BIOS code**, for games that use much of it.
+8. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
    blocks are faster.
-10. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
+9. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
     (`--enable-non-contiguous-regions discards section`), with or without the JIT.
-11. **Test more games on the board**, over longer play. So far it was two games
+10. **Test more games on the board**, over longer play. So far it was two games
     there, 600 frames at a time.
 
 ## Known deviations
