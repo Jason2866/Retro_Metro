@@ -1,9 +1,14 @@
 /* Copyright (c) 2026
  * ARM7TDMI to RV32IM translator, see arm_jit.h.
  *
- * Registers: the guest's r0-r14, its flags, the cycle count and the next event
+ * Registers: the guest's r0-r14, its flags and the cycles until the next event
  * live in host registers from block to block; gprs[] and cpsr are only up to
- * date while C code runs. The PC is a constant everywhere.
+ * date while C code runs. The PC is a constant everywhere. At the start of a
+ * block A2 is its tag, from which its code makes other constants.
+ *
+ * Size: a block's code is short because all it calls is within reach of one
+ * register (STUBS), and because what is rarely needed, like the way out for an
+ * event or the first use of a link, is in stubs and not in every block.
  *
  * Time: a run of instructions with a fixed cost is paid for at its start; if
  * that reaches the next event, nothing of it runs here and the interpreter
@@ -77,14 +82,15 @@ struct FastBlock {
 	const struct Middle* middles; // stands before every block's code
 };
 
-// For every instruction, behind the block's code in PSRAM: how to go on there
+// For every instruction, at the end of the memory in PSRAM: how to go on there
 // after an event. The guest stops in the middle of a block hundreds of times per
 // frame; a block of its own from each of these places would cost more.
 struct Middle {
 	uint16_t at;   // of its code, in halfwords from the entry; 0: not possible.
 	               // For the first instruction: how many there are
 	uint8_t cost;  // of the instructions from here that are paid at once
-	int8_t a2;     // A2 is the PC of this instruction, -1: not needed
+	int8_t a2;     // A2 is the PC of this instruction, -1: not needed,
+	               // -2: the block's tag
 };
 
 enum {
@@ -93,23 +99,28 @@ enum {
 };
 
 // Free for each instruction's code: T0-T2, A0-A2, RA
-#define CPU S0
-#define CYC S1
-#define NEXT A3
+#define CPU S9
+#define CYC S11 // cycles - nextEvent: an event is due from 0 on
+#define STUBS S10 // see STUB_WINDOW
 #define NZ A4 // its sign is N; Z if it is 0
 #define CF A5 // 0 or 1
 #define VF A6 // its sign is V
-static const uint8_t G[15] = {S2, S3, S4, S5, S6, S7, S8, S9, A7, T3, T4, T5, T6, S10, S11};
+// Those that 16-bit instructions reach go to what guests use most
+static const uint8_t G[15] = {S0, S1, A3, S2, S3, S4, S5, S6, A7, T3, T4, T5, T6, S7, S8};
 
 #define FLAG_NZ 1u
 #define FLAG_C 2u
 #define FLAG_V 4u
 #define FLAG_ALL 7u
 
+// What blocks call is within 2 KB of STUBS, as far as it fits: from PSRAM that
+// takes 4 bytes instead of 8.
+#define STUB_WINDOW 2048
+
 enum { LD32, LD16, LDS16, LD8, LDS8, ST32, ST16, ST8, MEM_KINDS };
 
 #define FRAME 128
-#define F_SAVE 48  // light calls: flags and r8-r12
+#define F_SAVE 48  // light calls: flags, r2 and r8-r12
 #define F_RA 88    // of the stub that calls C
 #define F_RA2 92   // of the stub that calls that
 #define F_EXTRA 96
@@ -122,11 +133,15 @@ const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t code, 
 
 static struct ARMJitStop s_stopped;
 
+enum { KIND_EWRAM, KIND_IWRAM, KIND_ROM };
+static const uint8_t s_kindRegion[3] = {GBA_REGION_EWRAM, GBA_REGION_IWRAM, GBA_REGION_ROM0};
+
 static struct {
+	uint32_t stubs;  // the value of STUBS
 	insn_t* pool;
 	uint32_t bytes;
 	insn_t* next;
-	insn_t* limit;
+	insn_t* limit;     // from here on: struct Middle of the blocks, growing down
 	uint32_t nSlots;   // links to other blocks from PSRAM
 	uint32_t* links;   // those of them that lead to internal RAM
 	uint32_t* linksEnd;
@@ -150,16 +165,16 @@ static struct {
 	insn_t* mul[2][2]; // [signed]
 	insn_t* ldm[2];
 	insn_t* stm[2];
-	insn_t* branch;
-	insn_t* farBios;
-	insn_t* far[2];   // [thumb]
-	insn_t* farGo[2];
+	// [thumb][KIND_...], see emitBranchStubs()
+	insn_t* branchGo[2][3];
+	insn_t* farGo[2][3];
+	insn_t* reg[2][3];
+	insn_t* bx[2][3];
 	insn_t* call;
+	insn_t* handler;
 	insn_t* dispatch;
 	insn_t* dispatchMem;
 	insn_t* go;
-	insn_t* branchGo;
-	insn_t* later;
 	insn_t* resolve;
 	insn_t* expired;
 	insn_t* stop;
@@ -349,16 +364,6 @@ static void li(int d, uint32_t v) {
 	}
 }
 
-// A second constant close to one that is in a register already
-static void li_near(int d, uint32_t v, int from, uint32_t fromValue) {
-	int32_t delta = (int32_t)(v - fromValue);
-	if (fits12(delta) && !fits12((int32_t)v)) {
-		ADDI(d, from, delta);
-	} else {
-		li(d, v);
-	}
-}
-
 // base = the upper part of a host address; the rest goes in the access
 static int32_t la_hi(int base, const volatile void* p) {
 	uint32_t v = (uint32_t)(uintptr_t)p;
@@ -382,12 +387,27 @@ static bool jal_reaches(const insn_t* from, const insn_t* to) {
 	return off >= -(1 << 20) && off < 1 << 20;
 }
 static void jal(int d, const insn_t* to) {
+	int32_t off = (int32_t)((uintptr_t)to - (uintptr_t)e);
+	if (off >= -2048 && off < 2048 && (d == X0 || d == RA)) {
+		uint32_t o = (uint32_t)off;
+		*(uint16_t*)e = (uint16_t)((d ? 0x2001 : 0xA001) | (o >> 11 & 1) << 12 | (o >> 4 & 1) << 11 | (o >> 8 & 3) << 9 |
+		                           (o >> 10 & 1) << 8 | (o >> 6 & 1) << 7 | (o >> 7 & 1) << 6 | (o >> 1 & 7) << 3 |
+		                           (o >> 5 & 1) << 2);
+		e = (insn_t*)((uint8_t*)e + 2);
+		return;
+	}
 	if (jal_reaches(e, to)) {
 		*e = jal_word(d, (int32_t)((uintptr_t)to - (uintptr_t)e));
 		++e;
 		return;
 	}
-	// The stubs are in the other memory. None of them expects anything in T1.
+	// The stubs are in the other memory
+	int32_t near = (int32_t)((uint32_t)(uintptr_t)to - s.stubs);
+	if (fits12(near)) {
+		*e++ = (uint32_t)near << 20 | STUBS << 15 | (uint32_t)d << 7 | 0x67;
+		return;
+	}
+	// None of them expects anything in T1
 	uint32_t v = (uint32_t)(uintptr_t)to;
 	*e++ = hi20(v) << 12 | T1 << 7 | 0x37;
 	*e++ = (uint32_t)lo12(v) << 20 | T1 << 15 | (uint32_t)d << 7 | 0x67;
@@ -402,12 +422,32 @@ static insn_t* br(int cond, int a, int b) {
 	*e = (uint32_t)b << 20 | (uint32_t)a << 15 | (uint32_t)cond << 12 | 0x63;
 	return e++;
 }
+// The same in 16 bits if that's possible, for less than 256 bytes
+static insn_t* brShort(int cond, int a, int b) {
+	if (cond > BNE || b != X0 || (a & 24) != 8) {
+		return br(cond, a, b);
+	}
+	insn_t* at = e;
+	*(uint16_t*)e = (uint16_t)((cond == BEQ ? 0xC001 : 0xE001) | (a & 7) << 7);
+	e = (insn_t*)((uint8_t*)e + 2);
+	return at;
+}
 static insn_t* jump(void) {
 	*e = 0x6F;
 	return e++;
 }
 static void aim(insn_t* at, const insn_t* to) {
 	int32_t off = (int32_t)((uintptr_t)to - (uintptr_t)at);
+	if ((*(uint16_t*)at & 3) != 3) {
+		uint32_t o = (uint32_t)off;
+		if (off < -256 || off >= 256) {
+			s.full = true; // can't happen: only over a single instruction
+			return;
+		}
+		*(uint16_t*)at |= (uint16_t)((o >> 8 & 1) << 12 | (o >> 3 & 3) << 10 | (o >> 6 & 3) << 5 | (o >> 1 & 3) << 3 |
+		                             (o >> 5 & 1) << 2);
+		return;
+	}
 	if ((*at & 0x7F) == 0x6F) {
 		*at = jal_word(X0, off);
 		return;
@@ -486,8 +526,10 @@ DEFINE_STORE(_store8, store8, int8_t)
 
 static const void* const s_memFns[MEM_KINDS] = {_load32, _load16, _loads16, _load8, _loads8, _store32, _store16, _store8};
 
-// A branch in the running code's page that the idle loop detection looks at
+// A branch in the running code's page that the idle loop detection looks at. It
+// compares the PC as well, which is the target already.
 static uint32_t _branchSlow(struct ARMCore* cpu, uint32_t target) {
+	cpu->gprs[ARM_PC] = (int32_t)target;
 	cpu->memory.setActiveRegion(cpu, target, false);
 	_checkStale(cpu);
 	return target;
@@ -501,6 +543,25 @@ static uint32_t _branchFar(struct ARMCore* cpu, uint32_t target) {
 	cpu->cycles += thumb ? ThumbWritePC(cpu) : ARMWritePC(cpu);
 	_checkStale(cpu);
 	return thumb ? target | 1 : target & ~3u;
+}
+
+// BX to the other mode
+static uint32_t _branchMode(struct ARMCore* cpu, uint32_t target) {
+	_ARMSetMode(cpu, (enum ExecutionMode)(target & 1));
+	return _branchFar(cpu, target & ~1u);
+}
+
+// The instruction at the PC is left to its handler
+static uint32_t _handler(struct ARMCore* cpu) {
+	uint32_t pc = (uint32_t)cpu->gprs[ARM_PC], op;
+	if (cpu->executionMode == MODE_THUMB) {
+		LOAD_16(op, (pc - 2 * WORD_SIZE_THUMB) & cpu->memory.activeMask, cpu->memory.activeRegion);
+		_thumbTable[op >> 6](cpu, op);
+	} else {
+		LOAD_32(op, (pc - 2 * WORD_SIZE_ARM) & cpu->memory.activeMask, cpu->memory.activeRegion);
+		_armTable[((op >> 16) & 0xFF0u) | ((op >> 4) & 0x00Fu)](cpu, op);
+	}
+	return 0;
 }
 
 #ifdef MGBA_NATIVE_MIXER
@@ -522,6 +583,18 @@ static uint32_t _mixer(struct ARMCore* cpu, uint32_t native) {
 #define CPU_MEM(FIELD) ((int32_t)offsetof(struct ARMCore, memory.FIELD))
 _Static_assert(offsetof(struct ARMCore, memory) + sizeof(struct ARMMemory) < 2048, "offset doesn't fit");
 
+static void emitSpillCycles(void) { // uses T1
+	LW(T1, CPU_NEXT, CPU);
+	ADD(T1, T1, CYC);
+	SW(T1, CPU_CYCLES, CPU);
+}
+
+static void emitFillCycles(void) { // uses T1
+	LW(CYC, CPU_CYCLES, CPU);
+	LW(T1, CPU_NEXT, CPU);
+	SUB(CYC, CYC, T1);
+}
+
 static void emitSpill(void) {
 	for (int i = 0; i < 15; ++i) {
 		SW(G[i], CPU_GPR(i), CPU);
@@ -537,7 +610,7 @@ static void emitSpill(void) {
 	OR(T0, T0, T1);
 	SLLI(T0, T0, 4);
 	SB(T0, CPU_FLAGS, CPU);
-	SW(CYC, CPU_CYCLES, CPU);
+	emitSpillCycles();
 }
 
 static void emitFill(void) {
@@ -555,8 +628,7 @@ static void emitFill(void) {
 	ANDI(T0, T0, 1);
 	ADDI(T0, T0, -1); // Z: 0, else ~0
 	AND(NZ, NZ, T0);
-	LW(CYC, CPU_CYCLES, CPU);
-	LW(NEXT, CPU_NEXT, CPU);
+	emitFillCycles();
 }
 
 // T0 = wait * 16, A2 = PC: adds the cycles, returns. Leaves A0.
@@ -626,11 +698,11 @@ static int alignMask(int kind) {
 // Calls C for an access: A0 = address, A1 = value, A2 = PC, T0 = the function.
 // The guest registers the callee may use are saved here, the others stay.
 static insn_t* emitLightCall(void) {
-	static const uint8_t saved[] = {NZ, CF, VF, A7, T3, T4, T5, T6};
+	static const uint8_t saved[] = {NZ, CF, VF, A3, A7, T3, T4, T5, T6};
 	insn_t* at = e;
 	SW(RA, F_RA, SP);
 	SW(A2, CPU_GPR(ARM_PC), CPU);
-	SW(CYC, CPU_CYCLES, CPU);
+	emitSpillCycles();
 	for (unsigned i = 0; i < sizeof(saved); ++i) {
 		SW(saved[i], F_SAVE + 4 * (int)i, SP);
 	}
@@ -640,8 +712,7 @@ static insn_t* emitLightCall(void) {
 	JALR(RA, T0);
 	LW(RA, F_RA, SP);
 	LW(A2, CPU_GPR(ARM_PC), CPU);
-	LW(CYC, CPU_CYCLES, CPU);
-	LW(NEXT, CPU_NEXT, CPU);
+	emitFillCycles();
 	for (unsigned i = 0; i < sizeof(saved); ++i) {
 		LW(saved[i], F_SAVE + 4 * (int)i, SP);
 	}
@@ -845,7 +916,8 @@ static insn_t* emitMultipleStub(int cls, bool store, const insn_t* general) {
 }
 
 // A0 = tag. Jumps to its code, or leaves. link: A1 = the link that asks, which
-// remembers the answer. self: A1 = the code that has expired.
+// remembers the answer. self: A1 = the code that has expired. Code begins with
+// its tag in A2.
 static void emitDispatch(bool link, bool self) {
 	SRLI(T0, A0, 1);
 	SRLI(T1, A0, 10);
@@ -893,6 +965,7 @@ static void emitDispatch(bool link, bool self) {
 		}
 		SW(T1, 0, A1);
 	}
+	MV(A2, A0);
 	JR(T1);
 	here(none);
 	here(cold);
@@ -902,7 +975,7 @@ static void emitDispatch(bool link, bool self) {
 }
 
 // GBASetActiveRegion() for a branch out of the page, from code that isn't in the
-// BIOS: A0 = target (kept), A1 = PC. Adds the branch's cycles. What needs more
+// BIOS: A0 = target (kept). Adds the branch's cycles. What needs more
 // than new pointers goes to C: pages that aren't in memory, idle loops, the BIOS
 // and invalid addresses. The prefetch words stay as they are: before anything
 // reads them they are fetched anew, except those of the BIOS.
@@ -1055,7 +1128,6 @@ static insn_t* emitHop(bool thumb) {
 		here(slow[--nSlow]);
 	}
 	SW(RA, F_RA2, SP);
-	MV(A2, A1);
 	MV(A1, A0);
 	li(T0, (uint32_t)(uintptr_t)_branchFar);
 	CALL(s.call);
@@ -1064,8 +1136,119 @@ static insn_t* emitHop(bool thumb) {
 	return at;
 }
 
-static void emitStubs(void) {
+// The bookkeeping of GBASetActiveRegion() for a branch inside the page, A0 =
+// target. Returns the way out for what C has to look at; it comes back to *done.
+static insn_t* s_branchSlow[2];
+static insn_t* emitBranchNear(void) {
 	struct GBA* gba = s.gba;
+	s_branchSlow[0] = s_branchSlow[1] = NULL;
+	if (gba->idleOptimization >= IDLE_LOOP_REMOVE && gba->idleLoop != GBA_IDLE_LOOP_NONE) {
+		li(T0, gba->idleLoop);
+		s_branchSlow[0] = br(BEQ, A0, T0);
+	}
+	int32_t jumpAt = la_hi(T0, &gba->lastJump);
+	insn_t* counted = NULL;
+	if (gba->idleOptimization >= IDLE_LOOP_DETECT) {
+		int32_t step = la_hi(A1, &gba->idleDetectionStep);
+		LW(T1, jumpAt, T0);
+		s_branchSlow[1] = br(BEQ, T1, A0);
+		SW(X0, step, A1);
+		counted = e;
+	}
+	SW(A0, jumpAt, T0);
+	int32_t lastPc = la_hi(T0, &gba->memory.lastPrefetchedPc);
+	SW(X0, lastPc, T0);
+	return counted;
+}
+static void emitBranchNearSlow(const insn_t* counted, const insn_t* done) {
+	if (s_branchSlow[1]) {
+		here(s_branchSlow[1]);
+		int32_t step = la_hi(A1, &s.gba->idleDetectionStep);
+		LW(T1, step, A1);
+		SLTIU(T1, T1, 2);
+		brTo(BEQ, T1, X0, counted);
+	}
+	if (s_branchSlow[0]) {
+		here(s_branchSlow[0]);
+	}
+	if (s_branchSlow[0] || s_branchSlow[1]) {
+		SW(T2, F_LINK, SP);
+		MV(A1, A0);
+		li(T0, (uint32_t)(uintptr_t)_branchSlow);
+		CALL(s.call);
+		LW(T2, F_LINK, SP);
+		J(done);
+	}
+}
+
+// Branches to a known address inside the page: T2 = the link's words
+static void emitBranchGo(bool thumb, int kind) {
+	int region = s_kindRegion[kind];
+	int32_t n = thumb ? s.n16[region] : s.n32[region], sq = thumb ? s.s16[region] : s.s32[region];
+	s.branchGo[thumb][kind] = e;
+	LW(A2, 4, T2);
+	ANDI(A0, A2, -2);
+	const insn_t* counted = emitBranchNear();
+	const insn_t* done = e;
+	LW(T0, 0, T2);
+	addCycles(1 + sq + 2 + n + sq);
+	JR(T0);
+	emitBranchNearSlow(counted, done);
+}
+
+// To any address, in A0. T2 = the instruction's own cycles, A2 = an address in
+// the running code's page.
+static void emitBranchReg(bool thumb, int kind, const insn_t* far) {
+	int region = s_kindRegion[kind];
+	int32_t n = thumb ? s.n16[region] : s.n32[region], sq = thumb ? s.s16[region] : s.s32[region];
+	int shift = kind == KIND_ROM ? 16 : 24;
+	s.bx[thumb][kind] = e;
+	ANDI(T0, A0, thumb ? 1 : 3);
+	insn_t* mode = br(thumb ? BEQ : BNE, T0, X0);
+	s.reg[thumb][kind] = e;
+	if (thumb) {
+		ANDI(A0, A0, -2);
+	}
+	SRLI(T0, A0, shift);
+	SRLI(T1, A2, shift);
+	brTo(BNE, T0, T1, far);
+	const insn_t* counted = emitBranchNear();
+	const insn_t* done = e;
+	ADD(CYC, CYC, T2);
+	addCycles(2 + n + sq);
+	if (thumb) {
+		ORI(A0, A0, 1);
+	}
+	J(s.dispatch);
+	emitBranchNearSlow(counted, done);
+	here(mode);
+	SW(T2, F_EXTRA, SP);
+	MV(A1, A0);
+	li(T0, (uint32_t)(uintptr_t)_branchMode);
+	CALL(s.call);
+	LW(T2, F_EXTRA, SP);
+	ADD(CYC, CYC, T2);
+	J(s.dispatch);
+}
+
+// Out of the page, to a known address: T2 = the link's words
+static void emitFarGo(bool thumb, int kind, const insn_t* hop) {
+	int region = s_kindRegion[kind];
+	s.farGo[thumb][kind] = e;
+	LW(A0, 4, T2);
+	SW(T2, F_LINK, SP);
+	if (thumb) {
+		ANDI(A0, A0, -2);
+	}
+	CALL(hop);
+	LW(T2, F_LINK, SP);
+	addCycles(1 + (thumb ? s.s16 : s.s32)[region]);
+	LW(A2, 4, T2);
+	LW(T0, 0, T2);
+	JR(T0);
+}
+
+static void emitStubs(void) {
 
 	// Enter: A0 = cpu, A1 = code, A2 = what the code expects there
 	static const uint8_t saved[] = {RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11};
@@ -1075,6 +1258,7 @@ static void emitStubs(void) {
 		SW(saved[i], i == 0 ? 100 : 4 * (int)(i - 1), SP);
 	}
 	MV(CPU, A0);
+	li(STUBS, s.stubs);
 	emitFill();
 	JR(A1);
 
@@ -1100,12 +1284,10 @@ static void emitStubs(void) {
 	ADDI(SP, SP, FRAME);
 	RET();
 
-	// Stop inside a block: T2 = its word behind the block
+	// Stop inside a block: RA = its halfword behind the block, T2 = the tag's word
 	s.stop = e;
-	LW(A0, 0, T2);
-	SRLI(T0, A0, 16);
-	ADD(T0, T0, T2);
-	LW(T0, 0, T0); // tag
+	LHU(A0, 0, RA);
+	LW(T0, 0, T2);
 	int32_t stopped = la_hi(A2, &s_stopped);
 	ADDI(A2, A2, stopped);
 	SW(T0, offsetof(struct ARMJitStop, tag), A2);
@@ -1131,6 +1313,7 @@ static void emitStubs(void) {
 	// Links: T2 = their words from linkWords()
 	s.go = e;
 	LW(T0, 0, T2);
+	LW(A2, 4, T2);
 	JR(T0);
 
 	s.dispatch = e;
@@ -1141,7 +1324,12 @@ static void emitStubs(void) {
 	MV(A1, T2);
 	emitDispatch(true, false);
 	J(s.exitPc);
+	// The code of a block in RAM is no longer valid: A2 = its tag, T2 = a word with
+	// the distance to its beginning
 	s.expired = e;
+	LW(T0, 0, T2);
+	SUB(A1, T2, T0);
+	MV(A0, A2);
 	emitDispatch(false, true);
 	J(s.exitPc);
 
@@ -1177,84 +1365,35 @@ static void emitStubs(void) {
 	int32_t stale = la_hi(T0, &g_arm_jit_stale);
 	LBU(T0, stale, T0);
 	insn_t* fine = br(BEQ, T0, X0);
-	SW(CYC, CPU_NEXT, CPU);
-	MV(NEXT, CYC);
+	LW(T0, CPU_CYCLES, CPU);
+	SW(T0, CPU_NEXT, CPU);
+	MV(CYC, X0);
 	here(fine);
 	LW(RA, F_RA, SP);
 	LW(A2, F_PC, SP);
 	RET();
 
-	// The bookkeeping of GBASetActiveRegion() for a branch inside the page:
-	// A0 = target (kept), A1 = PC
-	s.branch = e;
-	insn_t* idle = NULL;
-	insn_t* again = NULL;
-	if (gba->idleOptimization >= IDLE_LOOP_REMOVE && gba->idleLoop != GBA_IDLE_LOOP_NONE) {
-		li(T0, gba->idleLoop);
-		idle = br(BEQ, A0, T0);
-	}
-	int32_t jumpAt = la_hi(T0, &gba->lastJump);
-	insn_t* counted = NULL;
-	if (gba->idleOptimization >= IDLE_LOOP_DETECT) {
-		int32_t step = la_hi(T2, &gba->idleDetectionStep);
-		LW(T1, jumpAt, T0);
-		again = br(BEQ, T1, A0);
-		SW(X0, step, T2);
-		counted = e;
-	}
-	SW(A0, jumpAt, T0);
-	int32_t lastPc = la_hi(T0, &gba->memory.lastPrefetchedPc);
-	SW(X0, lastPc, T0);
-	RET();
-	if (again) {
-		here(again);
-		int32_t step = la_hi(T2, &gba->idleDetectionStep);
-		LW(T1, step, T2);
-		SLTIU(T1, T1, 2);
-		brTo(BEQ, T1, X0, counted);
-	}
-	if (idle) {
-		here(idle);
-	}
-	if (idle || again) {
-		SW(RA, F_RA2, SP);
-		MV(A2, A1);
-		MV(A1, A0);
-		li(T0, (uint32_t)(uintptr_t)_branchSlow);
-		CALL(s.call);
-		LW(RA, F_RA2, SP);
-		RET();
-	}
+	// An instruction for its handler: A2 = PC
+	s.handler = e;
+	li(T0, (uint32_t)(uintptr_t)_handler);
+	J(s.call);
 
-	// ... and on to the target. T2 = the words from emitBranchTo()
-	s.branchGo = e;
-	SW(T2, F_LINK, SP);
-	LW(A0, 4, T2);
-	LW(A1, 8, T2);
-	ANDI(A0, A0, -2);
-	CALL(s.branch);
-	LW(T2, F_LINK, SP);
-	LW(T1, 12, T2);
-	LW(T0, 0, T2);
-	ADD(CYC, CYC, T1);
-	JR(T0);
-
-	// Leaves an instruction to its handler. T2 = the words behind the block,
-	// it returns behind them
-	s.later = e;
-	SW(T2, F_LINK, SP);
-	LW(A1, 0, T2);
-	LW(A2, 4, T2);
-	LW(T0, 8, T2);
-	CALL(s.call);
-	LW(T2, F_LINK, SP);
-	op_i(0x67, 0, X0, T2, 12);
-
-	// Branches out of the page. To an address in A0, with A1 = PC and T2 = the
-	// instruction's own cycles; or T2 = the words from emitBranchTo()
-	for (int thumb = 0; thumb < 2; ++thumb) {
+	insn_t* light = emitLightCall();
+	insn_t* general = s.prefetch ? emitStallGeneral() : NULL;
+	for (int cls = s.prefetch ? 1 : 0; cls >= 0; --cls) {
+		emitMemStubs(cls, general, light);
+		emitMulStubs(cls, general);
+		s.ldm[cls] = emitMultipleStub(cls, false, general);
+		s.stm[cls] = emitMultipleStub(cls, true, general);
+	}
+	for (int thumb = 1; thumb >= 0; --thumb) {
+		for (int kind = 2; kind >= 0; --kind) {
+			emitBranchGo(thumb, kind);
+		}
+	}
+	for (int thumb = 1; thumb >= 0; --thumb) {
 		insn_t* hop = emitHop(thumb);
-		s.far[thumb] = e;
+		insn_t* far = e;
 		SW(T2, F_EXTRA, SP);
 		CALL(hop);
 		LW(T2, F_EXTRA, SP);
@@ -1265,39 +1404,10 @@ static void emitStubs(void) {
 		}
 		ADD(CYC, CYC, T2);
 		J(s.dispatch);
-		s.farGo[thumb] = e;
-		SW(T2, F_LINK, SP);
-		LW(A0, 4, T2);
-		LW(A1, 8, T2);
-		if (thumb) {
-			ANDI(A0, A0, -2);
+		for (int kind = 2; kind >= 0; --kind) {
+			emitFarGo(thumb, kind, hop);
+			emitBranchReg(thumb, kind, far);
 		}
-		CALL(hop);
-		LW(T2, F_LINK, SP);
-		LW(T1, 12, T2);
-		LW(T0, 0, T2);
-		ADD(CYC, CYC, T1);
-		JR(T0);
-	}
-
-	// The same out of the BIOS
-	s.farBios = e;
-	SW(T2, F_EXTRA, SP);
-	MV(A2, A1);
-	MV(A1, A0);
-	li(T0, (uint32_t)(uintptr_t)_branchFar);
-	CALL(s.call);
-	LW(T2, F_EXTRA, SP);
-	ADD(CYC, CYC, T2);
-	J(s.dispatch);
-
-	insn_t* light = emitLightCall();
-	insn_t* general = s.prefetch ? emitStallGeneral() : NULL;
-	for (int cls = 0; cls <= (s.prefetch ? 1 : 0); ++cls) {
-		emitMemStubs(cls, general, light);
-		emitMulStubs(cls, general);
-		s.ldm[cls] = emitMultipleStub(cls, false, general);
-		s.stm[cls] = emitMultipleStub(cls, true, general);
 	}
 }
 
@@ -1311,6 +1421,7 @@ static struct {
 	uint32_t step;
 	uint32_t region;
 	int cls;
+	int kind;
 	int32_t n, sq;    // N and S of a fetch
 	// Exits written behind the code
 	struct {
@@ -1322,14 +1433,12 @@ static struct {
 	struct {
 		insn_t* at;
 		insn_t* back;  // NULL: the handler has branched
-		uint32_t op;
-		uint8_t insn;
-		int32_t own;     // cycles that are added at `back` again
+		int32_t own;   // cycles that are added at `back` again
 	} calls[MAX_INSNS + 2];
 	unsigned nCalls;
 	insn_t* expired;
 	struct Middle middles[MAX_INSNS];
-	bool a2Known;     // A2 holds a2: the PC of the last instruction that needed it
+	bool a2Known;     // A2 holds a2: the tag, or the PC of the last instruction that needed it
 	uint32_t a2;
 } b;
 
@@ -1353,6 +1462,16 @@ static void liPc(unsigned i) {
 	}
 	b.a2Known = true;
 	b.a2 = pc;
+}
+
+// An address close to the block
+static void liNear(int d, uint32_t v) {
+	int32_t delta = (int32_t)(v - b.a2);
+	if (b.a2Known && fits12(delta) && !fits12((int32_t)v)) {
+		ADDI(d, A2, delta);
+	} else {
+		li(d, v);
+	}
 }
 
 enum {
@@ -1598,40 +1717,40 @@ static struct Info armInfo(struct ARMCore* cpu, uint32_t op, unsigned i) {
 // Branches taken if the condition is false; returns how many
 static unsigned emitUnless(unsigned cond, insn_t** out) {
 	switch (cond) {
-		case 0x0: out[0] = br(BNE, NZ, X0); return 1;
-		case 0x1: out[0] = br(BEQ, NZ, X0); return 1;
-		case 0x2: out[0] = br(BEQ, CF, X0); return 1;
-		case 0x3: out[0] = br(BNE, CF, X0); return 1;
-		case 0x4: out[0] = br(BGE, NZ, X0); return 1;
-		case 0x5: out[0] = br(BLT, NZ, X0); return 1;
-		case 0x6: out[0] = br(BGE, VF, X0); return 1;
-		case 0x7: out[0] = br(BLT, VF, X0); return 1;
+		case 0x0: out[0] = brShort(BNE, NZ, X0); return 1;
+		case 0x1: out[0] = brShort(BEQ, NZ, X0); return 1;
+		case 0x2: out[0] = brShort(BEQ, CF, X0); return 1;
+		case 0x3: out[0] = brShort(BNE, CF, X0); return 1;
+		case 0x4: out[0] = brShort(BGE, NZ, X0); return 1;
+		case 0x5: out[0] = brShort(BLT, NZ, X0); return 1;
+		case 0x6: out[0] = brShort(BGE, VF, X0); return 1;
+		case 0x7: out[0] = brShort(BLT, VF, X0); return 1;
 		case 0x8:
-			out[0] = br(BEQ, CF, X0);
-			out[1] = br(BEQ, NZ, X0);
+			out[0] = brShort(BEQ, CF, X0);
+			out[1] = brShort(BEQ, NZ, X0);
 			return 2;
 		case 0x9:
 			SLTU(T0, X0, NZ);
 			AND(T0, T0, CF);
-			out[0] = br(BNE, T0, X0);
+			out[0] = brShort(BNE, T0, X0);
 			return 1;
 		case 0xA:
 			XOR(T0, NZ, VF);
-			out[0] = br(BLT, T0, X0);
+			out[0] = brShort(BLT, T0, X0);
 			return 1;
 		case 0xB:
 			XOR(T0, NZ, VF);
-			out[0] = br(BGE, T0, X0);
+			out[0] = brShort(BGE, T0, X0);
 			return 1;
 		case 0xC:
-			out[0] = br(BEQ, NZ, X0);
+			out[0] = brShort(BEQ, NZ, X0);
 			XOR(T0, NZ, VF);
-			out[1] = br(BLT, T0, X0);
+			out[1] = brShort(BLT, T0, X0);
 			return 2;
 		case 0xD: {
 			XOR(T0, NZ, VF);
-			insn_t* yes = br(BLT, T0, X0);
-			out[0] = br(BNE, NZ, X0);
+			insn_t* yes = brShort(BLT, T0, X0);
+			out[0] = brShort(BNE, NZ, X0);
 			here(yes);
 			return 1;
 		}
@@ -1743,13 +1862,10 @@ static void emitArithCarry(bool sub, int d, int m, int n, unsigned live) {
 
 enum { LSL, LSR, ASR, ROR_ };
 
-// out = val shifted by the low byte of `by` (T0-T2 used, out may be val). The carry stays for 0.
+// out = val shifted by the low byte of `by` (T0-T2 and A0 used, out may be val). The carry stays for 0.
 static void emitShiftByReg(int type, int out, int val, int by, bool carry) {
 	ANDI(T2, by, 0xFF);
-	int res = carry ? A2 : out;
-	if (carry) {
-		b.a2Known = false;
-	}
+	int res = carry ? A0 : out;
 	switch (type) {
 		case LSL:
 		case LSR:
@@ -1811,7 +1927,7 @@ static void emitShiftByReg(int type, int out, int val, int by, bool carry) {
 		ANDI(CF, CF, 1);
 	}
 	here(zero);
-	MV(out, A2);
+	MV(out, A0);
 }
 
 // out = val shifted by an instruction's constant (0 as the ARM means it).
@@ -1874,33 +1990,23 @@ static void emitAccess(int kind, unsigned i, int d) {
 	}
 }
 
-// own: what the caller adds to the cycles after the instruction, which the handler has added too
-static void emitCallLater(insn_t* at, insn_t* back, uint32_t op, unsigned i, int32_t own) {
+// own: what the caller adds to the cycles after the instruction, which the
+// handler has added too. A2 = PC at `at`.
+static void emitCallLater(insn_t* at, insn_t* back, int32_t own) {
 	b.calls[b.nCalls].at = at;
 	b.calls[b.nCalls].back = back;
-	b.calls[b.nCalls].op = op;
-	b.calls[b.nCalls].insn = (uint8_t)i;
 	b.calls[b.nCalls].own = own;
 	++b.nCalls;
 }
 
-static uint32_t handlerOf(uint32_t op) {
-	return b.thumb ? (uint32_t)(uintptr_t)_thumbTable[op >> 6]
-	               : (uint32_t)(uintptr_t)_armTable[((op >> 16) & 0xFF0u) | ((op >> 4) & 0x00Fu)];
-}
-
-static void emitHandlerCall(uint32_t op, unsigned i) {
-	li(A1, op);
-	li(A2, pcOf(i));
-	b.a2Known = true;
-	b.a2 = pcOf(i);
-	li(T0, handlerOf(op));
-	CALL(s.call);
+static void emitHandlerCall(unsigned i) {
+	liPc(i);
+	CALL(s.handler);
 }
 
 // The registers of `list` from or to the words at rn - 4 * below. The base
 // changes by `change` words (not if it was loaded).
-static void emitMultiple(unsigned i, uint32_t op, unsigned rn, unsigned list, bool load, int below, int change, int32_t own) {
+static void emitMultiple(unsigned i, unsigned rn, unsigned list, bool load, int below, int change, int32_t own) {
 	unsigned count = (unsigned)__builtin_popcount(list);
 	ADDI(A0, G[rn], -4 * below);
 	li(A1, count);
@@ -1921,7 +2027,7 @@ static void emitMultiple(unsigned i, uint32_t op, unsigned rn, unsigned list, bo
 	if (change && !(load && (list >> rn & 1))) {
 		ADDI(G[rn], G[rn], 4 * change);
 	}
-	emitCallLater(no, NULL, op, i, own);
+	emitCallLater(no, NULL, own);
 }
 
 static bool inPage(uint32_t target) {
@@ -1959,62 +2065,24 @@ static void emitLink(uint32_t tag) {
 	linkWords(tag);
 }
 
-// own: cycles of the instruction without the branch
-static void emitBranchTo(uint32_t target, uint32_t pc, int32_t own) {
-	if (inPage(target)) {
-		align4();
-		jal(T2, s.branchGo);
-		linkWords(target | b.thumb);
-		*e++ = pc;
-		*e++ = (uint32_t)(own + 2 + b.n + b.sq);
-	} else if (b.region != GBA_REGION_BIOS) {
-		align4();
-		jal(T2, s.farGo[b.thumb]);
-		linkWords(b.thumb ? target | 1 : target & ~3u);
-		*e++ = pc;
-		*e++ = (uint32_t)own;
-	} else {
-		li(A0, target);
-		li_near(A1, pc, A0, target);
-		li(T2, (uint32_t)own);
-		J(s.farBios);
-	}
+static void emitBranchTo(uint32_t target) {
+	align4();
+	jal(T2, (inPage(target) ? s.branchGo : s.farGo)[b.thumb][b.kind]);
+	linkWords(b.thumb ? target | 1 : target & ~3u);
 }
 
-// To the address in A0 (Thumb: bit 0 is clear), with A1 = PC
-static void emitBranchReg(int32_t own) {
-	int shift = b.region >= GBA_REGION_ROM0 ? 16 : 24;
-	SRLI(T0, A0, shift);
-	li(T1, b.start >> shift);
-	insn_t* other = br(BNE, T0, T1);
-	CALL(s.branch);
-	addCycles(own + 2 + b.n + b.sq);
-	if (b.thumb) {
-		ORI(A0, A0, 1);
+// To the address in A0. own: cycles of the instruction without the branch
+static void emitBranchA0(int32_t own, bool bx) {
+	if (!b.a2Known || (b.a2 ^ b.start) >> (b.kind == KIND_ROM ? 16 : 24)) {
+		li(A2, b.start);
 	}
-	J(s.dispatch);
-	here(other);
 	li(T2, (uint32_t)own);
-	J(b.region == GBA_REGION_BIOS ? s.farBios : s.far[b.thumb]);
+	J((bx ? s.bx : s.reg)[b.thumb][b.kind]);
 }
 
-// BX: a change of mode is left to the handler
-static void emitBx(uint32_t op, unsigned i, int reg) {
-	insn_t* other;
-	if (b.thumb) {
-		ANDI(T0, reg, 1);
-		other = br(BEQ, T0, X0);
-		ADDI(A0, reg, -1);
-	} else {
-		ANDI(T0, reg, 3);
-		other = br(BNE, T0, X0);
-		MV(A0, reg);
-	}
-	MV(A1, A0);
-	emitBranchReg(1 + b.sq);
-	here(other);
-	emitHandlerCall(op, i);
-	J(s.dispatchMem);
+static void emitBx(int reg) {
+	MV(A0, reg);
+	emitBranchA0(1 + b.sq, true);
 }
 
 // Fixed or variable; true if the block goes on
@@ -2077,7 +2145,7 @@ static void emitThumb(const struct Info* info, uint32_t op, unsigned i, unsigned
 				unsigned rd = (op & 7) | (op >> 4 & 8), rm = op >> 3 & 15;
 				int src = A0;
 				if (rm == ARM_PC) {
-					li(A0, pcOf(i));
+					liNear(A0, pcOf(i));
 				} else {
 					src = G[rm];
 				}
@@ -2094,7 +2162,7 @@ static void emitThumb(const struct Info* info, uint32_t op, unsigned i, unsigned
 			if (info->literal) {
 				li(d8, info->value);
 			} else {
-				li(A0, (pcOf(i) & ~3u) + (imm8 << 2));
+				liNear(A0, (pcOf(i) & ~3u) + (imm8 << 2));
 				emitAccess(LD32, i, d8);
 			}
 			break;
@@ -2135,7 +2203,7 @@ static void emitThumb(const struct Info* info, uint32_t op, unsigned i, unsigned
 			ADDI(A0, G[ARM_SP], (int32_t)(imm8 << 2));
 			emitAccess(LD32, i, d8);
 			break;
-		case 0x14: li(d8, (pcOf(i) & ~3u) + (imm8 << 2)); break;
+		case 0x14: liNear(d8, (pcOf(i) & ~3u) + (imm8 << 2)); break;
 		case 0x15: ADDI(d8, G[ARM_SP], (int32_t)(imm8 << 2)); break;
 		case 0x16:
 		case 0x17:
@@ -2144,18 +2212,21 @@ static void emitThumb(const struct Info* info, uint32_t op, unsigned i, unsigned
 				ADDI(G[ARM_SP], G[ARM_SP], op & 0x80 ? -off : off);
 			} else if (op & 0x0800) {
 				unsigned list = imm8;
-				emitMultiple(i, op, ARM_SP, list, true, 0, __builtin_popcount(list), 1 + b.n);
+				emitMultiple(i, ARM_SP, list, true, 0, __builtin_popcount(list), 1 + b.n);
 			} else {
 				unsigned list = imm8 | (op & 0x100 ? 1u << ARM_LR : 0);
 				int count = __builtin_popcount(list);
-				emitMultiple(i, op, ARM_SP, list, false, count, -count, 1 + b.n);
+				emitMultiple(i, ARM_SP, list, false, count, -count, 1 + b.n);
 			}
 			break;
 		case 0x18:
 		case 0x19:
-			emitMultiple(i, op, op >> 8 & 7, imm8, op & 0x0800, 0, __builtin_popcount(imm8), 1 + b.n);
+			emitMultiple(i, op >> 8 & 7, imm8, op & 0x0800, 0, __builtin_popcount(imm8), 1 + b.n);
 			break;
 		case 0x1E: // BL, first half
+			if (i + 1 < b.block->count && insnAt(i + 1) >= 0xF800) {
+				break; // nobody sees what the second one doesn't use, see emitThumbTerm()
+			}
 			li(G[ARM_LR], pcOf(i) + (uint32_t)((int32_t)(op << 21) >> 21) * 4096u);
 			break;
 		default: s.full = true; break; // not reached
@@ -2164,11 +2235,10 @@ static void emitThumb(const struct Info* info, uint32_t op, unsigned i, unsigned
 
 static void emitThumbTerm(uint32_t op, unsigned i) {
 	int32_t own = 1 + b.sq;
-	uint32_t pc = pcOf(i);
 	if ((op & 0xF000) == 0xD000 && (op >> 8 & 15) < 14) {
 		insn_t* no[2];
 		unsigned n = emitUnless(op >> 8 & 15, no);
-		emitBranchTo(pcOf(i) + (uint32_t)((int32_t)(int8_t)op * 2), pc, own);
+		emitBranchTo(pcOf(i) + (uint32_t)((int32_t)(int8_t)op * 2));
 		while (n) {
 			here(no[--n]);
 		}
@@ -2176,14 +2246,14 @@ static void emitThumbTerm(uint32_t op, unsigned i) {
 		return; // on to the next instruction
 	}
 	if ((op & 0xF800) == 0xE000) {
-		emitBranchTo(pcOf(i) + (uint32_t)((int32_t)(op << 21) >> 20), pc, own);
+		emitBranchTo(pcOf(i) + (uint32_t)((int32_t)(op << 21) >> 20));
 	} else if (op >= 0xF800) {
 		uint32_t offset = (op & 0x7FF) << 1;
 		if (i && (insnAt(i - 1) & 0xF800) == 0xF000) {
 			uint32_t target = pcOf(i - 1) + (uint32_t)((int32_t)(insnAt(i - 1) << 21) >> 21) * 4096u + offset;
-			li(G[ARM_LR], pcOf(i) - 1);
+			liNear(G[ARM_LR], pcOf(i) - 1);
 			if (!(target & 0xF0000000u)) {
-				emitBranchTo(target, target, own);
+				emitBranchTo(target);
 				return;
 			}
 			li(A0, target);
@@ -2191,38 +2261,34 @@ static void emitThumbTerm(uint32_t op, unsigned i) {
 			ADDI(A0, G[ARM_LR], 0);
 			li(T0, offset);
 			ADD(A0, A0, T0);
-			li(G[ARM_LR], pcOf(i) - 1);
+			liNear(G[ARM_LR], pcOf(i) - 1);
 		}
-		MV(A1, A0);
-		ANDI(A0, A0, -2);
-		emitBranchReg(own);
+		emitBranchA0(own, false);
 	} else if ((op & 0xFF80) == 0x4700 && (op >> 3 & 15) != ARM_PC) {
-		emitBx(op, i, G[op >> 3 & 15]);
+		emitBx(G[op >> 3 & 15]);
 	} else if ((op & 0xFD00) == 0x4400 && (op & 0x87) == 0x87) {
 		unsigned rm = op >> 3 & 15;
 		if (rm == ARM_PC) {
-			li(A1, pcOf(i));
+			liNear(A0, pcOf(i));
 		} else {
-			MV(A1, G[rm]);
+			MV(A0, G[rm]);
 		}
 		if (!(op & 0x0200)) {
-			li(T0, pcOf(i));
-			ADD(A1, A1, T0);
+			liNear(T0, pcOf(i));
+			ADD(A0, A0, T0);
 		}
-		ANDI(A0, A1, -2);
-		emitBranchReg(own);
+		emitBranchA0(own, false);
 	} else if ((op & 0xFF00) == 0xBD00) {
 		unsigned list = op & 0xFF;
 		int count = __builtin_popcount(list) + 1;
-		emitMultiple(i, op, ARM_SP, list | 1u << ARM_PC, true, 0, count, 0);
-		LW(A1, 4 * (count - 1), A0);
-		ANDI(A0, A1, -2);
-		emitBranchReg(1 + b.n);
+		emitMultiple(i, ARM_SP, list | 1u << ARM_PC, true, 0, count, 0);
+		LW(A0, 4 * (count - 1), A0);
+		emitBranchA0(1 + b.n, false);
 		b.calls[b.nCalls - 1].back = NULL;
 		b.calls[b.nCalls - 1].own = -1;
 	} else {
 		// SWI, BKPT, undefined: C goes on
-		emitHandlerCall(op, i);
+		emitHandlerCall(i);
 		J(s.exitNull);
 	}
 }
@@ -2245,7 +2311,7 @@ static void emitAlu(uint32_t op, unsigned i, unsigned live) {
 	int m = A0;
 	if (alu != 13 && alu != 15) {
 		if (rn == ARM_PC) {
-			li(A0, pcOf(i));
+			liNear(A0, pcOf(i));
 		} else {
 			m = G[rn];
 		}
@@ -2278,7 +2344,7 @@ static void emitAlu(uint32_t op, unsigned i, unsigned live) {
 		int type = op >> 5 & 3;
 		int src = A1;
 		if (rm == ARM_PC) {
-			li(A1, pcOf(i));
+			liNear(A1, pcOf(i));
 		} else {
 			src = G[rm];
 		}
@@ -2358,7 +2424,7 @@ static void emitAddress(uint32_t op, unsigned i, int offReg, uint32_t offImm) {
 	bool up = op & 0x00800000, pre = op & 0x01000000, wb = op & 0x00200000;
 	int base = A0;
 	if (rn == ARM_PC) {
-		li(A0, pcOf(i));
+		liNear(A0, pcOf(i));
 	} else {
 		base = G[rn];
 	}
@@ -2475,7 +2541,7 @@ static void emitArm(const struct Info* info, uint32_t op, unsigned i, unsigned l
 			int count = __builtin_popcount(list);
 			bool up = op & 0x00800000, before = op & 0x01000000, wb = op & 0x00200000;
 			int below = up ? (before ? -1 : 0) : (before ? count : count - 1);
-			emitMultiple(i, op, rn, list, load, below, wb ? (up ? count : -count) : 0, own);
+			emitMultiple(i, rn, list, load, below, wb ? (up ? count : -count) : 0, own);
 			return;
 		}
 		default: s.full = true; return; // not reached
@@ -2488,14 +2554,14 @@ static void emitArmTerm(uint32_t op, unsigned i) {
 	int32_t own = 1 + b.sq;
 	if ((op & 0x0E000000) == 0x0A000000) {
 		if (op & 0x01000000) {
-			li(G[ARM_LR], pcOf(i) - WORD_SIZE_ARM);
+			liNear(G[ARM_LR], pcOf(i) - WORD_SIZE_ARM);
 		}
 		uint32_t target = pcOf(i) + (uint32_t)((int32_t)(op << 8) >> 6);
-		emitBranchTo(target, target, own);
+		emitBranchTo(target);
 	} else if ((op & 0x0FFFFFF0) == 0x012FFF10 && (op & 15) != ARM_PC) {
-		emitBx(op, i, G[op & 15]);
+		emitBx(G[op & 15]);
 	} else {
-		emitHandlerCall(op, i);
+		emitHandlerCall(i);
 		// Those that may change the flags to something our registers can't hold go through C
 		bool psr = (op & 0x0F000000) == 0x0F000000 || ((op & 0x0E000000) == 0x08000000 && (op & 0x00400000)) ||
 		           ((op & 0x0C000000) == 0 && (op & 0x90) != 0x90 && (op & 0x00100000)) ||
@@ -2520,12 +2586,20 @@ static void noteMiddle(unsigned i, int32_t cost) {
 	}
 	m->at = (uint16_t)at;
 	m->cost = (uint8_t)cost;
-	m->a2 = b.a2Known ? (int8_t)((b.a2 - pcOf(0)) / b.step) : -1;
+	m->a2 = !b.a2Known ? -1 : b.a2 == b.block->tag ? -2 : (int8_t)((b.a2 - pcOf(0)) / b.step);
+}
+
+static void emitExpired(insn_t* at, const insn_t* entry) {
+	align4();
+	here(at);
+	jal(T2, s.expired);
+	*e = (uint32_t)((uint8_t*)e - (uint8_t*)entry);
+	++e;
 }
 
 static void emitCheck(int32_t pending, int32_t cost, unsigned insn) {
 	addCycles(pending + cost);
-	b.stops[b.nStops].at = br(BGE, CYC, NEXT);
+	b.stops[b.nStops].at = br(BGE, CYC, X0);
 	b.stops[b.nStops].cost = (uint16_t)cost;
 	b.stops[b.nStops].insn = (uint8_t)insn;
 	++b.nStops;
@@ -2554,6 +2628,9 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	b.step = b.thumb ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
 	b.region = region;
 	b.cls = region >= GBA_REGION_ROM0 && s.prefetch;
+	b.kind = region >= GBA_REGION_ROM0 ? KIND_ROM : region == GBA_REGION_IWRAM ? KIND_IWRAM : KIND_EWRAM;
+	b.a2Known = true;
+	b.a2 = block->tag;
 	b.n = b.thumb ? s.n16[region] : s.n32[region];
 	b.sq = b.thumb ? s.s16[region] : s.s32[region];
 	unsigned count = block->count;
@@ -2620,7 +2697,6 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 				insn_t* no[2];
 				unsigned n = emitUnless(op >> 28, no);
 				emitArm(&info[i], op, i, live[i], 0);
-				b.a2Known &= !n;
 				while (n) {
 					here(no[--n]);
 				}
@@ -2644,11 +2720,14 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		}
 		// Costs time as it runs
 		insn_t* no[2];
+		if (info[i].kind == K_CALL || !info[i].extra) {
+			liPc(i); // on both ways if there is a condition
+		}
 		unsigned n = b.thumb ? 0 : emitUnless(op >> 28, no);
 		unsigned firstCall = b.nCalls;
 		int32_t own;
 		if (info[i].kind == K_CALL) {
-			emitHandlerCall(op, i);
+			emitHandlerCall(i);
 			own = 0;
 		} else if (info[i].extra) {
 			own = fetch + info[i].extra; // conditional, shifted by a register
@@ -2665,7 +2744,6 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 			b.calls[k].back = e;
 		}
 		if (n) {
-			b.a2Known = false;
 			// The two ways meet with the same cycles still to count
 			int32_t skip = own - fetch;
 			insn_t* join = NULL;
@@ -2696,12 +2774,8 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 
 	// ---- behind the code ----
 	for (unsigned k = 0; k < b.nCalls; ++k) {
-		align4();
 		here(b.calls[k].at);
-		jal(T2, s.later);
-		*e++ = b.calls[k].op;
-		*e++ = pcOf(b.calls[k].insn);
-		*e++ = handlerOf(b.calls[k].op);
+		CALL(s.handler);
 		if (b.calls[k].back) {
 			addCycles(-b.calls[k].own);
 			J(b.calls[k].back);
@@ -2709,43 +2783,36 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 			J(s.dispatchMem);
 		}
 	}
+	// The stops: each leaves its place in RA for the halfword behind it
+	align4();
+	const insn_t* stop = e;
+	jal(T2, s.stop);
+	*e++ = block->tag;
 	for (unsigned k = 0; k < b.nStops; ++k) {
-		align4();
 		here(b.stops[k].at);
-		jal(T2, s.stop);
-		unsigned insn = b.stops[k].insn;
-		b.stops[k].at = e;
+		CALL(stop);
 		if (b.stops[k].cost > 255) {
 			s.full = true; // 16 instructions don't add up to that
 		}
-		*e++ = b.stops[k].cost | insn << 8;
+		*(uint16_t*)e = (uint16_t)(b.stops[k].cost | b.stops[k].insn << 8);
+		e = (insn_t*)((uint8_t*)e + 2);
 	}
-	for (unsigned k = 0; k < b.nStops; ++k) {
-		*b.stops[k].at |= (uint32_t)((uint8_t*)e - (uint8_t*)b.stops[k].at) << 16;
-	}
-	*e++ = block->tag;
 	if (b.expired) {
-		here(b.expired);
-		li(A0, block->tag);
-		li(A1, (uint32_t)(uintptr_t)b.entry);
-		J(s.expired);
+		emitExpired(b.expired, b.entry);
 	}
+	align4();
 	if (s.full) {
 		s.nSlots = firstSlot;
 		return 0;
 	}
-	struct Middle* middles = (struct Middle*)(s.inFast ? s.next : e);
+	struct Middle* middles = (struct Middle*)(uintptr_t)s.limit - count;
 	b.middles[0].at = (uint16_t)count;
 	memcpy(middles, b.middles, count * sizeof(*middles));
+	s.limit = (insn_t*)(uintptr_t)middles;
 	((const struct Middle**)(uintptr_t)b.entry)[-1] = middles;
 	publish(b.entry, e);
-	uintptr_t end = (uintptr_t)(s.inFast ? e : (insn_t*)(middles + count));
-	if (s.inFast) {
-		s.next = (insn_t*)(((uintptr_t)(middles + count) + 15) & ~(uintptr_t)15);
-	}
-	end = (end + 15) & ~(uintptr_t)15;
 	if (!s.inFast) {
-		s.next = (insn_t*)end;
+		s.next = e;
 		g_arm_jit_stats.slowBlocks++;
 		g_arm_jit_stats.slowBytes += (uint32_t)((uint8_t*)e - (uint8_t*)b.entry);
 		return (uint32_t)(uintptr_t)b.entry;
@@ -2756,8 +2823,8 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	f->tag = block->tag;
 	f->old[0] = first[0];
 	f->old[1] = first[1];
-	f->bytes = (uint32_t)(end - (uintptr_t)f);
-	s.fastNext = (uint8_t*)end;
+	f->bytes = (uint32_t)((uint8_t*)e - (uint8_t*)f);
+	s.fastNext = (uint8_t*)e;
 	g_arm_jit_stats.fastBlocks++;
 	// Only slots lead to the old code from now on, and T2 is the slot then
 	uint32_t v = (uint32_t)(uintptr_t)s.resolve;
@@ -2775,7 +2842,7 @@ bool ARMJitFindMiddle(uint32_t tag, uint32_t code, uint32_t i, struct ARMJitMidd
 	uint32_t step = tag & 1u ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
 	middle->code = code + 2u * m->at;
 	middle->cost = m->cost;
-	middle->a2 = m->a2 < 0 ? 0 : (tag & (tag & 1u ? ~1u : ~3u)) + ((uint32_t)m->a2 + 2u) * step;
+	middle->a2 = m->a2 == -2 ? tag : m->a2 < 0 ? 0 : (tag & (tag & 1u ? ~1u : ~3u)) + ((uint32_t)m->a2 + 2u) * step;
 	return true;
 }
 
@@ -2796,21 +2863,18 @@ uint32_t ARMJitTranslateMixer(uint32_t tag, unsigned native, const uint16_t* gen
 	insn_t* expired = br(BNE, T0, T1);
 	li(T0, ARMMixerCycles(native));
 	ADD(T0, CYC, T0);
-	insn_t* close = br(BGE, T0, NEXT);
+	insn_t* close = br(BGE, T0, X0);
 	li(A1, native);
-	li(A2, tag + WORD_SIZE_ARM);
+	ADDI(A2, A2, WORD_SIZE_ARM);
 	li(T0, (uint32_t)(uintptr_t)_mixer);
 	CALL(s.call);
 	J(s.dispatch);
 	here(close);
 	s.inFast = false;
 	emitLink(tag | BC_PLAIN);
-	here(expired);
-	li(A0, tag);
-	li(A1, (uint32_t)(uintptr_t)entry);
-	J(s.expired);
+	emitExpired(expired, entry);
 	publish(entry, e);
-	s.next = (insn_t*)(((uintptr_t)e + 15) & ~(uintptr_t)15);
+	s.next = e;
 	return (uint32_t)(uintptr_t)entry;
 }
 #endif
@@ -2880,6 +2944,7 @@ void ARMJitRestart(struct ARMCore* cpu) {
 	buildStallTable();
 	// Not in the scratchpad RAM: with the stubs there, Spyro took 12 % longer
 	insn_t* stubs = s.fast ? (insn_t*)s.fast : s.pool;
+	s.stubs = (uint32_t)(uintptr_t)stubs + STUB_WINDOW;
 	e = stubs;
 	emitStubs();
 	align4();

@@ -130,6 +130,7 @@ static inline BC_HOT bool bc_check_cond(const struct ARMCore* cpu, uint8_t cond)
 // arg = target (28-bit halfword-aligned)
 static BC_HOT void bc_thumb_b(struct ARMCore* cpu, unsigned arg) {
 	uint32_t target = arg;
+	cpu->gprs[ARM_PC] = target; // the idle loop detection looks at it
 	cpu->memory.setActiveRegion(cpu, target, false);
 	cpu->gprs[ARM_PC] = target + WORD_SIZE_THUMB;
 	cpu->cycles += 3 + 2 * (int32_t)cpu->memory.activeSeqCycles16 + (int32_t)cpu->memory.activeNonseqCycles16;
@@ -140,6 +141,7 @@ static BC_HOT void bc_thumb_bcc(struct ARMCore* cpu, unsigned arg) {
 	uint8_t cond = (uint8_t)(arg >> 28);
 	if (bc_check_cond(cpu, cond)) {
 		uint32_t target = arg & 0x0FFFFFFEu;
+		cpu->gprs[ARM_PC] = target;
 		cpu->memory.setActiveRegion(cpu, target, false);
 		cpu->gprs[ARM_PC] = target + WORD_SIZE_THUMB;
 		cpu->cycles += 3 + 2 * (int32_t)cpu->memory.activeSeqCycles16 + (int32_t)cpu->memory.activeNonseqCycles16;
@@ -955,6 +957,7 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 		// N and Z at once (only MSR can do that) has no place in the translated code's registers
 		if (hdr->code >= ARM_JIT_CODE_MIN && !(cpu->cpsr.n && cpu->cpsr.z)) {
 			middle.code = hdr->code;
+			middle.a2 = hdr->tag;
 		}
 	found:
 		if (middle.code) {

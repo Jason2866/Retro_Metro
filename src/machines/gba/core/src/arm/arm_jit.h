@@ -71,7 +71,7 @@ extern struct ARMJitStats {
 } g_arm_jit_stats;
 
 // Runs from `code` until C is needed: NULL to go on at gprs[ARM_PC]. a2: for code
-// from ARMJitMiddle(), 0 at the start of a block.
+// from ARMJitMiddle(), the block's tag at its start.
 extern const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t code, uint32_t a2);
 
 // Where the block at `code` can be entered before its instruction i: false if it

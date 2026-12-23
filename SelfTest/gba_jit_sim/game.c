@@ -115,7 +115,8 @@ int main(int argc, char** argv) {
 #ifdef MGBA_JIT
 	if (translate) {
 		const struct ARMJitStats* j = &g_arm_jit_stats;
-		printf("jit: %lu blocks, %lu in internal RAM, which was emptied %lu times\n", (unsigned long)j->slowBlocks,
+		printf("jit: %lu blocks of %lu bytes, %lu in internal RAM, which was emptied %lu times\n",
+		       (unsigned long)j->slowBlocks, (unsigned long)(j->slowBlocks ? j->slowBytes / j->slowBlocks : 0),
 		       (unsigned long)j->fastBlocks, (unsigned long)j->fastFlushes);
 	}
 #endif

@@ -74,8 +74,10 @@ maps host PCs to firmware symbols.
 | JIT: larger block table, mixer called from translated code, chip v1.0 | 9.84 → **9.78 ms** | 11.60 → **11.64 ms** |
 | JIT: going on in the middle of a block after an event, exact events, chip v1.0 | 9.78 → **9.68 ms** | 11.64 → **11.50 ms** |
 | JIT: blocks stay when a state is loaded, chip v1.0 | 9.68 → **9.61 ms** | 11.50 → **11.45 ms** |
+| ROM pages read ahead, chip v1.0 | 9.61 → **9.49 ms** | 11.45 → **11.41 ms** |
+| JIT: smaller code, chip v1.0 | 9.49 → **9.05 ms** | 11.41 → **11.13 ms** |
 
-The last six rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
+The last eight rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
 don't compare them with the rows above, which are from the v0.1 board.
 
 *Super Mario Ball*, a slow game with the stereo mixer (chip v1.0, scripted play
@@ -90,8 +92,9 @@ from power-on to the first table, then 600 frames):
 | native mixer called from translated code | **11.37 ms** | 29.8 ms | **13.96 ms** |
 | going on in the middle of a block after an event, exact events | **10.89 ms** | 28.9 ms | **13.70 ms** |
 | blocks stay when a state is loaded | **10.62 ms** | 15.2 ms | not measured |
+| smaller code | **9.94 ms** | 14.8 ms | **13.51 ms** |
 
-Up to the last row the worst frames come right after the state is loaded, see
+Up to the last two rows the worst frames come right after the state is loaded, see
 [Loading a state](#loading-a-state). While the game runs, the worst one went from
 21–23 ms to 15–18 ms (every 3rd frame drawn).
 
@@ -410,7 +413,7 @@ block profiler build has none either.
 
 **How it works**
 
-- Guest registers, flags, the cycle count and the next event stay in host
+- Guest registers, flags and the cycles until the next event stay in host
   registers from block to block.
 - Events come at the same instruction as in the interpreter. A run of
   instructions with a fixed cost is paid for at its start. If that reaches the
@@ -428,12 +431,13 @@ block profiler build has none either.
   the ordinary translation of the loop without calling C. In Super Mario Ball 88 %
   of the mixer's runs start there, the others in the run loop, behind events.
 - After an event the guest goes on in the middle of the block it came in
-  (`ARMJitFindMiddle()`). Behind every block's code in PSRAM are 4 bytes per
+  (`ARMJitFindMiddle()`). At the end of the code area in PSRAM are 4 bytes per
   instruction for that: where its code is, and which cycles are still to be paid.
   Before, each of these places became a block of its own. They were 70 % of all blocks
   built, and half as many blocks are translated now (Super Mario Ball: 2400 instead of
   4700 in 600 frames).
-- 16-bit instructions are used where there are any.
+- 16-bit instructions are used where there are any. See
+  [Smaller code](#smaller-code) for what else keeps blocks short.
 - BIOS code is not translated.
 - When the code area (2 MB) is full, or wait states or the idle loop change, all
   code is dropped.
@@ -578,25 +582,45 @@ starts as fast as before.
 - Right after the start, a loaded state still needs pages that aren't there: in
   the benchmark, which loads it at once, frame 0 went from 127 to 100 ms.
 
+### Smaller code
+
+A block's code in PSRAM has to come through the caches, so its size costs time.
+
+| | before | now |
+| --- | --- | --- |
+| Spyro, bytes per block | 202 | **133** |
+| Super Mario Ball, bytes per block | 164 | **108** |
+
+- **Calls to stubs** take 4 bytes instead of 8: a register points into the middle of
+  the stubs (`STUBS`), and those that blocks use are within 2 KB of it.
+- **The guest's PC** for a memory access is made from the block's address, which is
+  in a register at every entry, or from the last PC. Mostly that is one short
+  instruction instead of two long ones.
+- **Links, branches to other pages and calls of the interpreter's handlers** are in
+  stubs. A block only holds what differs: the target, or the instruction's PC.
+- **Stops for an event** take 4 bytes each instead of 12 to 14.
+- **Cycles** are counted up to 0 at the next event. That freed a register, and the
+  check compares with 0.
+- **Registers** that 16-bit instructions reach hold the guest's r0 to r2.
+- **The tables** for going on in the middle of a block are at the other end of the
+  code area and no longer between the blocks.
+
 ### What to do next
 
 In this order. None of the gains have been measured.
 
 1. **The first frames of all.** With nothing translated yet, the first frame after
    loading a state takes about 34 ms, and some of the next ones more than 16.7 ms.
-2. **Smaller code.** About 170 bytes per block on average. Memory accesses are
-   the largest part: passing the PC to the stubs costs up to 8 bytes each. Fewer
-   L2 misses follow: the counter for them is about 6 times that of the build
-   without JIT.
-3. **Settle the placement of stubs and blocks**, see the table above. Also test `CONFIG_CACHE_L2_CACHE_128KB`, which gives 128 KB more
-   L2MEM but slows down everything else in PSRAM and flash.
-4. **Translate BIOS code**, for games that use much of it.
-5. **Audio events**: numbers 1 and 2 in the table of
+2. **Settle the placement of stubs and blocks**, see the table above; it is from
+   before the code got smaller. Also test `CONFIG_CACHE_L2_CACHE_128KB`, which
+   gives 128 KB more L2MEM but slows down everything else in PSRAM and flash.
+3. **Translate BIOS code**, for games that use much of it.
+4. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
    blocks are faster.
-6. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
+5. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
     (`--enable-non-contiguous-regions discards section`), with or without the JIT.
-7. **Test more games on the board**, over longer play. So far it was two games
+6. **Test more games on the board**, over longer play. So far it was two games
     there, 600 frames at a time.
 
 ## Known deviations
