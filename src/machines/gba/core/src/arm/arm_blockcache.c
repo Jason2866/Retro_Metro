@@ -98,6 +98,7 @@ const void* const g_arm_bc_table = s_table;
 static struct {
 	uint32_t pool_used;
 	struct ARMCore* cpu;  // since ARMBlockCacheReset
+	uint32_t event_tag;   // the block that the last event came in, or 0
 } s_bc;
 
 static BC_DATA const uint16_t s_condition_lut[16] = {
@@ -147,6 +148,11 @@ static BC_HOT void bc_thumb_bcc(struct ARMCore* cpu, unsigned arg) {
 	}
 }
 
+#ifndef MGBA_JIT
+// Two instructions in one handler. An event between them comes one instruction
+// late then, so what the guest sees depends on where blocks begin. Not worth it
+// where hot blocks are translated.
+#define BC_FUSE 1
 // arg = rd[2:0] | cond[6:3] | imm8[14:7] | simm8[22:15]
 static BC_HOT void bc_thumb_cmp_imm_bcc(struct ARMCore* cpu, unsigned arg) {
 	uint8_t rd = arg & 7u;
@@ -215,6 +221,7 @@ static BC_HOT void bc_thumb_extend(struct ARMCore* cpu, unsigned arg) {
 	cpu->cpsr.z = !d;
 	cpu->cycles += 2 * (1 + (int32_t)cpu->memory.activeSeqCycles16);
 }
+#endif
 
 // arg = (literal_addr & 0x0FFFFFFCu) | (rd[2:0] << 28)
 static BC_HOT void bc_thumb_ldr_pc(struct ARMCore* cpu, unsigned arg) {
@@ -399,6 +406,7 @@ static inline void bc_encode_thumb(ARMBlockInsn* out, uint16_t op, uint32_t cur_
 	out->arg = op;
 }
 
+#ifdef BC_FUSE
 static inline bool bc_try_fuse_thumb(ARMBlockInsn* prev, uint16_t prev_op, uint16_t curr_op) {
 	// Superinstruction 1: CMP Rd, #imm8 + B<cond>
 	if ((prev_op & 0xF800u) == 0x2800u && (curr_op & 0xF000u) == 0xD000u) {
@@ -442,6 +450,7 @@ static inline bool bc_try_fuse_thumb(ARMBlockInsn* prev, uint16_t prev_op, uint1
 	}
 	return false;
 }
+#endif
 
 // Makes the memory at pc the active region, if it isn't. setActiveRegion() is
 // the branch bookkeeping as well (idle loop detection and halt, the ROM
@@ -460,6 +469,18 @@ static inline BC_HOT void bc_activate(struct ARMCore* cpu, uint32_t pc) {
 	if (!active) {
 		cpu->memory.setActiveRegion(cpu, pc, false);
 	}
+}
+
+// The branch at the end of a block in the BIOS. If it leaves the BIOS, the second
+// prefetched word is what the game reads there from then on, so it has to be the
+// one that the interpreter would have now.
+static void bc_bios_arm_branch(struct ARMCore* cpu, uint32_t op) {
+	LOAD_32(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
+	_armTable[((op >> 16) & 0xFF0u) | ((op >> 4) & 0x00Fu)](cpu, op);
+}
+static void bc_bios_thumb_branch(struct ARMCore* cpu, unsigned op) {
+	LOAD_16(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
+	_thumbTable[op >> 6](cpu, op);
 }
 
 // Not inlined into the run loop: IRAM is full, and this is the rare path.
@@ -570,8 +591,10 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
 	uint32_t active_mask = cpu->memory.activeMask;
 	uint32_t count = 0;
 	uint32_t raw_insns = 0;
+#ifdef BC_FUSE
 	uint16_t prev_op = 0;
 	bool prev_fusible = false;
+#endif
 
 	for (uint32_t i = 0; i < BC_MAX_BLOCK_LEN; ++i) {
 		uint32_t cur_pc = start_pc + i * step;
@@ -593,6 +616,7 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
 			LOAD_16(op, cur_pc & active_mask, cpu->memory.activeRegion);
 			++raw_insns;
 			BP_BUILD_OP(op);
+#ifdef BC_FUSE
 			if (prev_fusible && bc_try_fuse_thumb(&s_pool[offset + count - 1u], prev_op, op)) {
 				prev_fusible = false;
 				if (bc_thumb_ends_block(op)) {
@@ -600,11 +624,15 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
 				}
 				continue;
 			}
-			bc_encode_thumb(&s_pool[offset + count], op, cur_pc);
-			++count;
 			prev_op = op;
 			prev_fusible = true;
+#endif
+			bc_encode_thumb(&s_pool[offset + count], op, cur_pc);
+			++count;
 			if (bc_thumb_ends_block(op)) {
+				if (region == GBA_REGION_BIOS) {
+					s_pool[offset + count - 1u] = (ARMBlockInsn){(void*)bc_bios_thumb_branch, op};
+				}
 				break;
 			}
 		} else {
@@ -616,6 +644,9 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
 			++raw_insns;
 			BP_BUILD_OP(op);
 			if (bc_arm_ends_block(op)) {
+				if (region == GBA_REGION_BIOS) {
+					s_pool[offset + count - 1u].fn = (void*)bc_bios_arm_branch;
+				}
 				break;
 			}
 		}
@@ -716,20 +747,10 @@ static __attribute__((noinline)) void bc_drop_code(struct ARMCore* cpu) {
 static __attribute__((noinline)) void bc_translate(struct ARMCore* cpu, ARMBlockHeader* hdr, uint32_t slow) {
 	uint32_t start_pc = bc_tag_pc(hdr->tag);
 	bool thumb = hdr->tag & 1u;
-	uint8_t handler[BC_MAX_BLOCK_LEN];
-	uint32_t count = 0;
-	for (uint32_t i = 0; i < hdr->count; ++i) {
-		const void* fn = s_pool[hdr->offset + i].fn;
-		handler[count++] = (uint8_t)i;
-		if (fn == (void*)bc_thumb_cmp_imm_bcc || fn == (void*)bc_thumb_cmp_reg_bcc || fn == (void*)bc_thumb_extend) {
-			handler[count++] = (uint8_t)i;
-		}
-	}
 	struct ARMJitBlock block = {
 		.tag = hdr->tag,
 		.code = (const uint8_t*)cpu->memory.activeRegion + (start_pc & cpu->memory.activeMask & (thumb ? ~1u : ~3u)),
-		.count = count,
-		.handler = handler,
+		.count = hdr->count,
 		.gen = hdr->is_wram ? &s_page_gen[hdr->epoch >> 16] : NULL,
 		.genValue = (uint16_t)hdr->epoch,
 	};
@@ -779,6 +800,46 @@ static __attribute__((noinline)) void bc_sample(struct ARMCore* cpu, uint32_t ta
 }
 #endif
 
+#ifdef MGBA_JIT
+// Goes on after an event in the middle of the block it came in: translated, with
+// the cycles of the next instructions added already, or from instruction `first`.
+// NULL if the guest is elsewhere now.
+struct bc_middle {
+	uint32_t tag, first, code, a2;
+};
+static __attribute__((noinline)) const ARMBlockHeader* bc_resume(struct ARMCore* cpu, struct bc_middle* m) {
+	uint32_t tag = s_bc.event_tag;
+	s_bc.event_tag = 0;
+	enum ExecutionMode mode = cpu->executionMode;
+	uint32_t step = mode == MODE_THUMB ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
+	uint32_t pc = (cpu->gprs[ARM_PC] - step) & ~(step - 1u);
+	uint32_t insn = (pc - bc_tag_pc(tag)) / step;
+	if ((tag & 1u) != (uint32_t)mode || !insn || insn >= BC_MAX_BLOCK_LEN || g_arm_jit_stale) {
+		return NULL;
+	}
+	const ARMBlockHeader* hdr = bc_find(tag);
+	if (!hdr || hdr->native) {
+		return NULL;
+	}
+	m->tag = tag;
+	struct ARMJitMiddle middle;
+	if (hdr->code >= ARM_JIT_CODE_MIN && !(cpu->cpsr.n && cpu->cpsr.z) &&
+	    ARMJitFindMiddle(tag, hdr->code, insn, &middle) && cpu->cycles + middle.cost < cpu->nextEvent) {
+		bc_activate(cpu, pc);
+		cpu->cycles += middle.cost;
+		m->code = middle.code;
+		m->a2 = middle.a2;
+		return hdr;
+	}
+	if (hdr->gone || insn >= hdr->count) {
+		return NULL;
+	}
+	bc_activate(cpu, pc);
+	m->first = insn;
+	return hdr;
+}
+#endif
+
 BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 	BP_ENTER(cpu);
 	while (cpu->cycles < cpu->nextEvent) {
@@ -790,7 +851,19 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 #ifdef MGBA_BLOCK_PROFILE
 		uint32_t set = bc_hash(start_pc, mode);
 #endif
+		uint32_t first = 0;
+#ifdef MGBA_JIT
+		struct bc_middle middle = {0};
+		const ARMBlockHeader* hdr;
+		if (__builtin_expect(s_bc.event_tag, 0) && (hdr = bc_resume(cpu, &middle))) {
+			tag = middle.tag;
+			first = middle.first;
+			goto found;
+		}
+		hdr = bc_find(tag);
+#else
 		const ARMBlockHeader* hdr = bc_find(tag);
+#endif
 		if (__builtin_expect(!hdr, 0)) {
 #ifdef MGBA_BLOCK_PROFILE
 			uint32_t used = 0, same = 0;
@@ -826,7 +899,6 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 #endif
 		}
 
-		uint32_t first = 0;
 #ifdef MGBA_NATIVE_MIXER
 		if (__builtin_expect(hdr->native && (int)start_pc >> 24 == GBA_REGION_IWRAM, 0)) {
 #ifdef MGBA_JIT
@@ -853,12 +925,17 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 		}
 		// N and Z at once (only MSR can do that) has no place in the translated code's registers
 		if (hdr->code >= ARM_JIT_CODE_MIN && !(cpu->cpsr.n && cpu->cpsr.z)) {
-			const struct ARMJitStop* stop = g_arm_jit_enter(cpu, hdr->code);
+			middle.code = hdr->code;
+		}
+	found:
+		if (middle.code) {
+			const struct ARMJitStop* stop = g_arm_jit_enter(cpu, middle.code, middle.a2);
 			if (!stop) {
 				continue;
 			}
 			if (cpu->cycles >= cpu->nextEvent) {
 				bc_sample(cpu, stop->tag);
+				s_bc.event_tag = stop->tag;
 				goto exit_loop;
 			}
 			mode = (enum ExecutionMode)(stop->tag & 1u);
@@ -894,6 +971,7 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 				((ThumbInstruction)insns[i].fn)(cpu, insns[i].arg);
 				if (cpu->cycles >= cpu->nextEvent) {
 					BP_BLOCK_END(cpu, i + 1u);
+					s_bc.event_tag = tag;
 					goto exit_loop;
 				}
 			}
@@ -915,6 +993,7 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 						BP_SKIPPED();
 						if (cpu->cycles >= cpu->nextEvent) {
 							BP_BLOCK_END(cpu, i + 1u);
+							s_bc.event_tag = tag;
 							goto exit_loop;
 						}
 						continue;
@@ -923,6 +1002,7 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 				((ARMInstruction)insns[i].fn)(cpu, op);
 				if (cpu->cycles >= cpu->nextEvent) {
 					BP_BLOCK_END(cpu, i + 1u);
+					s_bc.event_tag = tag;
 					goto exit_loop;
 				}
 			}

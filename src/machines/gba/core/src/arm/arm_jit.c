@@ -74,6 +74,17 @@ struct FastBlock {
 	uint32_t old[2]; // what that began with
 	uint32_t bytes;  // from here to the next one
 	uint32_t tag;
+	const struct Middle* middles; // stands before every block's code
+};
+
+// For every instruction, behind the block's code in PSRAM: how to go on there
+// after an event. The guest stops in the middle of a block hundreds of times per
+// frame; a block of its own from each of these places would cost more.
+struct Middle {
+	uint16_t at;   // of its code, in halfwords from the entry; 0: not possible.
+	               // For the first instruction: how many there are
+	uint8_t cost;  // of the instructions from here that are paid at once
+	int8_t a2;     // A2 is the PC of this instruction, -1: not needed
 };
 
 enum {
@@ -107,7 +118,7 @@ enum { LD32, LD16, LDS16, LD8, LDS8, ST32, ST16, ST8, MEM_KINDS };
 
 bool g_arm_jit_stale;
 struct ARMJitStats g_arm_jit_stats;
-const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t code);
+const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t code, uint32_t a2);
 
 static struct ARMJitStop s_stopped;
 
@@ -1056,17 +1067,16 @@ static insn_t* emitHop(bool thumb) {
 static void emitStubs(void) {
 	struct GBA* gba = s.gba;
 
-	// Enter: A0 = cpu, A1 = code
+	// Enter: A0 = cpu, A1 = code, A2 = what the code expects there
 	static const uint8_t saved[] = {RA, S0, S1, S2, S3, S4, S5, S6, S7, S8, S9, S10, S11};
-	g_arm_jit_enter = (const struct ARMJitStop* (*)(struct ARMCore*, uint32_t))(uintptr_t)e;
+	g_arm_jit_enter = (const struct ARMJitStop* (*)(struct ARMCore*, uint32_t, uint32_t))(uintptr_t)e;
 	ADDI(SP, SP, -FRAME);
 	for (unsigned i = 0; i < sizeof(saved); ++i) {
 		SW(saved[i], i == 0 ? 100 : 4 * (int)(i - 1), SP);
 	}
 	MV(CPU, A0);
-	MV(A2, A1);
 	emitFill();
-	JR(A2);
+	JR(A1);
 
 	// Leave: A0 = tag
 	s.exitPc = e;
@@ -1101,11 +1111,9 @@ static void emitStubs(void) {
 	SW(T0, offsetof(struct ARMJitStop, tag), A2);
 	ANDI(T1, A0, 0xFF);
 	SUB(CYC, CYC, T1);
-	SRLI(T1, A0, 12);
-	ANDI(T1, T1, 15);
-	SW(T1, offsetof(struct ARMJitStop, index), A2);
 	SRLI(T1, A0, 8);
 	ANDI(T1, T1, 15);
+	SW(T1, offsetof(struct ARMJitStop, index), A2);
 	ADDI(T1, T1, 1);
 	ANDI(T2, T0, 1);
 	SUB(T0, T0, T2);
@@ -1320,6 +1328,7 @@ static struct {
 	} calls[MAX_INSNS + 2];
 	unsigned nCalls;
 	insn_t* expired;
+	struct Middle middles[MAX_INSNS];
 	bool a2Known;     // A2 holds a2: the PC of the last instruction that needed it
 	uint32_t a2;
 } b;
@@ -2153,8 +2162,9 @@ static void emitThumb(const struct Info* info, uint32_t op, unsigned i, unsigned
 	}
 }
 
-static void emitThumbTerm(uint32_t op, unsigned i, int32_t before, uint32_t pc) {
-	int32_t own = before + 1 + b.sq;
+static void emitThumbTerm(uint32_t op, unsigned i) {
+	int32_t own = 1 + b.sq;
+	uint32_t pc = pcOf(i);
 	if ((op & 0xF000) == 0xD000 && (op >> 8 & 15) < 14) {
 		insn_t* no[2];
 		unsigned n = emitUnless(op >> 8 & 15, no);
@@ -2501,6 +2511,18 @@ static void emitArmTerm(uint32_t op, unsigned i) {
 	}
 }
 
+// The code of instruction i begins here
+static void noteMiddle(unsigned i, int32_t cost) {
+	struct Middle* m = &b.middles[i];
+	ptrdiff_t at = (uint16_t*)e - (uint16_t*)b.entry;
+	if (cost > 255 || at > UINT16_MAX) {
+		return;
+	}
+	m->at = (uint16_t)at;
+	m->cost = (uint8_t)cost;
+	m->a2 = b.a2Known ? (int8_t)((b.a2 - pcOf(0)) / b.step) : -1;
+}
+
 static void emitCheck(int32_t pending, int32_t cost, unsigned insn) {
 	addCycles(pending + cost);
 	b.stops[b.nStops].at = br(BGE, CYC, NEXT);
@@ -2543,8 +2565,6 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 			return 0;
 		}
 	}
-	// A comparison that shares a handler with the branch behind it: no event in between
-	bool fused = count > 1 && info[count - 1].kind == K_TERM && block->handler[count - 1] == block->handler[count - 2];
 
 	// Which flags does anyone see? At every check, all of them.
 	uint8_t live[MAX_INSNS];
@@ -2558,9 +2578,6 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		if (i && info[i - 1].kind != K_FIXED) {
 			after = FLAG_ALL;
 		}
-		if (fused && i == count - 1) {
-			after = FLAG_ALL;
-		}
 	}
 
 	s.full = false;
@@ -2570,7 +2587,7 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		}
 		e = (insn_t*)(s.fastNext + sizeof(struct FastBlock));
 	} else {
-		e = s.next;
+		e = s.next + 1; // the word before is for b.middles
 	}
 	b.entry = e;
 	if (block->gen) {
@@ -2587,7 +2604,7 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		// The next instructions with a fixed cost, paid at once
 		unsigned end = i;
 		int32_t cost = 0;
-		while (end < count && info[end].kind == K_FIXED && !(fused && end == count - 2)) {
+		while (end < count && info[end].kind == K_FIXED) {
 			cost += fetch + info[end].extra;
 			++end;
 		}
@@ -2595,6 +2612,8 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		pending = 0;
 		for (; i < end; ++i) {
 			uint32_t op = insnAt(i);
+			noteMiddle(i, cost);
+			cost -= fetch + info[i].extra;
 			if (b.thumb) {
 				emitThumb(&info[i], op, i, live[i]);
 			} else if (op >> 28 != 15) {
@@ -2610,17 +2629,11 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		if (i == count) {
 			break;
 		}
-		if (fused && i == count - 2) {
-			emitThumb(&info[i], insnAt(i), i, live[i]);
-			emitThumbTerm(insnAt(i + 1), i + 1, fetch, pcOf(i));
-			open = true; // always conditional
-			i += 2;
-			break;
-		}
+		noteMiddle(i, 0);
 		uint32_t op = insnAt(i);
 		if (info[i].kind == K_TERM) {
 			if (b.thumb) {
-				emitThumbTerm(op, i, 0, pcOf(i));
+				emitThumbTerm(op, i);
 				open = (op & 0xF000) == 0xD000 && (op >> 8 & 15) < 14;
 			} else {
 				emitArmTerm(op, i);
@@ -2705,7 +2718,7 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		if (b.stops[k].cost > 255) {
 			s.full = true; // 16 instructions don't add up to that
 		}
-		*e++ = b.stops[k].cost | insn << 8 | (uint32_t)block->handler[insn] << 12;
+		*e++ = b.stops[k].cost | insn << 8;
 	}
 	for (unsigned k = 0; k < b.nStops; ++k) {
 		*b.stops[k].at |= (uint32_t)((uint8_t*)e - (uint8_t*)b.stops[k].at) << 16;
@@ -2721,8 +2734,16 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 		s.nSlots = firstSlot;
 		return 0;
 	}
+	struct Middle* middles = (struct Middle*)(s.inFast ? s.next : e);
+	b.middles[0].at = (uint16_t)count;
+	memcpy(middles, b.middles, count * sizeof(*middles));
+	((const struct Middle**)(uintptr_t)b.entry)[-1] = middles;
 	publish(b.entry, e);
-	uintptr_t end = ((uintptr_t)e + 15) & ~(uintptr_t)15;
+	uintptr_t end = (uintptr_t)(s.inFast ? e : (insn_t*)(middles + count));
+	if (s.inFast) {
+		s.next = (insn_t*)(((uintptr_t)(middles + count) + 15) & ~(uintptr_t)15);
+	}
+	end = (end + 15) & ~(uintptr_t)15;
 	if (!s.inFast) {
 		s.next = (insn_t*)end;
 		g_arm_jit_stats.slowBlocks++;
@@ -2744,6 +2765,18 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	first[1] = (uint32_t)lo12(v) << 20 | T1 << 15 | 0x67;
 	publish(first, first + 2);
 	return (uint32_t)(uintptr_t)b.entry;
+}
+
+bool ARMJitFindMiddle(uint32_t tag, uint32_t code, uint32_t i, struct ARMJitMiddle* middle) {
+	const struct Middle* m = ((const struct Middle* const*)(uintptr_t)code)[-1];
+	if (!i || i >= m->at || !(m += i)->at) {
+		return false;
+	}
+	uint32_t step = tag & 1u ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
+	middle->code = code + 2u * m->at;
+	middle->cost = m->cost;
+	middle->a2 = m->a2 < 0 ? 0 : (tag & (tag & 1u ? ~1u : ~3u)) + ((uint32_t)m->a2 + 2u) * step;
+	return true;
 }
 
 #ifdef MGBA_NATIVE_MIXER

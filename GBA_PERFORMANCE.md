@@ -33,19 +33,15 @@ speed.
 
 | checksum | covers | current value |
 | --- | --- | --- |
-| machine | hash of a save state after 600 frames | `41982fc0` |
+| machine | hash of a save state after 600 frames | `c17121a0` |
 | picture | hash of the last frame | `2c629e6a` |
-| sound | hash of all audio output | `5282713e` |
+| sound | hash of all audio output | `fbe8baec` |
 | after 2 resets | picture after two resets (renderer down and up) | `1a87dfb9` |
 
-A speed change must leave all four unchanged. The sound value changed twice on
-purpose: in a679f77 (see [Block cache](#block-cache)), and from `b71d32ec` to
-`5282713e` when the native mixer became exact. The new value is the one the
-block cache gives without the native mixer.
-
-These checksums come from the block-cache build. They are not the same as a
-pure interpreter build (`-DMGBA_DISABLE_BLOCKCACHE=1`), which gives machine
-`c17121a0` and sound `fbe8baec`; see [Known deviations](#known-deviations).
+A speed change must leave all four unchanged. They are the values of the pure
+interpreter (`-DMGBA_DISABLE_BLOCKCACHE`), which the JIT build matches exactly.
+Before that they were `41982fc0` (machine) and `5282713e` (sound), and in older
+versions the sound had other values; see [Known deviations](#known-deviations).
 
 **Block profiler**: build with
 `PLATFORMIO_BUILD_FLAGS=-DMGBA_BLOCK_PROFILE=1 pio run -e esp32_p4_ev_bench`, or
@@ -76,8 +72,9 @@ maps host PCs to firmware symbols.
 | JIT, native mixer exact, chip v1.0 | 11.74 → **10.07 ms** | 12.90 → **11.71 ms** |
 | JIT: branches between ROM pages without C, chip v1.0 | 10.07 → **9.84 ms** | 11.71 → **11.60 ms** |
 | JIT: larger block table, mixer called from translated code, chip v1.0 | 9.84 → **9.78 ms** | 11.60 → **11.64 ms** |
+| JIT: going on in the middle of a block after an event, exact events, chip v1.0 | 9.78 → **9.68 ms** | 11.64 → **11.50 ms** |
 
-The last four rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
+The last five rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
 don't compare them with the rows above, which are from the v0.1 board.
 
 *Super Mario Ball*, a slow game with the stereo mixer (chip v1.0, scripted play
@@ -90,6 +87,7 @@ from power-on to the first table, then 600 frames):
 | branches between ROM pages without C | **11.63 ms** | 29.1 ms | **14.03 ms** |
 | block table with four ways, cheaper emptying of the internal RAM | **11.54 ms** | 30.3 ms | **14.05 ms** |
 | native mixer called from translated code | **11.37 ms** | 29.8 ms | **13.96 ms** |
+| going on in the middle of a block after an event, exact events | **10.89 ms** | 28.9 ms | **13.70 ms** |
 
 The worst frames in this table come right after the state is loaded. While the
 game runs, the worst one went from 21–23 ms to 15–18 ms (every 3rd frame drawn).
@@ -426,6 +424,12 @@ block profiler build has none either.
   (`ARMJitTranslateMixer()`). Is the next event too close for a round, it goes on in
   the ordinary translation of the loop without calling C. In Super Mario Ball 88 %
   of the mixer's runs start there, the others in the run loop, behind events.
+- After an event the guest goes on in the middle of the block it came in
+  (`ARMJitFindMiddle()`). Behind every block's code in PSRAM are 4 bytes per
+  instruction for that: where its code is, and which cycles are still to be paid.
+  Before, each of these places became a block of its own. They were 70 % of all blocks
+  built, and half as many blocks are translated now (Super Mario Ball: 2400 instead of
+  4700 in 600 frames).
 - 16-bit instructions are used where there are any.
 - BIOS code is not translated.
 - When the code area (2 MB) is full, or wait states or the idle loop change, all
@@ -489,7 +493,7 @@ sampling profiler, stubs in PSRAM):
 | | count |
 | --- | --- |
 | branches to another 64 KB page or another memory | 1021, now 1 |
-| entries from the run loop | 838, now 565 |
+| entries from the run loop | 838, now 568: about one per event |
 | blocks interpreted | 532 |
 | stops because an event is due | 293 |
 | stops although no event is due yet (the check is for a whole run) | 230 |
@@ -523,40 +527,43 @@ sampling profiler, stubs in PSRAM):
 
 In this order. None of the gains have been measured.
 
-1. **Fewer stops and shorter ways back.** After a stop the interpreter finishes
-   the block. A second entry in the middle of the block, or checks for shorter
-   runs, would avoid that. Most of these stops are at the mixer
-   (`0x030061a4`–`0x030061fc`).
-2. **The first frames after loading a state** (up to 32 ms). Nothing is translated
+1. **The first frames after loading a state** (up to 32 ms). Nothing is translated
    then: about 1800 blocks are built in the first frame, and in the 12th about 800
    reach 12 runs at once, which takes 15 ms. A limit per frame would spread that.
-3. **Smaller code.** About 170 bytes per block on average. Memory accesses are
+2. **Smaller code.** About 170 bytes per block on average. Memory accesses are
    the largest part: passing the PC to the stubs costs up to 8 bytes each. Fewer
    L2 misses follow: the counter for them is about 6 times that of the build
    without JIT.
-4. **Settle the placement of stubs and blocks** once 1 is done, with the table
-   above. Then also test `CONFIG_CACHE_L2_CACHE_128KB`, which gives 128 KB more
+3. **Settle the placement of stubs and blocks**, see the table above. Also test `CONFIG_CACHE_L2_CACHE_128KB`, which gives 128 KB more
    L2MEM but slows down everything else in PSRAM and flash.
-5. **Translate BIOS code**, for games that use much of it.
-6. **Audio events**: numbers 1 and 2 in the table of
+4. **Translate BIOS code**, for games that use much of it.
+5. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
    blocks are faster.
-7. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
+6. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
     (`--enable-non-contiguous-regions discards section`), with or without the JIT.
-8. **Test more games on the board**, over longer play. So far it was two games
+7. **Test more games on the board**, over longer play. So far it was two games
     there, 600 frames at a time.
 
 ## Known deviations
 
-- **Fused Thumb pairs.** Compare + branch and the two extension shifts each
-  run as one handler. An event that falls due after the first instruction
-  of a pair is processed only after the second. Event times stay exact.
+None are known. Since a block can be entered after an event, both games give the
+same machine state, picture and sound on the board as the pure interpreter
+(`-DMGBA_DISABLE_BLOCKCACHE`), and so do eight games in the simulator:
 
-- **Block cache vs. pure interpreter.** Even without the native mixer the
-  final machine state differs from the interpreter's (`41982fc0` vs.
-  `c17121a0`). The cause is not found yet. Since a679f77 the result no
-  longer depends on the cache organization, which narrows the search to a
-  systematic difference in handlers or exits.
+| | machine | picture | sound |
+| --- | --- | --- | --- |
+| Spyro | `c17121a0` | `2c629e6a` | `fbe8baec` |
+| Super Mario Ball, rounds after the first | `9b6b6768` | `6c1c44ae` | `0727632e` |
+
+Older checksums on this page differ for two reasons, both removed:
+
+- **Pairs of Thumb instructions in one handler** (compare + branch, the extension
+  shifts). An event between them came one instruction late, and which pairs that
+  hit depended on where blocks began. The JIT build has no such pairs any more. Builds
+  without the JIT still do.
+- **The last word read from the BIOS.** Games get it when they read the BIOS from
+  outside. The block cache didn't keep it when the BIOS returned.
 
 ## Constraints
 

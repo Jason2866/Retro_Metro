@@ -4,6 +4,7 @@ computer. See README.md."""
 
 import argparse
 import glob
+import hashlib
 import os
 import subprocess
 import sys
@@ -18,6 +19,10 @@ JOBS = max(1, (os.cpu_count() or 2) - 1)
 
 # The second one has little internal RAM for hot code and empties it all the time
 VARIANTS = {"normal": [], "stress": ["-DSIM_INTERNAL=33000", "-DBC_WINDOW=500", "-DROM_CACHE_BYTES=0x180000"]}
+
+
+# What they have to match: without native mixer and without block cache
+REFERENCE = {"interpreter": ["-DMGBA_DISABLE_BLOCKCACHE", "-DMGBA_NO_JIT", "-DMGBA_NO_NATIVE_MIXER"]}
 
 
 def newest(paths):
@@ -42,7 +47,7 @@ def build(gcc, variant, main, pool):
     flags += ["-Wno-implicit-function-declaration", "-include", "mgba/core/flags.h"]
     for path in (HERE + "/include", CORE, CORE + "/include", CORE + "/include/mgba", CORE + "/src"):
         flags += ["-I", path]
-    flags += VARIANTS[variant]
+    flags += {**VARIANTS, **REFERENCE}[variant]
     sources = [CORE + "/rom_cache.c", f"{HERE}/{main}.c", HERE + "/sys.c"]
     for ext in ("c", "S"):
         sources += sorted(glob.glob(f"{CORE}/src/**/*.{ext}", recursive=True))
@@ -62,6 +67,23 @@ def build(gcc, variant, main, pool):
         link = ["-nostartfiles", "-Wl,--gc-sections", "-Wl,-Ttext=0x10000000", "-Wl,-e,_start"]
         check(run([gcc, *ARCH, *link, *objects, "-lm", "-o", elf]), "link")
     return elf
+
+
+def interpret(sim, elf, rom, seed, args):
+    """The reference. It takes longest, so it is kept as long as nothing in it changes."""
+    key = hashlib.sha256(repr((os.path.abspath(rom), os.path.getmtime(rom), args.frames, seed, args.every)).encode())
+    for path in (sim, elf):
+        with open(path, "rb") as f:
+            key.update(f.read())
+    kept = os.path.join(BUILD, "interpreter", key.hexdigest() + ".txt")
+    if os.path.exists(kept):
+        with open(kept) as f:
+            return subprocess.CompletedProcess([], 0, f.read(), "")
+    result = run([sim, elf, rom, "0", str(args.frames), str(seed), str(args.every)])
+    if not result.returncode:
+        with open(kept, "w") as f:
+            f.write(result.stdout)
+    return result
 
 
 def find_roms(paths):
@@ -119,7 +141,7 @@ def main():
     failed = 0
     with ThreadPoolExecutor(JOBS) as pool:
         random_elf = build(args.gcc, "normal", "random", pool)
-        elf = {v: build(args.gcc, v, "game", pool) for v in VARIANTS} if roms else {}
+        elf = {v: build(args.gcc, v, "game", pool) for v in [*REFERENCE, *VARIANTS]} if roms else {}
         print("built", flush=True)
 
         jobs = []
@@ -137,7 +159,8 @@ def main():
                     run, [sim, program, rom, translate, str(args.frames), str(seed), str(args.every)]
                 )
 
-            games.append((rom, seed, start(elf["normal"], "0"), {v: start(elf[v], "1") for v in VARIANTS}))
+            reference = pool.submit(interpret, sim, elf["interpreter"], rom, seed, args)
+            games.append((rom, seed, reference, {v: start(elf[v], "1") for v in VARIANTS}))
 
         for job in jobs:
             r = job.result()
@@ -166,7 +189,7 @@ def main():
                 else:
                     print(f"    interpreter: {want[bad]}\n    translated:  {got[bad]}")
                     frame = int(want[bad].split()[1])
-                    print("\n".join(differing_words(sim, elf["normal"], elf[variant], rom, args, seed, frame)))
+                    print("\n".join(differing_words(sim, elf["interpreter"], elf[variant], rom, args, seed, frame)))
     print("FAILED" if failed else "all the same")
     return 1 if failed else 0
 

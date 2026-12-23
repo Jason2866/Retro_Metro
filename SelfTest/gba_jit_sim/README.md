@@ -10,7 +10,9 @@ firmware's own core is compiled for RISC-V and runs in a small simulator,
     python3 SelfTest/gba_jit_sim/run.py                 # random tests
     python3 SelfTest/gba_jit_sim/run.py ~/roms/gba      # and games: files or folders
 
-It takes about a minute with eight games on eight cores. The last line is
+It takes about two and a half minutes with eight games on eight cores, most of it for
+the interpreter. Its results are kept in `build/interpreter` until something in it
+changes; then it takes half a minute. The last line is
 `all the same` or `FAILED`, and the exit code is 0 or 1. Run it after every
 change to the CPU, the block cache, the JIT or the mixer.
 
@@ -28,9 +30,9 @@ for other buttons in the games `--seed`.
 | `mixer`: the three mixer loops with random pitch, volume, addresses and event times, alone and called from translated code | registers, flags, time and RAM, native against interpreted |
 | games with random buttons, no BIOS file | save state, picture and all sound, every 10 frames |
 
-Each game runs three times: in the interpreter without native mixer, translated
-(`normal`), and translated with little internal RAM and a small ROM cache (`stress`),
-so that hot blocks and ROM pages are thrown out often.
+Each game runs three times: in the pure interpreter without block cache and native
+mixer, translated (`normal`), and translated with little internal RAM and a small ROM
+cache (`stress`), so that hot blocks and ROM pages are thrown out often.
 
 If a random test fails, `--first <its number> --programs 1` repeats it. For a
 game the first frames that differ and the words of the save state are printed.

@@ -20,7 +20,7 @@
 struct ARMCore;
 
 // Where translated code stopped inside a block: an event may be due before the
-// next check, so the interpreter goes on from handler `index` of block `tag`.
+// next check, so the interpreter goes on from instruction `index` of block `tag`.
 struct ARMJitStop {
 	uint32_t index;
 	uint32_t pc;   // gprs[ARM_PC] there
@@ -31,7 +31,6 @@ struct ARMJitBlock {
 	uint32_t tag;            // start address | mode
 	const void* code;        // the guest's instructions
 	uint32_t count;          // how many
-	const uint8_t* handler;  // the handler of each; two instructions can share one
 	const uint16_t* gen;     // RAM blocks: valid while *gen == genValue
 	uint16_t genValue;
 };
@@ -71,8 +70,18 @@ extern struct ARMJitStats {
 	uint32_t samples, fastSamples; // events that came due in translated code
 } g_arm_jit_stats;
 
-// Runs from `code` until C is needed: NULL to go on at gprs[ARM_PC].
-extern const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t code);
+// Runs from `code` until C is needed: NULL to go on at gprs[ARM_PC]. a2: for code
+// from ARMJitMiddle(), 0 at the start of a block.
+extern const struct ARMJitStop* (*g_arm_jit_enter)(struct ARMCore* cpu, uint32_t code, uint32_t a2);
+
+// Where the block at `code` can be entered before its instruction i: false if it
+// can't. `cost` cycles have to be added first, and no event may come due by that.
+struct ARMJitMiddle {
+	uint32_t code;
+	uint32_t a2;
+	int32_t cost;
+};
+bool ARMJitFindMiddle(uint32_t tag, uint32_t code, uint32_t i, struct ARMJitMiddle* middle);
 
 // From the block cache, for the translated code.
 extern const void* const g_arm_bc_table;
