@@ -25,6 +25,7 @@
 #ifdef MGBA_JIT
 
 #include "arm_blockcache.h"
+#include "arm_mixer.h"
 
 #include <mgba/internal/arm/arm.h>
 #include <mgba/internal/arm/isa-arm.h>
@@ -490,6 +491,15 @@ static uint32_t _branchFar(struct ARMCore* cpu, uint32_t target) {
 	_checkStale(cpu);
 	return thumb ? target | 1 : target & ~3u;
 }
+
+#ifdef MGBA_NATIVE_MIXER
+// The tag of the block after the mixer's loop, or of the loop's ordinary
+// version if the next event is too close
+static uint32_t _mixer(struct ARMCore* cpu, uint32_t native) {
+	uint32_t plain = ARMMixerRun(cpu, native) ? 0 : BC_PLAIN;
+	return ((uint32_t)cpu->gprs[ARM_PC] - WORD_SIZE_ARM) | plain;
+}
+#endif
 
 // ---- stubs ----
 
@@ -2735,6 +2745,42 @@ uint32_t ARMJitTranslate(struct ARMCore* cpu, const struct ARMJitBlock* block, u
 	publish(first, first + 2);
 	return (uint32_t)(uintptr_t)b.entry;
 }
+
+#ifdef MGBA_NATIVE_MIXER
+uint32_t ARMJitTranslateMixer(uint32_t tag, unsigned native, const uint16_t* gen, uint16_t genValue) {
+	if (!s.pool) {
+		return ARM_JIT_CODE_MIN - 1; // no code, and no need to ask again
+	}
+	if (s.next + BLOCK_ROOM / 4 > s.limit) {
+		g_arm_jit_stale = true;
+		return 0;
+	}
+	insn_t* entry = s.next;
+	e = entry;
+	int32_t at = la_hi(T0, gen);
+	LHU(T0, at, T0);
+	li(T1, genValue);
+	insn_t* expired = br(BNE, T0, T1);
+	li(T0, ARMMixerCycles(native));
+	ADD(T0, CYC, T0);
+	insn_t* close = br(BGE, T0, NEXT);
+	li(A1, native);
+	li(A2, tag + WORD_SIZE_ARM);
+	li(T0, (uint32_t)(uintptr_t)_mixer);
+	CALL(s.call);
+	J(s.dispatch);
+	here(close);
+	s.inFast = false;
+	emitLink(tag | BC_PLAIN);
+	here(expired);
+	li(A0, tag);
+	li(A1, (uint32_t)(uintptr_t)entry);
+	J(s.expired);
+	publish(entry, e);
+	s.next = (insn_t*)(((uintptr_t)e + 15) & ~(uintptr_t)15);
+	return (uint32_t)(uintptr_t)entry;
+}
+#endif
 
 void ARMJitEmptyFast(void) {
 	for (uint8_t* p = s.fastStart; p < s.fastNext;) {

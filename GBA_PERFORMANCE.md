@@ -75,8 +75,9 @@ maps host PCs to firmware symbols.
 
 | JIT, native mixer exact, chip v1.0 | 11.74 → **10.07 ms** | 12.90 → **11.71 ms** |
 | JIT: branches between ROM pages without C, chip v1.0 | 10.07 → **9.84 ms** | 11.71 → **11.60 ms** |
+| JIT: larger block table, mixer called from translated code, chip v1.0 | 9.84 → **9.78 ms** | 11.60 → **11.64 ms** |
 
-The last three rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
+The last four rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
 don't compare them with the rows above, which are from the v0.1 board.
 
 *Super Mario Ball*, a slow game with the stereo mixer (chip v1.0, scripted play
@@ -88,6 +89,7 @@ from power-on to the first table, then 600 frames):
 | JIT and stereo mixer | **12.71 ms** | 29.9 ms | **14.41 ms** |
 | branches between ROM pages without C | **11.63 ms** | 29.1 ms | **14.03 ms** |
 | block table with four ways, cheaper emptying of the internal RAM | **11.54 ms** | 30.3 ms | **14.05 ms** |
+| native mixer called from translated code | **11.37 ms** | 29.8 ms | **13.96 ms** |
 
 The worst frames in this table come right after the state is loaded. While the
 game runs, the worst one went from 21–23 ms to 15–18 ms (every 3rd frame drawn).
@@ -420,6 +422,10 @@ block profiler build has none either.
   does. C is left with pages that aren't in memory, idle loops, the BIOS and
   invalid addresses, about 1 branch per frame in Super Mario Ball. The stub
   doesn't fetch the prefetch words: whatever reads them fetches them first.
+- The native mixer's loops have a short piece of code of their own that calls it
+  (`ARMJitTranslateMixer()`). Is the next event too close for a round, it goes on in
+  the ordinary translation of the loop without calling C. In Super Mario Ball 88 %
+  of the mixer's runs start there, the others in the run loop, behind events.
 - 16-bit instructions are used where there are any.
 - BIOS code is not translated.
 - When the code area (2 MB) is full, or wait states or the idle loop change, all
@@ -442,7 +448,8 @@ after every change here)
 - 8 games in a simulator, JIT against interpreter: same state, picture and sound.
 - Random ARM and Thumb programs, also with branches between ROM pages, IWRAM and
   EWRAM, compared at every event: no difference.
-- Mixer loops against the interpreter, compared at every event: no difference.
+- Mixer loops against the interpreter, alone and called from translated code,
+  compared at every event: no difference.
 - On the board: the checksums above, in both games.
 
 ### What was measured
@@ -482,7 +489,7 @@ sampling profiler, stubs in PSRAM):
 | | count |
 | --- | --- |
 | branches to another 64 KB page or another memory | 1021, now 1 |
-| entries from the run loop | 838 |
+| entries from the run loop | 838, now 565 |
 | blocks interpreted | 532 |
 | stops because an event is due | 293 |
 | stops although no event is due yet (the check is for a whole run) | 230 |
@@ -520,25 +527,23 @@ In this order. None of the gains have been measured.
    the block. A second entry in the middle of the block, or checks for shorter
    runs, would avoid that. Most of these stops are at the mixer
    (`0x030061a4`–`0x030061fc`).
-2. **Call the native mixer from translated code** instead of through the run loop
-   (135 per frame).
-3. **The first frames after loading a state** (up to 32 ms). Nothing is translated
+2. **The first frames after loading a state** (up to 32 ms). Nothing is translated
    then: about 1800 blocks are built in the first frame, and in the 12th about 800
    reach 12 runs at once, which takes 15 ms. A limit per frame would spread that.
-4. **Smaller code.** About 170 bytes per block on average. Memory accesses are
+3. **Smaller code.** About 170 bytes per block on average. Memory accesses are
    the largest part: passing the PC to the stubs costs up to 8 bytes each. Fewer
    L2 misses follow: the counter for them is about 6 times that of the build
    without JIT.
-5. **Settle the placement of stubs and blocks** once 1 and 2 are done, with the table
+4. **Settle the placement of stubs and blocks** once 1 is done, with the table
    above. Then also test `CONFIG_CACHE_L2_CACHE_128KB`, which gives 128 KB more
    L2MEM but slows down everything else in PSRAM and flash.
-6. **Translate BIOS code**, for games that use much of it.
-7. **Audio events**: numbers 1 and 2 in the table of
+5. **Translate BIOS code**, for games that use much of it.
+6. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
    blocks are faster.
-8. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
+7. **Repair `SelfTest/jit_spike`**, which no longer links with the current ESP-IDF
     (`--enable-non-contiguous-regions discards section`), with or without the JIT.
-9. **Test more games on the board**, over longer play. So far it was two games
+8. **Test more games on the board**, over longer play. So far it was two games
     there, 600 frames at a time.
 
 ## Known deviations

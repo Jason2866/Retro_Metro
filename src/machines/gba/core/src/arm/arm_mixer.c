@@ -161,6 +161,10 @@ unsigned ARMMixerEntry(unsigned at) {
 	return at & 1 ? 0 : s_loops[(at - 1) / 2].inner * 4u;
 }
 
+unsigned ARMMixerCycles(unsigned at) {
+	return s_loops[(at - 1) / 2].cycles;
+}
+
 unsigned ARMMixerFind(const uint32_t* iwram, uint32_t offset) {
 	if (!g_arm_mixer_native) {
 		return ARM_MIXER_NONE;

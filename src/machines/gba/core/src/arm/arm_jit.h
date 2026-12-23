@@ -83,6 +83,11 @@ extern const void* const g_arm_bc_table;
 #define ARM_JIT_CODE_MIN 256u // smaller values in the header's code field are no code
 uint32_t ARMBlockCacheFindCode(uint32_t tag);
 void ARMBlockCacheSetSlow(uint32_t tag, uint32_t fast, uint32_t slow);
+
+// Code that runs the native mixer (`native` from ARMMixerFind()) for a block at
+// one of its loops, so that translated code gets there and back without the run
+// loop. 0 if there is no room; code is dropped then.
+uint32_t ARMJitTranslateMixer(uint32_t tag, unsigned native, const uint16_t* gen, uint16_t genValue);
 #else
 static inline void ARMJitInvalidate(void) {}
 #endif

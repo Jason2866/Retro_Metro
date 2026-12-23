@@ -226,9 +226,6 @@ static BC_HOT void bc_thumb_ldr_pc(struct ARMCore* cpu, unsigned arg) {
 	cpu->cycles += cur;
 }
 
-// In an ARM block's tag: made of the guest's instructions, although the native
-// mixer knows the loop there. It runs when an event is too close for that.
-#define BC_PLAIN 2u
 static inline uint32_t bc_tag_pc(uint32_t tag) {
 	return tag & (tag & 1u ? ~1u : ~3u);
 }
@@ -740,6 +737,12 @@ static __attribute__((noinline)) void bc_translate(struct ARMCore* cpu, ARMBlock
 	hdr->code = code ? code : slow ? slow : BC_NO_CODE;
 }
 
+#ifdef MGBA_NATIVE_MIXER
+static __attribute__((noinline)) void bc_translate_mixer(ARMBlockHeader* hdr) {
+	hdr->code = ARMJitTranslateMixer(hdr->tag, hdr->native, &s_page_gen[hdr->epoch >> 16], (uint16_t)hdr->epoch);
+}
+#endif
+
 // An event came due in the translated block `tag`. That happens a few hundred
 // times per frame, wherever the time goes: the blocks it keeps happening in
 // get the internal RAM.
@@ -826,6 +829,11 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 		uint32_t first = 0;
 #ifdef MGBA_NATIVE_MIXER
 		if (__builtin_expect(hdr->native && (int)start_pc >> 24 == GBA_REGION_IWRAM, 0)) {
+#ifdef MGBA_JIT
+			if (__builtin_expect(!hdr->code && !g_arm_jit_stale, 0)) {
+				bc_translate_mixer((ARMBlockHeader*)hdr);
+			}
+#endif
 			if (ARMMixerRun(cpu, hdr->native)) {
 				BP_BLOCK_BEGIN(tag, set);
 				BP_BLOCK_END(cpu, 1);

@@ -10,6 +10,10 @@ CXX_GUARD_START
 
 struct ARMCore;
 
+// In an ARM block's tag: made of the guest's instructions, although the native
+// mixer knows the loop there. It runs when an event is too close for that.
+#define BC_PLAIN 2u
+
 // Execute cached blocks while cpu->cycles < cpu->nextEvent, then sync prefetch
 // before returning to the caller for event processing.
 void ARMBlockCacheRunLoop(struct ARMCore* cpu);

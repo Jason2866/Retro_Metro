@@ -59,6 +59,7 @@ static uint32_t s_log[MAX_EVENTS][NOTED], s_ref[MAX_EVENTS][NOTED];
 static unsigned s_events;
 static struct {
 	uint32_t random;    // for the time to the next event...
+	uint32_t longest;   // up to this (0: 300)...
 	int32_t interval;   // ...unless this is set
 	int32_t time_left;
 	uint32_t program;   // address; it ends when the PC gets out of there
@@ -85,7 +86,7 @@ static void on_event(struct ARMCore* c) {
 	if (s_run.interval) {
 		c->nextEvent = s_run.interval;
 	} else {
-		uint32_t longest = next(&s_run.random) & 7 ? 300 : 12;
+		uint32_t longest = next(&s_run.random) & 7 ? (s_run.longest ? s_run.longest : 300) : 12;
 		c->nextEvent = 1 + (int32_t)(next(&s_run.random) % longest);
 	}
 	if (s_run.time_left < 0 || (uint32_t)c->gprs[ARM_PC] - s_run.program >= s_run.bytes) s_run.stopped = true;
@@ -480,6 +481,85 @@ static uint32_t hash_words(uint32_t h, const uint32_t* p, size_t words) {
 	return h;
 }
 
+static void place_loop(unsigned kind, uint32_t code, uint32_t distance, const uint32_t end[2]) {
+	uint32_t* loop = host(code);
+	memcpy(loop, s_loops[kind].code, s_loops[kind].words * 4);
+	if (s_loops[kind].store2) {
+		loop[1] = (loop[1] & ~0xFFFu) | distance;
+		loop[s_loops[kind].store2] = (loop[s_loops[kind].store2] & ~0xFFFu) | distance;
+	}
+	// What comes behind it, and at the sample's end: a breakpoint or a branch
+	uint32_t at[2] = {code + (s_loops[kind].words - 1) * 4, 0};
+	if (s_loops[kind].ble) {
+		unsigned ble = s_loops[kind].ble;
+		at[1] = code + ble * 4 + 8 + (uint32_t)((int32_t)(loop[ble] << 8) >> 6);
+	}
+	for (int i = 0; i < 2; i++) {
+		if (at[i]) *host(at[i]) = end[i] == BREAKPOINT ? BREAKPOINT : 0xEA000000 | ((end[i] - at[i] - 8) >> 2 & 0xFFFFFF);
+	}
+}
+
+// The loop as a part of other code: called again and again, so that everything
+// around it is translated, with events at random times.
+static bool test_called(uint32_t test, unsigned kind, uint32_t code, uint32_t distance, const uint32_t* start) {
+	enum { CALLER = 0x03006000, DATA = 0x03006100, CALLS = 30 };
+	static const uint32_t caller[] = {
+		0xE59DC000, // ldr r12, [sp]
+		0xE25CC001, // subs r12, r12, #1
+		0xE58DC000, // str r12, [sp]
+		0x0A000002, // beq to the breakpoint
+		0xE28DC004, // add r12, sp, #4
+		0xE89C4D3F, // ldmia r12, {r0-r5, r8, r10, r11, lr}
+		0,          // b to the loop
+		BREAKPOINT,
+	};
+	static const uint8_t regs[] = {0, 1, 2, 3, 4, 5, 8, 10, 11, 14};
+	uint32_t result[2][3];
+	for (int native = 0; native < 2; native++) {
+		g_arm_mixer_native = native;
+		if (!native) {
+			ARMJitDeinit();
+		} else if (!ARMJitInit()) {
+			puts("no memory for the JIT");
+			return false;
+		}
+		for (unsigned i = 0; i < IWRAM_WORDS; i++) gba->memory.iwram[i] = i * 0x01030507;
+		for (unsigned i = 0; i < GBA_SIZE_EWRAM / 4; i++) gba->memory.wram[i] = i * 0x91030507;
+		place_loop(kind, code, distance, (const uint32_t[]){CALLER, CALLER});
+		memcpy(host(CALLER), caller, sizeof(caller));
+		*host(CALLER + 24) = 0xEA000000 | ((code - (CALLER + 24) - 8) >> 2 & 0xFFFFFF);
+		*host(DATA) = CALLS;
+		for (unsigned i = 0; i < sizeof(regs); i++) *host(DATA + 4 + i * 4) = start[regs[i]];
+		ARMBlockCacheFlush();
+		memcpy(cpu->gprs, start, 15 * 4);
+		cpu->gprs[ARM_SP] = DATA;
+		start_cpu(CALLER);
+		cpu->nextEvent = 100;
+		s_run.random = test * 2 + 1;
+		s_run.longest = test & 8 ? 3000 : 600;
+		s_run.interval = 0;
+		s_run.time_left = 0x7FFFFFF;
+		s_run.program = 0x03000000;
+		s_run.bytes = 0x9000;
+		while (!s_run.stopped) ARMRunLoop(cpu);
+		uint32_t* r = result[native];
+		r[0] = hash_words(hash_words(1, (uint32_t*)cpu->gprs, 16), gba->memory.iwram, IWRAM_WORDS);
+		r[0] = hash_words(r[0], gba->memory.wram, GBA_SIZE_EWRAM / 4);
+		r[1] = (uint32_t)(0x7FFFFFF - s_run.time_left + cpu->cycles);
+		r[2] = s_events;
+		if (!native) memcpy(s_ref, s_log, sizeof(s_ref));
+	}
+	s_run.longest = 0;
+	ARMJitDeinit();
+	unsigned same = 0;
+	while (same < result[0][2] && same < result[1][2] && !memcmp(s_log[same], s_ref[same], 18 * 4)) same++;
+	if (same == result[0][2] && !memcmp(result[0], result[1], sizeof(result[0]))) return true;
+	printf("mixer %lu, called from translated code: event %u of %lu (interpreter: %lu)\n", (unsigned long)test, same,
+	       (unsigned long)result[1][2], (unsigned long)result[0][2]);
+	if (same < result[0][2] && same < result[1][2]) print_differences(s_ref[same], s_log[same], 18);
+	return false;
+}
+
 static int test_mixer(uint32_t first, uint32_t count) {
 	int failures = 0;
 	unsigned long events = 0;
@@ -510,16 +590,7 @@ static int test_mixer(uint32_t first, uint32_t count) {
 			g_arm_mixer_native = native;
 			for (unsigned i = 0; i < IWRAM_WORDS; i++) gba->memory.iwram[i] = i * 0x01030507;
 			for (unsigned i = 0; i < GBA_SIZE_EWRAM / 4; i++) gba->memory.wram[i] = i * 0x91030507;
-			uint32_t* loop = host(code);
-			memcpy(loop, s_loops[kind].code, s_loops[kind].words * 4);
-			if (s_loops[kind].store2) {
-				loop[1] = (loop[1] & ~0xFFFu) | distance;
-				loop[s_loops[kind].store2] = (loop[s_loops[kind].store2] & ~0xFFFu) | distance;
-			}
-			if (s_loops[kind].ble) {
-				unsigned at = s_loops[kind].ble;
-				*host(code + at * 4 + 8 + (uint32_t)((int32_t)(loop[at] << 8) >> 6)) = BREAKPOINT;
-			}
+			place_loop(kind, code, distance, (const uint32_t[]){BREAKPOINT, BREAKPOINT});
 			ARMBlockCacheFlush();
 			memcpy(cpu->gprs, start, sizeof(start));
 			start_cpu(code);
@@ -538,7 +609,11 @@ static int test_mixer(uint32_t first, uint32_t count) {
 			for (unsigned i = 0; i < s_events; i++) r[19] = hash_words(r[19], s_log[i], 18);
 		}
 		events += s_events;
-		if (!memcmp(result[0], result[1], sizeof(result[0]))) continue;
+		if (!memcmp(result[0], result[1], sizeof(result[0]))) {
+			failures += !test_called(test, kind, code, distance, start);
+			events += s_events;
+			continue;
+		}
 		failures++;
 		printf("mixer %lu: %s, sample at %08lx, buffer at %08lx, events every %ld\n", (unsigned long)test,
 		       s_loops[kind].name, (unsigned long)start[3], (unsigned long)start[5], (long)interval);

@@ -70,6 +70,10 @@ unsigned ARMMixerFind(const uint32_t* iwram, uint32_t offset);
 // Bytes from the start of the loop to where `at` enters it.
 unsigned ARMMixerEntry(unsigned at);
 
+// ARMMixerRun() needs more cycles than this before the next event, how many more
+// depends on where the samples and the buffer are.
+unsigned ARMMixerCycles(unsigned at);
+
 // Runs it from there until shortly before the next event or until the loop is
 // left. False if the event is too close to begin: the interpreter has to go on,
 // so that the event comes at the right instruction.
