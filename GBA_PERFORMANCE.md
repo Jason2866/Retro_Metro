@@ -465,23 +465,31 @@ after every change here)
 
 ### What was measured
 
-**Internal RAM has not made it faster so far.** Times are for every 3rd frame
-drawn:
+**Where the code is hardly matters, the size of the L2 cache does.** Measured with
+the smaller code (d266c5a). One firmware per cache size went through all placements,
+each with 300 frames to warm up. ms per frame, every 3rd frame drawn (600 frames) /
+every frame drawn (300 frames):
 
-| code placement | Spyro | Super Mario Ball |
-| --- | --- | --- |
-| all in PSRAM (mixer not exact yet) | 9.64 ms | 11.91 ms |
-| stubs in PSRAM, hot blocks in L2MEM | 10.02 ms | 12.39 ms |
-| stubs in the 8 KB scratchpad (SPM), hot blocks in L2MEM | 11.23 ms | — |
-| stubs and hot blocks in L2MEM (current) | 10.07 ms | 12.71 ms |
+| code placement | Spyro, L2 256 KB | Spyro, L2 128 KB | Super Mario Ball, L2 256 KB | Super Mario Ball, L2 128 KB |
+| --- | --- | --- | --- | --- |
+| stubs and hot blocks in L2MEM, all there is | **9.11 / 11.21** (40 KB) | 9.43 / 11.85 (124 KB) | **9.86 / 13.44** (40 KB) | 10.19 / 14.45 (124 KB) |
+| the same, measured again at the end | 9.10 / 11.20 | 9.44 / 11.85 | 9.84 / 13.41 | 10.05 / 14.36 |
+| the same, 96 KB | — | 9.59 / 11.95 | — | 10.20 / 14.43 |
+| the same, 64 KB | — | 9.81 / 12.07 | — | 10.35 / 14.50 |
+| the same, 40 KB | — | 9.94 / 12.21 | — | 10.57 / 14.60 |
+| all in PSRAM | 9.18 / 11.30 | 10.04 / 12.28 | 9.78 / 13.48 | 10.50 / 14.65 |
+| only the stubs in L2MEM | 9.26 / 11.28 | 10.09 / 12.23 | 9.90 / 13.46 | 10.66 / 14.66 |
+| only the hot blocks in L2MEM | 9.15 / 11.26 | 9.60 / 12.00 | 9.88 / 13.43 | 10.26 / 14.41 |
 
-These and the two tables below are from before branches between pages did without C.
+- **The L2 cache stays at 256 KB.** With 128 KB both games are 2–4 % slower (every
+  frame drawn: 6–7 %), although three times as much hot code is in L2MEM.
+- With 256 KB all placements are within 2 %. The current one stays. The 40 KB would
+  be free for something else at a cost of 1 % at most.
+- Checksums are the same in all.
+- Before the code got smaller, stubs in the 8 KB scratchpad (SPM) took Spyro 12 %
+  longer. The reason was not measured, and it wasn't tried again.
 
-- The first row can't be compared directly: the exact mixer costs time as well.
-  How much was not measured alone.
-- In Spyro 89 % of the sampled events fell due in blocks in L2MEM, in Super Mario
-  Ball 56 %. So where the blocks are is not what holds it back most.
-- The scratchpad is slower for code. The reason was not measured.
+The two tables below are from before branches between pages did without C.
 
 **Half of the time is spent outside translated code** (Super Mario Ball,
 sampling profiler, stubs in PSRAM):
@@ -527,8 +535,8 @@ sampling profiler, stubs in PSRAM):
   took 7–11 ms.
 - Now only the links that lead to internal RAM are noted, and the blocks there know
   their tag: 1.3–1.8 ms.
-- Without hot blocks in internal RAM there are no such frames either, but both games
-  take about 2 % longer.
+- Without hot blocks in internal RAM there are no such frames either. Both games took
+  about 2 % longer then; with the smaller code it is 1 % at most.
 
 ### Loading a state
 
@@ -611,9 +619,8 @@ In this order. None of the gains have been measured.
 
 1. **The first frames of all.** With nothing translated yet, the first frame after
    loading a state takes about 34 ms, and some of the next ones more than 16.7 ms.
-2. **Settle the placement of stubs and blocks**, see the table above; it is from
-   before the code got smaller. Also test `CONFIG_CACHE_L2_CACHE_128KB`, which
-   gives 128 KB more L2MEM but slows down everything else in PSRAM and flash.
+2. **Use the 40 KB of L2MEM better.** Hot blocks gain almost nothing there. Find
+   out which data of the core miss the cache most, and put those there instead.
 3. **Translate BIOS code**, for games that use much of it.
 4. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
