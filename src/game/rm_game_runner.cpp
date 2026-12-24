@@ -62,3 +62,8 @@ bool rm_game_runner_step(void) {
 	}
 	return true;
 }
+
+bool rm_game_runner_behind(void) {
+	// Only this thread leaves RUN, so the game is still ours to look at.
+	return g_state.load(std::memory_order_acquire) == RM_RUNNER_RUN && rm_game_behind();
+}

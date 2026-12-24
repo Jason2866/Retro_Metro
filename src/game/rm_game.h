@@ -110,6 +110,9 @@ const char* rm_game_system(void);
 const rm_machine_t* rm_game_machine(void);
 uint64_t rm_game_frames(void);  // frames run since start
 
+// True when the next frame is already due: the game is running late.
+bool rm_game_behind(void);
+
 // Frame-pacing diagnostics since the last call (both reset on read): frames
 // emulated beyond the one due per tick (catch-up), and frames jumped over by
 // the skip-ahead branch after falling too far behind.

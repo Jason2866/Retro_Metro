@@ -207,6 +207,23 @@ Frames shown per second in the real game loop, one run of 10 seconds each:
   frame, input), and 0.9 ms for the one-tick sleep after every step. That is 18 ms, so
   the loop falls behind and skips drawing some frames. Calculated from these
   figures, 42 frames per second can be shown, as measured. About 1.3 ms per frame are missing for 60.
+- **No sleep when the loop is late** (done, for all cores). `game_task` slept one tick
+  after every step, which also gave the launcher task on the same core its turn to read
+  the buttons. When the next frame is already due, it now waits only until the buttons
+  have been read, 0.15 ms on average instead of 0.9 ms. Frames shown per second, both
+  ways alternating every 2 seconds in one run, 10 seconds each:
+
+  | game | sleep | no sleep when late |
+  | --- | --- | --- |
+  | Sonic & Knuckles (md) | 50.1 | 56.6 |
+  | Space Invaders '91 (md) | 54.2 | 57.8 |
+  | Thunder Force II (md) | 43.2 | 47.5 |
+  | Micro Machines 2 (md) | 42.8 | 45.3 |
+  | Street Fighter II - The World Warrior (snes) | 48.3 | 50.9 |
+  | Super Mario World (snes) | 44.7 | 43.4 |
+
+  The scenes in the two columns are not the same, so differences of a frame or two
+  mean little.
 - **Priority.** The drawing task runs below the presenter. Above it, Sonic showed
   37 frames per second instead of 50 (one run each).
 - **Converting on core 0 was tried** and was up to 1.7 ms faster on core 1, but core 0
