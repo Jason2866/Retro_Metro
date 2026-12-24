@@ -72,7 +72,7 @@ unsigned char* M68K_RAM = (void*)(uint32_t)(0); // 68K RAM
 
 unsigned char* ROM_DATA; // 68K Main Program (uncompressed)
 unsigned int ROM_DATA_SIZE;  // Retro_Metro: bytes before the 0xFF slack (rom_at() in m68k.h)
-RM_PSRAM_ARRAY(unsigned char, M68K_RAM, MAX_RAM_SIZE, );  // Retro_Metro: in PSRAM (src/arch/rm_psram.h)    // 68K RAM
+RM_PSRAM_ARRAY(unsigned char, M68K_RAM, MAX_RAM_SIZE + 2, );  // Retro_Metro: in PSRAM (src/arch/rm_psram.h), + 2 for a word read at an odd address    // 68K RAM
 #endif
 
 

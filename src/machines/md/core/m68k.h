@@ -189,12 +189,13 @@ static inline __attribute__((always_inline)) unsigned int FETCH32ROM(unsigned in
 
 #define FETCH8RAM(A) ((M68K_RAM[(A ^ 1) & 0xFFFF]))
 #define FETCH16RAM(A) ((*(unsigned short*)&M68K_RAM[(A) & 0XFFFF]))
-#define FETCH32RAM(A) \
-	((*(unsigned int*)&M68K_RAM[(A & 0XFFFF)] << 16) | (*(unsigned int*)&M68K_RAM[(A & 0XFFFF)] >> 16))
+/* Retro_Metro: 32 bits are two words, as on the 68000's bus, so an access to
+ * the last two bytes wraps to the start of the RAM and doesn't run past it. */
+#define FETCH32RAM(A) (((unsigned int)FETCH16RAM(A) << 16) | FETCH16RAM((A) + 2))
 
 #define WRITE8RAM(A, V) (M68K_RAM[(A ^ 1) & 0xFFFF] = (V))
 #define WRITE16RAM(A, V) ((*(unsigned short*)&M68K_RAM[(A) & 0XFFFF] = (V)))
-#define WRITE32RAM(A, V) ((*(unsigned int*)&M68K_RAM[(A) & 0XFFFF] = (((V) << 16) | ((V) >> 16))))
+#define WRITE32RAM(A, V) (WRITE16RAM((A), (V) >> 16), WRITE16RAM((A) + 2, (V)))
 
 #endif
 
