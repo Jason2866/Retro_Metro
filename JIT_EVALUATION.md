@@ -192,11 +192,21 @@ Frames shown per second in the real game loop, one run of 10 seconds each:
 | Thunder Force II | 27.1 | 42.5 |
 | Micro Machines 2 | 27.1 | 41.9 |
 
-- **What still limits it.** In the game loop a drawn frame of Micro Machines 2,
-  Thunder Force II and Space Invaders '91 takes 14.7–15.7 ms on core 1, more than
-  without it. Core 1 no longer waits for the drawing there: the 2.5 ms at the end of
-  the frame are about what the conversion takes. The likely cause is that presenting
-  the picture competes for the PSRAM. Not confirmed.
+- **What still limits it: heavier scenes, not presenting.** In the game loop a drawn
+  frame takes 14.7–15.7 ms on core 1 in the last three games. The first table
+  measures easier scenes. With the same scenes and buttons, Micro Machines 2
+  executes the same number of instructions with and without the game loop
+  (3.2 million per drawn frame, frames 600–1499), and takes 15.8 ms with it and
+  15.2 ms without. Switching presenting and sound off in the running game saved less
+  than 0.2 ms.
+- **Presenting itself is cheap for core 1.** It costs 0.7–1.4 ms per frame in a fixed
+  scene, most of it for copying the frame to the staging buffer. Scaling with the PPA
+  adds up to 0.4 ms, and the cache syncs of the frame buffer cost nothing measurable.
+- **The budget in the game loop** (Micro Machines 2, 16.7 ms available): 15.7 ms for
+  the drawn frame, about 1.3 ms for everything else in the step (sound, copying the
+  frame, input), and 0.9 ms for the one-tick sleep after every step. That is 18 ms, so
+  the loop falls behind and skips drawing some frames. Calculated from these
+  figures, 42 frames per second can be shown, as measured. About 1.3 ms per frame are missing for 60.
 - **Priority.** The drawing task runs below the presenter. Above it, Sonic showed
   37 frames per second instead of 50 (one run each).
 - **Converting on core 0 was tried** and was up to 1.7 ms faster on core 1, but core 0
