@@ -159,9 +159,21 @@ extern unsigned char* ROM_DATA;
 extern unsigned char* M68K_RAM;  // Retro_Metro: in PSRAM (src/arch/rm_psram.h)
 #endif
 
-#define FETCH8ROM(A) ((ROM_DATA[((A) ^ 1)]))
-#define FETCH16ROM(A) ((*(unsigned short*)&ROM_DATA[(A)]))
-#define FETCH32ROM(A) ((*(unsigned int*)&ROM_DATA[(A)] << 16) | (*(unsigned int*)&ROM_DATA[(A)] >> 16))
+/* Retro_Metro: every ROM read stays inside the buffer. Addresses are cut to the
+ * cartridge's 8 MB, and all of them past the ROM's end read the 0xFF bytes that
+ * load_cartridge() keeps there (ROM_READ_SLACK, enough for a 32-bit read). */
+#define ROM_READ_SLACK 4
+extern unsigned int ROM_DATA_SIZE;
+static inline __attribute__((always_inline)) unsigned char* rom_at(unsigned int address) {
+	address &= 0x7FFFFF;
+	return ROM_DATA + (address < ROM_DATA_SIZE ? address : ROM_DATA_SIZE);
+}
+#define FETCH8ROM(A) (*rom_at((A) ^ 1))
+#define FETCH16ROM(A) (*(unsigned short*)rom_at(A))
+static inline __attribute__((always_inline)) unsigned int FETCH32ROM(unsigned int address) {
+	unsigned int v = *(unsigned int*)rom_at(address);
+	return (v << 16) | (v >> 16);
+}
 
 #if GNW_TARGET_MARIO != 0 || GNW_TARGET_ZELDA != 0
 
@@ -189,9 +201,10 @@ extern unsigned char* M68K_RAM;  // Retro_Metro: in PSRAM (src/arch/rm_psram.h)
 #define m68k_read_immediate_16(A) (((A) & 0x800000) ? FETCH16RAM((A)) : FETCH16ROM((A)))
 #define m68k_read_immediate_32(A) (((A) & 0x800000) ? FETCH32RAM((A)) : FETCH32ROM((A)))
 
-#define m68k_read_pcrelative_8(A) (FETCH8ROM((A)))
-#define m68k_read_pcrelative_16(A) (FETCH16ROM((A)))
-#define m68k_read_pcrelative_32(A) (FETCH32ROM((A)))
+/* Retro_Metro: from RAM too, for code that runs there */
+#define m68k_read_pcrelative_8(A) (((A) & 0x800000) ? FETCH8RAM((A)) : FETCH8ROM((A)))
+#define m68k_read_pcrelative_16(A) m68k_read_immediate_16(A)
+#define m68k_read_pcrelative_32(A) m68k_read_immediate_32(A)
 
 /* Read from anywhere */
 unsigned int m68k_read_memory_8(unsigned int address);

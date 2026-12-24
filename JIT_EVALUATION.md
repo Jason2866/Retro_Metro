@@ -215,16 +215,27 @@ first, above all for the GPL-2.0-only and the non-commercial ones.
 
 ## Found along the way
 
-Two faults in the md core, both there before and independent of the compiler flag:
+Two faults in the md core, both independent of the compiler flag. Both are fixed now;
+the timings in the tables above are from before the fix.
 
-- **Reads past the end of the ROM return whatever is in memory there.** The core
-  reads any address below 0x800000 straight from the ROM buffer, which is only as
+- **Reads past the end of the ROM returned whatever was in memory there.** The core
+  read any address below 0x800000 straight from the ROM buffer, which is only as
   large as the ROM. *Micro Machines 2* (J-Cart) ran differently depending on which
-  games ran before it. With the memory behind the ROM filled with 0xFF, it ended in
-  the same picture in both builds. Its cartridge has controller ports in that address
-  range, which is probably what it reads.
-- ***Zou! Zou! Zou! Rescue Daisakusen (Japan)* crashes the board** with a load access
-  fault when `m68k_run()` fetches an instruction, in all three runs. An 8 MB ROM
-  buffer didn't help. The address it failed at is more than 8 MB past the buffer, so
-  the PC probably has bits above the 68000's 24 address bits set, which the fetch
-  doesn't mask. Not confirmed.
+  games ran before it. Its cartridge has controller ports in that address range, which
+  is probably what it reads. These addresses now read 0xFF, and the game ends in the
+  same picture whether it runs first or after another game.
+- ***Zou! Zou! Zou! Rescue Daisakusen (Japan)* crashed the board** with a load access
+  fault when `m68k_run()` fetched an instruction. The game keeps data in the top byte
+  of its code addresses (for example PC 0x1000149E). The 68000 has 24 address bits and
+  ignores that byte; the core didn't. It does now, and the game runs.
+
+The checks cost 0.2 to 0.3 ms per frame (about 2 %), measured with the same games and
+the same build flags:
+
+| game | every frame drawn | not drawn |
+| --- | --- | --- |
+| Sonic & Knuckles | 18.13 → 18.36 ms | 9.40 → 9.59 ms |
+| Space Invaders '91 | 17.69 → 17.99 ms | 9.37 → 9.60 ms |
+| Thunder Force II | 15.70 → 15.95 ms | 8.29 → 8.48 ms |
+
+All three end in the same picture as before the fix.

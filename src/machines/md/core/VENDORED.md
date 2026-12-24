@@ -30,6 +30,10 @@ Each change is marked `Retro_Metro` in the source.
 - **One flat directory.** Arduino doesn't add subdirectories to the include path, and the core includes across its folders by bare name. `gwenesis.h`'s `src/...` includes are now plain names.
 - **`gwenesis_vdp_gfx.c`, window drawing.** Each window tile is drawn at its own column. Upstream drew the window from where plane A ends, which is right only for a window on the right. A window on the left went off screen and past the end of the line buffer (*Raiden Trad*, *Truxton*, found by AddressSanitizer).
 - **`gwenesis_bus.c`:** includes `<stdlib.h>`, missing outside retro-go.
+- **ROM reads stay inside the ROM buffer** (`rom_at()` in `m68k.h`, `load_cartridge()` in `gwenesis_bus.c`). Upstream read any address below 0x800000 straight from the buffer. Every address past the ROM's end now reads 0xFF: data, instruction fetches and DMA alike. The rest of the last 64 KB is filled with 0xFF too.
+- **Instruction fetches use 24 address bits** (`rom_at()`), as the 68000 does. *Zou! Zou! Zou! Rescue Daisakusen* keeps data in the top byte of its code addresses (PC 0x1000149E) and crashed the board.
+- **PC-relative reads work for code in RAM** (`m68k.h`). Upstream read them from the ROM buffer at the RAM address.
+- **SMD images:** the 512-byte header no longer counts as part of the ROM.
 - **Every `.c` file:** a first line, `#pragma GCC diagnostic ignored "-Wincompatible-pointer-types"`. The board's GCC 14 makes the core's pointer-type mismatches errors; retro-go builds it with `-Wno-incompatible-pointer-types`.
 - **Large arrays in PSRAM:** `M68K_RAM` (64 KB) and `ZRAM` (8 KB) in `gwenesis_bus.c`, `tl_tab`, `sin_tab` and `lfo_pm_table` (46 KB) in `ym2612.c`, declared with `RM_PSRAM_ARRAY` (`src/arch/rm_psram.h`): pointers to zeroed PSRAM allocated at startup, used as the arrays were. `m68k.h` declares `M68K_RAM` as a pointer, as upstream already does for its Game & Watch builds. `m68k.h` and `ym2612.c` keep their CRLF line endings.
 - **Renamed:** `LICENSE` is now `LICENSE.gwenesis`, `README.md` is `README.gwenesis.md`, and `src/cpus/M68K/readme.txt` is `readme.musashi.txt`.
