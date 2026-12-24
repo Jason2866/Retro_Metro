@@ -138,6 +138,8 @@ struct GBAMemory {
 
 struct GBA;
 void GBAMemoryInit(struct GBA* gba);
+void GBAMemoryReserveIWRAM(void); // Retro_Metro: optional, before GBAMemoryInit()
+void GBAMemoryReleaseIWRAM(void); // if that isn't called after all
 void GBAMemoryDeinit(struct GBA* gba);
 
 void GBAMemoryReset(struct GBA* gba);

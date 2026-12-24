@@ -13,6 +13,7 @@
 #include <mgba/internal/gba/io.h>
 #include <mgba/internal/gba/serialize.h>
 #include "gba/hle-bios.h"
+#include "arm/arm_jit.h"
 #ifndef MGBA_DISABLE_BLOCKCACHE
 #include "arm/arm_blockcache.h"
 #endif
@@ -28,6 +29,12 @@
 #define MGBA_HOT IRAM_ATTR
 #else
 #define MGBA_HOT
+#endif
+// With the translator these are the way out for odd cases only
+#ifdef MGBA_JIT
+#define MGBA_HOT_LDM
+#else
+#define MGBA_HOT_LDM MGBA_HOT
 #endif
 
 #ifdef MGBA_ROM_CACHE
@@ -92,6 +99,26 @@ static const char GBA_BASE_WAITSTATES_SEQ[16] = {0, 0, 2, 0, 0, 0, 0, 0, 2, 2, 4
 static const char GBA_BASE_WAITSTATES_SEQ_32[16] = {0, 0, 5, 0, 0, 1, 1, 0, 5, 5, 9, 9, 17, 17, 9};
 static const char GBA_ROM_WAITSTATES[] = {4, 3, 2, 8};
 static const char GBA_ROM_WAITSTATES_SEQ[] = {2, 1, 4, 1, 8, 1};
+
+#ifdef MGBA_STANDALONE
+static void* s_iwram; // reserved for the next GBAMemoryInit()
+
+/* Retro_Metro: IWRAM is the memory that games use most, so nothing else may take
+ * its place in the internal RAM: call this before other large allocations.
+ * A failed heap_caps alloc aborts while HEAP_ABORT_WHEN_ALLOCATION_FAILS is on,
+ * so check first. MALLOC_CAP_DMA: not the slow LP SRAM (see anonymousMemoryMap()). */
+void GBAMemoryReserveIWRAM(void) {
+	const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+	if (!s_iwram && heap_caps_get_largest_free_block(caps) >= GBA_SIZE_IWRAM + 0x400) {
+		s_iwram = heap_caps_aligned_alloc(64, GBA_SIZE_IWRAM, caps);
+	}
+}
+
+void GBAMemoryReleaseIWRAM(void) {
+	heap_caps_free(s_iwram);
+	s_iwram = NULL;
+}
+#endif
 
 void GBAMemoryInit(struct GBA* gba) {
 	struct ARMCore* cpu = gba->cpu;
@@ -162,25 +189,18 @@ void GBAMemoryInit(struct GBA* gba) {
 	if (!gba->memory.wram) {
 		gba->memory.wram = anonymousMemoryMap(GBA_SIZE_EWRAM);
 	}
-	/* Retro_Metro: iwram is hot (ARM stack) so internal SRAM is preferred,
-	 * but a failed heap_caps alloc aborts the boot while
-	 * HEAP_ABORT_WHEN_ALLOCATION_FAILS is on — and anonymousMemoryMap()
-	 * would retry INTERNAL first anyway. Check the largest free block up
-	 * front and go straight to PSRAM when internal RAM can't fit it. */
-	size_t iwram_free = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-	bool iwram_internal = iwram_free >= GBA_SIZE_IWRAM + 0x400;
-	if (iwram_internal) {
-		gba->memory.iwram = heap_caps_aligned_calloc(64, 1, GBA_SIZE_IWRAM, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
-		iwram_internal = gba->memory.iwram != NULL;
-	}
-	if (!gba->memory.iwram) {
+	GBAMemoryReserveIWRAM();
+	gba->memory.iwram = s_iwram;
+	s_iwram = NULL;
+	if (gba->memory.iwram) {
+		memset(gba->memory.iwram, 0, GBA_SIZE_IWRAM);
+	} else {
 		gba->memory.iwram = heap_caps_aligned_calloc(64, 1, GBA_SIZE_IWRAM, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+		printf("gba: no internal RAM for IWRAM\n");
 	}
 	if (!gba->memory.iwram) {
 		gba->memory.iwram = anonymousMemoryMap(GBA_SIZE_IWRAM);
 	}
-	printf("gba: iwram %s (largest internal block %u KB)\n", iwram_internal ? "internal" : "PSRAM",
-	       (unsigned)(iwram_free / 1024));
 #else
 	gba->memory.wram = anonymousMemoryMap(GBA_SIZE_EWRAM + GBA_SIZE_IWRAM);
 	gba->memory.iwram = &gba->memory.wram[GBA_SIZE_EWRAM >> 2];
@@ -328,6 +348,7 @@ static void _analyzeForIdleLoop(struct GBA* gba, struct ARMCore* cpu, uint32_t a
 					if ((uint32_t)info.op1.immediate + nextAddress + WORD_SIZE_THUMB * 2 == address) {
 						gba->idleLoop = address;
 						gba->idleOptimization = IDLE_LOOP_REMOVE;
+						ARMJitInvalidate();
 					}
 					gba->idleDetectionStep = -1;
 					return;
@@ -353,6 +374,7 @@ static void __attribute__((noinline)) _GBAIdleLoopStep(struct GBA* gba, struct A
 				++gba->idleDetectionFailures;
 				if (gba->idleDetectionFailures > IDLE_LOOP_THRESHOLD) {
 					gba->idleOptimization = IDLE_LOOP_IGNORE;
+					ARMJitInvalidate();
 				}
 				break;
 			}
@@ -1643,7 +1665,7 @@ void GBAPatch8(struct ARMCore* cpu, uint32_t address, int8_t value, int8_t* old)
 		}                                \
 	}
 
-MGBA_HOT uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction,
+MGBA_HOT_LDM uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction,
                                   int* cycleCounter) {
 	struct GBA* gba = (struct GBA*)cpu->master;
 	struct GBAMemory* memory = &gba->memory;
@@ -1745,7 +1767,7 @@ MGBA_HOT uint32_t GBALoadMultiple(struct ARMCore* cpu, uint32_t address, int mas
 		}                                                                                               \
 	}
 
-MGBA_HOT uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction,
+MGBA_HOT_LDM uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int mask, enum LSMDirection direction,
                                    int* cycleCounter) {
 	struct GBA* gba = (struct GBA*)cpu->master;
 	struct GBAMemory* memory = &gba->memory;
@@ -1822,6 +1844,15 @@ MGBA_HOT uint32_t GBAStoreMultiple(struct ARMCore* cpu, uint32_t address, int ma
 	return address | addressMisalign;
 }
 
+#ifdef MGBA_JIT
+static void _copyWaitstates(char out[4][16], const struct GBAMemory* memory) {
+	memcpy(out[0], memory->waitstatesSeq16, 16);
+	memcpy(out[1], memory->waitstatesNonseq16, 16);
+	memcpy(out[2], memory->waitstatesSeq32, 16);
+	memcpy(out[3], memory->waitstatesNonseq32, 16);
+}
+#endif
+
 void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 	struct GBAMemory* memory = &gba->memory;
 	struct ARMCore* cpu = gba->cpu;
@@ -1833,6 +1864,11 @@ void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 	int ws2 = (parameters & 0x0300) >> 8;
 	int ws2seq = (parameters & 0x0400) >> 10;
 	int prefetch = parameters & 0x4000;
+#ifdef MGBA_JIT
+	char before[4][16];
+	bool hadPrefetch = memory->prefetch;
+	_copyWaitstates(before, memory);
+#endif
 
 	memory->waitstatesNonseq16[GBA_REGION_SRAM] = memory->waitstatesNonseq16[GBA_REGION_SRAM_MIRROR] =
 		GBA_ROM_WAITSTATES[sram];
@@ -1872,6 +1908,13 @@ void GBAAdjustWaitstates(struct GBA* gba, uint16_t parameters) {
 		2 * memory->waitstatesSeq16[GBA_REGION_ROM2] + 1;
 
 	memory->prefetch = prefetch;
+#ifdef MGBA_JIT
+	char after[4][16];
+	_copyWaitstates(after, memory);
+	if (memcmp(before, after, sizeof(before)) || hadPrefetch != memory->prefetch) {
+		ARMJitInvalidate();
+	}
+#endif
 
 	cpu->memory.activeSeqCycles32 = memory->waitstatesSeq32[memory->activeRegion];
 	cpu->memory.activeSeqCycles16 = memory->waitstatesSeq16[memory->activeRegion];
@@ -1913,6 +1956,9 @@ void GBAAdjustEWRAMWaitstates(struct GBA* gba, uint16_t parameters) {
 
 	int wait = 15 - ((parameters >> 8) & 0xF);
 	if (wait) {
+		if (memory->waitstatesNonseq16[GBA_REGION_EWRAM] != wait) {
+			ARMJitInvalidate();
+		}
 		memory->waitstatesNonseq16[GBA_REGION_EWRAM] = wait;
 		memory->waitstatesSeq16[GBA_REGION_EWRAM] = wait;
 		memory->waitstatesNonseq32[GBA_REGION_EWRAM] = 2 * wait + 1;
@@ -2048,11 +2094,15 @@ void GBAMemorySerialize(const struct GBAMemory* memory, struct GBASerializedStat
 }
 
 void GBAMemoryDeserialize(struct GBAMemory* memory, const struct GBASerializedState* state) {
+#ifndef MGBA_DISABLE_BLOCKCACHE
+	if (memory->unl.type != GBA_UNL_CART_NONE) {
+		ARMBlockCacheFlush(); // the state may have switched the ROM
+	} else {
+		ARMBlockCacheReplaceWRAM(memory->wram, state->wram, memory->iwram, state->iwram);
+	}
+#endif
 	memcpy(memory->wram, state->wram, GBA_SIZE_EWRAM);
 	memcpy(memory->iwram, state->iwram, GBA_SIZE_IWRAM);
-#ifndef MGBA_DISABLE_BLOCKCACHE
-	ARMBlockCacheFlush();
-#endif
 }
 
 void _pristineCow(struct GBA* gba) {

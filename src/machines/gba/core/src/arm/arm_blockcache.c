@@ -5,6 +5,7 @@
 #include "arm_blockcache.h"
 #include "arm_bios.h"
 #include "arm_blockprof.h"
+#include "arm_jit.h"
 #include "arm_mixer.h"
 
 #include <mgba/internal/arm/arm.h>
@@ -13,6 +14,7 @@
 #include <mgba/internal/arm/isa-thumb.h>
 #include <mgba/internal/gba/gba.h>
 #include <mgba/internal/gba/memory.h>
+#include <stddef.h>
 #include <string.h>
 
 #ifdef MGBA_STANDALONE
@@ -37,9 +39,11 @@ extern uint32_t g_rom_cache_check_mask;
 #endif
 
 #define BC_MAX_BLOCK_LEN 16u
-#define BC_POOL_CAP 32768u
+#define BC_POOL_CAP 65536u // as far as a header's offset reaches
 #define BC_SETS 8192u
-#define BC_WAYS 2u  // the newest block of a set first
+// The newest block of a set first. Games use up to 12000 blocks within seconds;
+// with two ways, blocks that ran in every frame pushed each other out.
+#define BC_WAYS 4u
 #define BC_SET_MASK (BC_SETS - 1u)
 
 typedef struct {
@@ -48,19 +52,35 @@ typedef struct {
 } ARMBlockInsn;
 
 typedef struct {
-	uint32_t tag;     // start_pc | mode (bit 0 = MODE_THUMB)
+	uint32_t tag;     // start_pc | mode (bit 0 = MODE_THUMB) | BC_PLAIN
 	uint32_t epoch;   // WRAM blocks: page << 16 | s_page_gen[page]; 0 for ROM/BIOS
 	uint16_t offset;  // index in s_pool
 	uint8_t count;    // number of instructions in block (0 = empty)
 	uint8_t is_wram : 1; // EWRAM/IWRAM
-	uint8_t native : 3;  // ARMMixerFind(), ARMBiosFind(): no instructions in the pool
+	uint8_t native : 4;  // ARMMixerFind(), ARMBiosFind(): no instructions in the pool
+	uint8_t gone : 1;    // translated, and its instructions have left the pool
+	uint8_t due : 2;     // events that came due in it, see bc_sample()
+	uint32_t code;       // the translated block, or how often it ran (up to BC_NO_CODE)
 } ARMBlockHeader;
+
+#ifdef MGBA_JIT
+#define BC_HEAT 12u     // runs before a block is translated: most never get there
+#ifndef BC_WINDOW
+#define BC_WINDOW 100000u // events; some seconds
+#endif
+#define BC_DUE 3u       // events in a block before it moves to internal RAM
+#define BC_NO_CODE 255u // can't be translated
+_Static_assert(sizeof(ARMBlockHeader) == ARM_JIT_HEADER_BYTES, "header layout");
+_Static_assert(offsetof(ARMBlockHeader, code) == ARM_JIT_HEADER_CODE, "header layout");
+_Static_assert(BC_SETS == ARM_JIT_SETS && BC_WAYS == ARM_JIT_WAYS, "table layout");
+_Static_assert(BC_NO_CODE < ARM_JIT_CODE_MIN, "code or count");
+#endif
 
 // 4096 EWRAM 64B pages + 512 IWRAM 64B pages = 4608 bits = 144 uint32_t words (576 bytes).
 // Kept in internal DRAM so GBAStore* never touches PSRAM on normal data writes.
 uint32_t g_arm_bc_wram_pages[144];
 
-// In PSRAM (448 KiB): a game runs through thousands of blocks every second.
+// In PSRAM (1 MiB): a game runs through thousands of blocks every second.
 // The ones in use stay in the L1 and L2 caches; what doesn't fit costs a cache
 // miss there, far less than decoding the block again.
 static BC_LARGE ARMBlockInsn s_pool[BC_POOL_CAP];
@@ -68,13 +88,17 @@ static BC_LARGE ARMBlockHeader s_table[BC_SETS * BC_WAYS];
 // A generation per WRAM page (the bits of g_arm_bc_wram_pages): a store of
 // code to a page ends the blocks over it, and only those.
 static BC_LARGE uint16_t s_page_gen[4608];
+#ifdef MGBA_JIT
+const void* const g_arm_bc_table = s_table;
+#endif
 // A block covers its first page and at most the two after it (the native
-// mixer loop, 88 bytes; other blocks 64 at most).
+// mixer loops, up to 112 bytes; other blocks 64 at most).
 #define BC_WRAM_SPAN_PAGES 3u
 
 static struct {
 	uint32_t pool_used;
 	struct ARMCore* cpu;  // since ARMBlockCacheReset
+	uint32_t event_tag;   // the block that the last event came in, or 0
 } s_bc;
 
 static BC_DATA const uint16_t s_condition_lut[16] = {
@@ -106,6 +130,7 @@ static inline BC_HOT bool bc_check_cond(const struct ARMCore* cpu, uint8_t cond)
 // arg = target (28-bit halfword-aligned)
 static BC_HOT void bc_thumb_b(struct ARMCore* cpu, unsigned arg) {
 	uint32_t target = arg;
+	cpu->gprs[ARM_PC] = target; // the idle loop detection looks at it
 	cpu->memory.setActiveRegion(cpu, target, false);
 	cpu->gprs[ARM_PC] = target + WORD_SIZE_THUMB;
 	cpu->cycles += 3 + 2 * (int32_t)cpu->memory.activeSeqCycles16 + (int32_t)cpu->memory.activeNonseqCycles16;
@@ -116,6 +141,7 @@ static BC_HOT void bc_thumb_bcc(struct ARMCore* cpu, unsigned arg) {
 	uint8_t cond = (uint8_t)(arg >> 28);
 	if (bc_check_cond(cpu, cond)) {
 		uint32_t target = arg & 0x0FFFFFFEu;
+		cpu->gprs[ARM_PC] = target;
 		cpu->memory.setActiveRegion(cpu, target, false);
 		cpu->gprs[ARM_PC] = target + WORD_SIZE_THUMB;
 		cpu->cycles += 3 + 2 * (int32_t)cpu->memory.activeSeqCycles16 + (int32_t)cpu->memory.activeNonseqCycles16;
@@ -124,13 +150,18 @@ static BC_HOT void bc_thumb_bcc(struct ARMCore* cpu, unsigned arg) {
 	}
 }
 
+#ifndef MGBA_JIT
+// Two instructions in one handler. An event between them comes one instruction
+// late then, so what the guest sees depends on where blocks begin. Not worth it
+// where hot blocks are translated.
+#define BC_FUSE 1
 // arg = rd[2:0] | cond[6:3] | imm8[14:7] | simm8[22:15]
 static BC_HOT void bc_thumb_cmp_imm_bcc(struct ARMCore* cpu, unsigned arg) {
 	uint8_t rd = arg & 7u;
 	uint8_t cond = (arg >> 3) & 0xFu;
 	int32_t n = (int32_t)((arg >> 7) & 0xFFu);
 	int32_t m = cpu->gprs[rd];
-	int32_t d = m - n;
+	int32_t d = (int32_t)((uint32_t)m - (uint32_t)n);
 	cpu->cpsr.flags = 0;
 	cpu->cpsr.n = ARM_SIGN(d);
 	cpu->cpsr.z = !d;
@@ -155,7 +186,7 @@ static BC_HOT void bc_thumb_cmp_reg_bcc(struct ARMCore* cpu, unsigned arg) {
 	uint8_t cond = (arg >> 6) & 0xFu;
 	int32_t m = cpu->gprs[rd];
 	int32_t n = cpu->gprs[rm];
-	int32_t d = m - n;
+	int32_t d = (int32_t)((uint32_t)m - (uint32_t)n);
 	cpu->cpsr.flags = 0;
 	cpu->cpsr.n = ARM_SIGN(d);
 	cpu->cpsr.z = !d;
@@ -192,6 +223,7 @@ static BC_HOT void bc_thumb_extend(struct ARMCore* cpu, unsigned arg) {
 	cpu->cpsr.z = !d;
 	cpu->cycles += 2 * (1 + (int32_t)cpu->memory.activeSeqCycles16);
 }
+#endif
 
 // arg = (literal_addr & 0x0FFFFFFCu) | (rd[2:0] << 28)
 static BC_HOT void bc_thumb_ldr_pc(struct ARMCore* cpu, unsigned arg) {
@@ -203,14 +235,34 @@ static BC_HOT void bc_thumb_ldr_pc(struct ARMCore* cpu, unsigned arg) {
 	cpu->cycles += cur;
 }
 
+static inline uint32_t bc_tag_pc(uint32_t tag) {
+	return tag & (tag & 1u ? ~1u : ~3u);
+}
+
 static inline uint32_t bc_hash(uint32_t pc, enum ExecutionMode mode) {
 	uint32_t x = (pc >> 1) ^ (pc >> 10) ^ ((uint32_t)mode << 7);
 	return x & BC_SET_MASK;
 }
 
+#ifdef MGBA_JIT
+// Where a block starts to count its runs. Much of a game runs once per frame: if
+// all of it started at 0, all of it would be translated in the same frame.
+static inline uint32_t bc_cold(uint32_t tag) {
+	return (tag * 0x9E3779B1u) >> 29;
+}
+#endif
+
 static inline bool bc_is_cacheable_region(uint32_t region) {
 	return region == GBA_REGION_BIOS || region == GBA_REGION_EWRAM || region == GBA_REGION_IWRAM ||
 	       (region >= GBA_REGION_ROM0 && region <= GBA_REGION_ROM2_EX);
+}
+
+// The GPIO port is in the ROM and changes all the time, with every bit that a game
+// gets from the cartridge's clock. Too often to drop blocks for it: instructions
+// from there are never kept, the interpreter runs them.
+static inline bool bc_is_gpio(uint32_t pc, uint32_t step) {
+	uint32_t offset = pc & (GBA_SIZE_ROM0 - 1);
+	return pc >> 24 >= GBA_REGION_ROM0 && offset + step > GPIO_REG_DATA && offset < GPIO_REG_CONTROL + 2u;
 }
 
 static inline bool bc_is_wram_region(uint32_t region) {
@@ -298,6 +350,25 @@ void ARMBlockCacheFlush(void) {
 	memset(s_table, 0, sizeof(s_table));
 	memset(g_arm_bc_wram_pages, 0, sizeof(g_arm_bc_wram_pages));
 	s_bc.pool_used = 0;
+	ARMJitInvalidate();
+}
+
+// The instruction pool is full. Translated blocks stay; they rarely need theirs.
+static void bc_empty_pool(void) {
+#ifdef MGBA_JIT
+	for (uint32_t i = 0; i < BC_SETS * BC_WAYS; ++i) {
+		if (s_table[i].code >= ARM_JIT_CODE_MIN) {
+			s_table[i].gone = 1u;
+		} else {
+			memset(&s_table[i], 0, sizeof(s_table[i]));
+		}
+	}
+	// g_arm_bc_wram_pages stays: too many marks only cost a check
+#else
+	memset(s_table, 0, sizeof(s_table));
+	memset(g_arm_bc_wram_pages, 0, sizeof(g_arm_bc_wram_pages));
+#endif
+	s_bc.pool_used = 0;
 }
 
 void ARMBlockCacheInvalidateWRAM(uint32_t bit) {
@@ -323,6 +394,26 @@ void ARMBlockCacheInvalidateWRAM(uint32_t bit) {
 	if (s_bc.cpu) {
 		s_bc.cpu->nextEvent = s_bc.cpu->cycles;
 	}
+}
+
+void ARMBlockCacheReplaceWRAM(const void* ewram, const void* newEwram, const void* iwram, const void* newIwram) {
+	// No guest code is running: the next event is the state's
+	int32_t next_event = s_bc.cpu ? s_bc.cpu->nextEvent : 0;
+	for (uint32_t bit = 0; bit < 4608u; ++bit) {
+		if (!(g_arm_bc_wram_pages[bit >> 5] >> (bit & 31u) & 1u)) {
+			continue;
+		}
+		size_t at = (bit < 4096u ? bit : bit - 4096u) * 64u;
+		const uint8_t* from = bit < 4096u ? ewram : iwram;
+		const uint8_t* to = bit < 4096u ? newEwram : newIwram;
+		if (memcmp(from + at, to + at, 64u)) {
+			ARMBlockCacheInvalidateWRAM(bit);
+		}
+	}
+	if (s_bc.cpu) {
+		s_bc.cpu->nextEvent = next_event;
+	}
+	s_bc.event_tag = 0;
 }
 
 static inline void bc_encode_thumb(ARMBlockInsn* out, uint16_t op, uint32_t cur_pc) {
@@ -353,6 +444,7 @@ static inline void bc_encode_thumb(ARMBlockInsn* out, uint16_t op, uint32_t cur_
 	out->arg = op;
 }
 
+#ifdef BC_FUSE
 static inline bool bc_try_fuse_thumb(ARMBlockInsn* prev, uint16_t prev_op, uint16_t curr_op) {
 	// Superinstruction 1: CMP Rd, #imm8 + B<cond>
 	if ((prev_op & 0xF800u) == 0x2800u && (curr_op & 0xF000u) == 0xD000u) {
@@ -396,6 +488,7 @@ static inline bool bc_try_fuse_thumb(ARMBlockInsn* prev, uint16_t prev_op, uint1
 	}
 	return false;
 }
+#endif
 
 // Makes the memory at pc the active region, if it isn't. setActiveRegion() is
 // the branch bookkeeping as well (idle loop detection and halt, the ROM
@@ -416,12 +509,30 @@ static inline BC_HOT void bc_activate(struct ARMCore* cpu, uint32_t pc) {
 	}
 }
 
+// The branch at the end of a block in the BIOS. If it leaves the BIOS, the second
+// prefetched word is what the game reads there from then on, so it has to be the
+// one that the interpreter would have now.
+static void bc_bios_arm_branch(struct ARMCore* cpu, uint32_t op) {
+	LOAD_32(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
+	_armTable[((op >> 16) & 0xFF0u) | ((op >> 4) & 0x00Fu)](cpu, op);
+}
+static void bc_bios_thumb_branch(struct ARMCore* cpu, unsigned op) {
+	LOAD_16(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
+	_thumbTable[op >> 6](cpu, op);
+}
+
 // Not inlined into the run loop: IRAM is full, and this is the rare path.
-static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_block(struct ARMCore* cpu,
+#ifdef MGBA_JIT
+#define BC_BUILD // internal RAM is for the translated code
+#else
+#define BC_BUILD MGBA_HOT_HIGH
+#endif
+static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(struct ARMCore* cpu,
                                                                                     uint32_t start_pc,
-                                                                                    enum ExecutionMode mode) {
+                                                                                    enum ExecutionMode mode, uint32_t plain) {
 	uint32_t region = start_pc >> 24;
-	if (!bc_is_cacheable_region(region)) {
+	uint32_t step = (mode == MODE_THUMB) ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
+	if (!bc_is_cacheable_region(region) || bc_is_gpio(start_pc, step)) {
 		return NULL;
 	}
 
@@ -433,23 +544,47 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 
 	// A block that was invalidated (code written to WRAM) takes its old place
 	// in the set, and in the pool if it still fits. A new one goes first in
-	// its set; the one there moves second, the second one is dropped.
-	ARMBlockHeader* ways = &s_table[bc_hash(start_pc, mode) * BC_WAYS];
-	uint32_t tag = (start_pc & ~1u) | (uint32_t)mode;
+	// its set, and the others move back. The last one is dropped, but rather
+	// one that isn't translated.
+	uint32_t tag = (start_pc & ~1u) | (uint32_t)mode | plain;
+	ARMBlockHeader* ways = &s_table[bc_hash(tag & ~1u, mode) * BC_WAYS];
 	ARMBlockHeader* hdr = ways;
-	if (ways[1].count && ways[1].tag == tag) {
-		hdr = &ways[1];
-	} else if (ways[0].count && ways[0].tag != tag) {
-		ways[1] = ways[0];
+	uint32_t way = 0;
+	while (way < BC_WAYS && !(ways[way].count && ways[way].tag == tag)) {
+		++way;
 	}
-	uint32_t old_count = hdr->tag == tag && !hdr->native ? hdr->count : 0;
+	if (way < BC_WAYS) {
+		hdr = &ways[way];
+	} else {
+		uint32_t drop = BC_WAYS - 1u;
+#ifdef MGBA_JIT
+		while (drop && ways[drop].code >= ARM_JIT_CODE_MIN) {
+			--drop;
+		}
+		if (ways[drop].code >= ARM_JIT_CODE_MIN) {
+			drop = BC_WAYS - 1u;
+		}
+#endif
+		for (uint32_t i = 0; i < drop; ++i) {
+			if (!ways[i].count) {
+				drop = i;
+			}
+		}
+		memmove(&ways[1], &ways[0], drop * sizeof(*ways));
+	}
+	uint32_t code = 0;
+#ifdef MGBA_JIT
+	code = bc_cold(tag);
+	if (hdr->tag == tag && hdr->gone && !(hdr->is_wram && (uint16_t)hdr->epoch != s_page_gen[hdr->epoch >> 16])) {
+		code = hdr->code;
+	}
+#endif
+	uint32_t old_count = hdr->tag == tag && !hdr->native && !hdr->gone ? hdr->count : 0;
 	uint32_t old_offset = hdr->offset;
 
 	if (s_bc.pool_used + BC_MAX_BLOCK_LEN > BC_POOL_CAP) {
 		BP_COUNT(pool_flushes);
-		memset(s_table, 0, sizeof(s_table));
-		memset(g_arm_bc_wram_pages, 0, sizeof(g_arm_bc_wram_pages));
-		s_bc.pool_used = 0;
+		bc_empty_pool();
 		old_count = 0;
 	}
 
@@ -463,16 +598,19 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 			hdr->count = 1;
 			hdr->is_wram = 0u;
 			hdr->native = native;
+			hdr->gone = 0u;
+			hdr->due = 0u;
+			hdr->code = 0;
 			return hdr;
 		}
 	}
 #endif
 
 #ifdef MGBA_NATIVE_MIXER
-	if (mode == MODE_ARM && region == GBA_REGION_IWRAM) {
+	if (mode == MODE_ARM && region == GBA_REGION_IWRAM && !plain) {
 		unsigned native = ARMMixerFind(cpu->memory.activeRegion, start_pc & cpu->memory.activeMask);
 		if (native) {
-			uint32_t loop = native == ARM_MIXER_AT_38 ? start_pc - WORD_SIZE_ARM : start_pc;
+			uint32_t loop = start_pc - ARMMixerEntry(native);
 			bc_mark_wram_pages(loop, ARM_MIXER_BYTES);
 			hdr->tag = tag;
 			hdr->epoch = bc_wram_epoch(loop);
@@ -480,22 +618,26 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 			hdr->count = 1;
 			hdr->is_wram = 1u;
 			hdr->native = native;
+			hdr->gone = 0u;
+			hdr->due = 0u;
+			hdr->code = 0;
 			return hdr;
 		}
 	}
 #endif
 
 	uint16_t offset = (uint16_t)s_bc.pool_used;
-	uint32_t step = (mode == MODE_THUMB) ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
 	uint32_t active_mask = cpu->memory.activeMask;
 	uint32_t count = 0;
 	uint32_t raw_insns = 0;
+#ifdef BC_FUSE
 	uint16_t prev_op = 0;
 	bool prev_fusible = false;
+#endif
 
 	for (uint32_t i = 0; i < BC_MAX_BLOCK_LEN; ++i) {
 		uint32_t cur_pc = start_pc + i * step;
-		if ((cur_pc >> 24) != region) {
+		if ((cur_pc >> 24) != region || bc_is_gpio(cur_pc, step)) {
 			break;
 		}
 		if (((cur_pc ^ start_pc) & ~active_mask) != 0) {
@@ -513,6 +655,7 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 			LOAD_16(op, cur_pc & active_mask, cpu->memory.activeRegion);
 			++raw_insns;
 			BP_BUILD_OP(op);
+#ifdef BC_FUSE
 			if (prev_fusible && bc_try_fuse_thumb(&s_pool[offset + count - 1u], prev_op, op)) {
 				prev_fusible = false;
 				if (bc_thumb_ends_block(op)) {
@@ -520,11 +663,15 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 				}
 				continue;
 			}
-			bc_encode_thumb(&s_pool[offset + count], op, cur_pc);
-			++count;
 			prev_op = op;
 			prev_fusible = true;
+#endif
+			bc_encode_thumb(&s_pool[offset + count], op, cur_pc);
+			++count;
 			if (bc_thumb_ends_block(op)) {
+				if (region == GBA_REGION_BIOS) {
+					s_pool[offset + count - 1u] = (ARMBlockInsn){(void*)bc_bios_thumb_branch, op};
+				}
 				break;
 			}
 		} else {
@@ -536,6 +683,9 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 			++raw_insns;
 			BP_BUILD_OP(op);
 			if (bc_arm_ends_block(op)) {
+				if (region == GBA_REGION_BIOS) {
+					s_pool[offset + count - 1u].fn = (void*)bc_bios_arm_branch;
+				}
 				break;
 			}
 		}
@@ -562,6 +712,9 @@ static MGBA_HOT_HIGH __attribute__((noinline)) const ARMBlockHeader* bc_build_bl
 	hdr->count = (uint8_t)count;
 	hdr->is_wram = is_wram ? 1u : 0u;
 	hdr->native = 0u;
+	hdr->gone = 0u;
+	hdr->due = 0u;
+	hdr->code = code;
 	return hdr;
 }
 
@@ -591,6 +744,141 @@ static inline bool bc_miss(const ARMBlockHeader* hdr, uint32_t tag) {
 	return hdr->count == 0 || hdr->tag != tag || (hdr->is_wram && (uint16_t)hdr->epoch != s_page_gen[hdr->epoch >> 16]);
 }
 
+static inline const ARMBlockHeader* bc_find(uint32_t tag) {
+	const ARMBlockHeader* hdr = &s_table[bc_hash(tag & ~1u, (enum ExecutionMode)(tag & 1u)) * BC_WAYS];
+	for (uint32_t i = 0; i < BC_WAYS; ++i, ++hdr) {
+		if (!bc_miss(hdr, tag)) {
+			return hdr;
+		}
+	}
+	return NULL;
+}
+
+#ifdef MGBA_JIT
+uint32_t ARMBlockCacheFindCode(uint32_t tag) {
+	const ARMBlockHeader* hdr = bc_find(tag);
+	return hdr && hdr->code >= ARM_JIT_CODE_MIN ? hdr->code : 0;
+}
+
+// The block loses its place in internal RAM
+void ARMBlockCacheSetSlow(uint32_t tag, uint32_t fast, uint32_t slow) {
+	ARMBlockHeader* hdr = &s_table[bc_hash(tag & ~1u, (enum ExecutionMode)(tag & 1u)) * BC_WAYS];
+	for (uint32_t i = 0; i < BC_WAYS; ++i, ++hdr) {
+		if (hdr->tag == tag && hdr->code == fast) {
+			hdr->code = slow;
+			hdr->due = 0;
+		}
+	}
+}
+
+// Out of the way of the run loop: see bc_build_block()
+static __attribute__((noinline)) void bc_drop_code(struct ARMCore* cpu) {
+	for (uint32_t i = 0; i < BC_SETS * BC_WAYS; ++i) {
+		if (s_table[i].gone) {
+			memset(&s_table[i], 0, sizeof(s_table[i]));
+		}
+		s_table[i].code = s_table[i].native ? 0 : bc_cold(s_table[i].tag);
+		s_table[i].due = 0;
+	}
+	ARMJitRestart(cpu);
+}
+
+static __attribute__((noinline)) void bc_translate(struct ARMCore* cpu, ARMBlockHeader* hdr, uint32_t slow) {
+	uint32_t start_pc = bc_tag_pc(hdr->tag);
+	bool thumb = hdr->tag & 1u;
+	struct ARMJitBlock block = {
+		.tag = hdr->tag,
+		.code = (const uint8_t*)cpu->memory.activeRegion + (start_pc & cpu->memory.activeMask & (thumb ? ~1u : ~3u)),
+		.count = hdr->count,
+		.gen = hdr->is_wram ? &s_page_gen[hdr->epoch >> 16] : NULL,
+		.genValue = (uint16_t)hdr->epoch,
+	};
+	uint32_t code = ARMJitTranslate(cpu, &block, slow);
+	hdr->code = code ? code : slow ? slow : BC_NO_CODE;
+}
+
+#ifdef MGBA_NATIVE_MIXER
+static __attribute__((noinline)) void bc_translate_mixer(ARMBlockHeader* hdr) {
+	hdr->code = ARMJitTranslateMixer(hdr->tag, hdr->native, &s_page_gen[hdr->epoch >> 16], (uint16_t)hdr->epoch);
+}
+#endif
+
+// An event came due in the translated block `tag`. That happens a few hundred
+// times per frame, wherever the time goes: the blocks it keeps happening in
+// get the internal RAM.
+static __attribute__((noinline)) void bc_sample(struct ARMCore* cpu, uint32_t tag) {
+	static uint32_t window, missed;
+	ARMBlockHeader* hdr = (ARMBlockHeader*)bc_find(tag);
+	if (!hdr || hdr->code < ARM_JIT_CODE_MIN || g_arm_jit_stale || !ARMJitHasFast()) {
+		return;
+	}
+	++window;
+	++g_arm_jit_stats.samples;
+	if (ARMJitIsFast(hdr->code)) {
+		++g_arm_jit_stats.fastSamples;
+		return;
+	}
+	++missed;
+	if (ARMJitFastFull()) {
+		// The game has moved on if much of it runs elsewhere now
+		if (window < BC_WINDOW) {
+			return;
+		}
+		bool empty = missed > window / 4;
+		window = missed = 0;
+		if (!empty) {
+			return;
+		}
+		ARMJitEmptyFast();
+		return;
+	}
+	if (hdr->due < BC_DUE && ++hdr->due == BC_DUE && !hdr->gone && !hdr->native) {
+		bc_activate(cpu, bc_tag_pc(tag));
+		bc_translate(cpu, hdr, hdr->code);
+	}
+}
+#endif
+
+#ifdef MGBA_JIT
+// Goes on after an event in the middle of the block it came in: translated, with
+// the cycles of the next instructions added already, or from instruction `first`.
+// NULL if the guest is elsewhere now.
+struct bc_middle {
+	uint32_t tag, first, code, a2;
+};
+static __attribute__((noinline)) const ARMBlockHeader* bc_resume(struct ARMCore* cpu, struct bc_middle* m) {
+	uint32_t tag = s_bc.event_tag;
+	s_bc.event_tag = 0;
+	enum ExecutionMode mode = cpu->executionMode;
+	uint32_t step = mode == MODE_THUMB ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
+	uint32_t pc = (cpu->gprs[ARM_PC] - step) & ~(step - 1u);
+	uint32_t insn = (pc - bc_tag_pc(tag)) / step;
+	if ((tag & 1u) != (uint32_t)mode || !insn || insn >= BC_MAX_BLOCK_LEN || g_arm_jit_stale) {
+		return NULL;
+	}
+	const ARMBlockHeader* hdr = bc_find(tag);
+	if (!hdr || hdr->native) {
+		return NULL;
+	}
+	m->tag = tag;
+	struct ARMJitMiddle middle;
+	if (hdr->code >= ARM_JIT_CODE_MIN && !(cpu->cpsr.n && cpu->cpsr.z) &&
+	    ARMJitFindMiddle(tag, hdr->code, insn, &middle) && cpu->cycles + middle.cost < cpu->nextEvent) {
+		bc_activate(cpu, pc);
+		cpu->cycles += middle.cost;
+		m->code = middle.code;
+		m->a2 = middle.a2;
+		return hdr;
+	}
+	if (hdr->gone || insn >= hdr->count) {
+		return NULL;
+	}
+	bc_activate(cpu, pc);
+	m->first = insn;
+	return hdr;
+}
+#endif
+
 BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 	BP_ENTER(cpu);
 	while (cpu->cycles < cpu->nextEvent) {
@@ -599,22 +887,40 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 		uint32_t start_pc = (cpu->gprs[ARM_PC] - step) & ~(step - 1u);
 		uint32_t tag = start_pc | (uint32_t)mode;
 
-		uint32_t set = bc_hash(start_pc, mode);
-		const ARMBlockHeader* hdr = &s_table[set * BC_WAYS];
-
-		// The first way, and only if that misses the second.
-		if (__builtin_expect(bc_miss(hdr, tag), 0) && (++hdr, bc_miss(hdr, tag))) {
 #ifdef MGBA_BLOCK_PROFILE
-			if (!hdr[-1].count && !hdr[0].count) {
-				BP_COUNT(miss_cold);
-			} else if (hdr[-1].tag != tag && hdr[0].tag != tag) {
+		uint32_t set = bc_hash(start_pc, mode);
+#endif
+		uint32_t first = 0;
+#ifdef MGBA_JIT
+		struct bc_middle middle = {0};
+		const ARMBlockHeader* hdr;
+		if (__builtin_expect(s_bc.event_tag, 0) && (hdr = bc_resume(cpu, &middle))) {
+			tag = middle.tag;
+			first = middle.first;
+			goto found;
+		}
+		hdr = bc_find(tag);
+#else
+		const ARMBlockHeader* hdr = bc_find(tag);
+#endif
+		if (__builtin_expect(!hdr, 0)) {
+#ifdef MGBA_BLOCK_PROFILE
+			uint32_t used = 0, same = 0;
+			for (uint32_t i = 0; i < BC_WAYS; ++i) {
+				const ARMBlockHeader* way = &s_table[set * BC_WAYS + i];
+				used += way->count != 0;
+				same += way->count && way->tag == tag;
+			}
+			if (same) {
+				BP_COUNT(miss_stale);
+			} else if (used == BC_WAYS) {
 				BP_COUNT(miss_conflict);
 			} else {
-				BP_COUNT(miss_stale);
+				BP_COUNT(miss_cold);
 			}
 #endif
 			BP_BUILD_BEGIN();
-			hdr = bc_build_block(cpu, start_pc, mode);
+			hdr = bc_build_block(cpu, start_pc, mode, 0);
 			if (__builtin_expect(!hdr, 0)) {
 				BP_COUNT(fallbacks);
 				bc_sync_prefetch(cpu);
@@ -632,37 +938,92 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 #endif
 		}
 
+#ifdef MGBA_NATIVE_MIXER
+		if (__builtin_expect(hdr->native && (int)start_pc >> 24 == GBA_REGION_IWRAM, 0)) {
+#ifdef MGBA_JIT
+			if (__builtin_expect(!hdr->code && !g_arm_jit_stale, 0)) {
+				bc_translate_mixer((ARMBlockHeader*)hdr);
+			}
+#endif
+			if (ARMMixerRun(cpu, hdr->native)) {
+				BP_BLOCK_BEGIN(tag, set);
+				BP_BLOCK_END(cpu, 1);
+				continue;
+			}
+			tag |= BC_PLAIN;
+			hdr = bc_find(tag);
+			if (!hdr) {
+				hdr = bc_build_block(cpu, start_pc, mode, BC_PLAIN);
+			}
+		}
+#endif
+#ifdef MGBA_JIT
+		if (__builtin_expect(g_arm_jit_stale, 0)) {
+			bc_drop_code(cpu);
+			continue; // the block may be gone with it
+		}
+		// N and Z at once (only MSR can do that) has no place in the translated code's registers
+		if (hdr->code >= ARM_JIT_CODE_MIN && !(cpu->cpsr.n && cpu->cpsr.z)) {
+			middle.code = hdr->code;
+			middle.a2 = hdr->tag;
+		}
+	found:
+		if (middle.code) {
+			const struct ARMJitStop* stop = g_arm_jit_enter(cpu, middle.code, middle.a2);
+			if (!stop) {
+				continue;
+			}
+			if (cpu->cycles >= cpu->nextEvent) {
+				bc_sample(cpu, stop->tag);
+				s_bc.event_tag = stop->tag;
+				goto exit_loop;
+			}
+			mode = (enum ExecutionMode)(stop->tag & 1u);
+			first = stop->index;
+			tag = stop->tag;
+			hdr = bc_find(tag);
+			if (__builtin_expect(!hdr, 0)) {
+				continue; // a block of its own from here
+			}
+		}
+		if (__builtin_expect(hdr->gone, 0)) {
+			hdr = bc_build_block(cpu, bc_tag_pc(tag), mode, tag & 1u ? 0 : tag & BC_PLAIN);
+			if (__builtin_expect(!hdr, 0)) {
+				bc_sync_prefetch(cpu);
+				ARMRun(cpu);
+				return;
+			}
+		}
+		if (hdr->code < BC_HEAT && !hdr->native) {
+			ARMBlockHeader* heat = (ARMBlockHeader*)hdr;
+			if (++heat->code == BC_HEAT) {
+				bc_translate(cpu, heat, 0);
+			}
+		}
+#endif
 		const ARMBlockInsn* insns = &s_pool[hdr->offset];
 		uint32_t count = hdr->count;
 		BP_BLOCK_BEGIN(tag, set);
 
 		if (mode == MODE_THUMB) {
-			for (uint32_t i = 0; i < count; ++i) {
+			for (uint32_t i = first; i < count; ++i) {
 				cpu->gprs[ARM_PC] += WORD_SIZE_THUMB;
 				((ThumbInstruction)insns[i].fn)(cpu, insns[i].arg);
 				if (cpu->cycles >= cpu->nextEvent) {
 					BP_BLOCK_END(cpu, i + 1u);
+					s_bc.event_tag = tag;
 					goto exit_loop;
 				}
 			}
 		} else {
-#if defined(MGBA_NATIVE_MIXER) || defined(MGBA_NATIVE_BIOS)
-			if (__builtin_expect(hdr->native, 0)) {
 #ifdef MGBA_NATIVE_BIOS
-				if (hdr->native >= ARM_BIOS_DIV_SHIFT) {
-					ARMBiosRun(cpu, hdr->native);
-				} else
-#endif
-				{
-#ifdef MGBA_NATIVE_MIXER
-					ARMMixerRun(cpu, hdr->native);
-#endif
-				}
+			if (__builtin_expect(hdr->native, 0)) {
+				ARMBiosRun(cpu, hdr->native);
 				BP_BLOCK_END(cpu, count);
 				continue;
 			}
 #endif
-			for (uint32_t i = 0; i < count; ++i) {
+			for (uint32_t i = first; i < count; ++i) {
 				uint32_t op = insns[i].arg;
 				cpu->gprs[ARM_PC] += WORD_SIZE_ARM;
 				unsigned cond = op >> 28;
@@ -672,6 +1033,7 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 						BP_SKIPPED();
 						if (cpu->cycles >= cpu->nextEvent) {
 							BP_BLOCK_END(cpu, i + 1u);
+							s_bc.event_tag = tag;
 							goto exit_loop;
 						}
 						continue;
@@ -680,6 +1042,7 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 				((ARMInstruction)insns[i].fn)(cpu, op);
 				if (cpu->cycles >= cpu->nextEvent) {
 					BP_BLOCK_END(cpu, i + 1u);
+					s_bc.event_tag = tag;
 					goto exit_loop;
 				}
 			}

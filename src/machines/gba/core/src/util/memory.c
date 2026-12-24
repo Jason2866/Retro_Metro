@@ -20,8 +20,11 @@ void* anonymousMemoryMap(size_t size) {
 		// HEAP_ABORT_WHEN_ALLOCATION_FAILS is on, which would kill the
 		// PSRAM fallback below (e.g. the 96 KiB video buffer can never fit
 		// the ~64 KiB free internal heap anyway).
-		if (heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT) >= size + alignment) {
-			memory = heap_caps_aligned_calloc(alignment, 1, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+		// MALLOC_CAP_DMA keeps it out of the P4's LP SRAM, which is in the
+		// internal heap too but slower for the CPU than cached PSRAM.
+		const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT;
+		if (heap_caps_get_largest_free_block(caps) >= size + 2 * alignment) {
+			memory = heap_caps_aligned_calloc(alignment, 1, size, caps);
 		}
 	}
 	if (!memory) {

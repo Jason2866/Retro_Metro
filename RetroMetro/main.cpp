@@ -524,9 +524,14 @@ static void game_task(void*) {
 	for (;;) {
 		if (++heap_log_count >= 1200) {  // ~every 6 s at the 200 Hz tick
 			heap_log_count = 0;
-			printf("heap game: internal free %u KB (min %u KB), PSRAM free %u KB (min %u KB)\n",
+			// "internal" counts the slow LP SRAM too; only L2MEM has MALLOC_CAP_DMA.
+			const uint32_t l2mem = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA;
+			printf("heap game: internal free %u KB (min %u KB), of it L2MEM %u KB (largest block %u KB), "
+			       "PSRAM free %u KB (min %u KB)\n",
 			       (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
 			       (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL) / 1024),
+			       (unsigned)(heap_caps_get_free_size(l2mem) / 1024),
+			       (unsigned)(heap_caps_get_largest_free_block(l2mem) / 1024),
 			       (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024),
 			       (unsigned)(heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM) / 1024));
 		}

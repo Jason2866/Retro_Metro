@@ -10,6 +10,10 @@ CXX_GUARD_START
 
 struct ARMCore;
 
+// In an ARM block's tag: made of the guest's instructions, although the native
+// mixer knows the loop there. It runs when an event is too close for that.
+#define BC_PLAIN 2u
+
 // Execute cached blocks while cpu->cycles < cpu->nextEvent, then sync prefetch
 // before returning to the caller for event processing.
 void ARMBlockCacheRunLoop(struct ARMCore* cpu);
@@ -18,6 +22,10 @@ void ARMBlockCacheRunLoop(struct ARMCore* cpu);
 void ARMBlockCacheFlush(void);
 // ARMReset: flushes, and notes the CPU whose blocks a code write must end.
 void ARMBlockCacheReset(struct ARMCore* cpu);
+// A saved state is about to replace the RAM, between two frames. Only the blocks
+// whose code differs there go; what a game keeps in ROM or has in RAM all the
+// time stays, translated too.
+void ARMBlockCacheReplaceWRAM(const void* ewram, const void* newEwram, const void* iwram, const void* newIwram);
 
 // Fast-path WRAM invalidation hook called on stores to EWRAM (0x02xxxxxx) or
 // IWRAM (0x03xxxxxx). Inline bitmap check keeps normal data writes ~free.

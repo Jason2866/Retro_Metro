@@ -91,6 +91,12 @@ Host cycles per mixed sample, at pitch 1.00, sample in ROM:
 | 100 | warm | 1619 | 210 | 7.7 |
 | 100 | cold | 1856 | 231 | 8.0 |
 
+Run again on 2026-12-23 (chip rev v1.0) with the mixer that ends at exactly the
+same instruction as the interpreter: all checks passed. Without events the factor is
+24.2 (warm). With events it is lower than above: 6.0 at 500 cycles and 1.6 at 100.
+In the console firmware most of these runs start from the JIT's code, which this test
+doesn't use.
+
 Registers, flags, guest cycles and mixed samples were identical in all 60 cases:
 three pitches, a sample that ends, samples across a 64 KiB border, in a ROM
 mirror, past the end of the ROM, in EWRAM and in IWRAM. With a fault put into an
@@ -106,6 +112,5 @@ memory accesses.
 - How fast translated code would be in general: one loop is not a game, and
   Thumb code in ROM was not tried.
 - Whether enough internal RAM is left in the console firmware.
-  The launcher logged 87 KB free on 2026-12-16; while a GBA game runs
-  about 31 KB stay free (GBA_PERFORMANCE.md). The figure this
-  test prints is for a nearly empty application.
+  GBA_PERFORMANCE.md has the figures. The one this test prints is for a
+  nearly empty application.

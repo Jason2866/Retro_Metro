@@ -14,6 +14,7 @@
 #define MALLOC_CAP_INTERNAL 0x01u
 #define MALLOC_CAP_SPIRAM   0x02u
 #define MALLOC_CAP_8BIT     0x04u
+#define MALLOC_CAP_DMA      0x08u
 
 static inline void *heap_caps_malloc(size_t size, uint32_t caps) {
   (void)caps;
@@ -22,6 +23,17 @@ static inline void *heap_caps_malloc(size_t size, uint32_t caps) {
 
 static inline void *heap_caps_calloc(size_t count, size_t size, uint32_t caps) {
   (void)caps;
+  return calloc(count, size);
+}
+
+// The capabilities to try in turn follow `num`; here the first one always does.
+static inline void *heap_caps_malloc_prefer(size_t size, size_t num, ...) {
+  (void)num;
+  return malloc(size);
+}
+
+static inline void *heap_caps_calloc_prefer(size_t count, size_t size, size_t num, ...) {
+  (void)num;
   return calloc(count, size);
 }
 

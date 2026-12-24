@@ -1,7 +1,7 @@
 /* Copyright (c) 2026
- * Native RISC-V version of the MP2K sound mixer's sample loop, the hottest
- * code of many GBA games. The block cache runs it wherever the guest's IWRAM
- * holds exactly that loop. -DMGBA_NO_NATIVE_MIXER leaves it out.
+ * Native RISC-V versions of the MP2K sound mixer's sample loops (mono, stereo
+ * and stereo at the sample's own rate), the hottest code of many GBA games. The
+ * block cache runs them wherever the guest's IWRAM holds exactly such a loop. -DMGBA_NO_NATIVE_MIXER leaves it out.
  */
 #ifndef ARM_MIXER_H
 #define ARM_MIXER_H
@@ -22,6 +22,8 @@
 #define CTX_LOAD8 32
 #define CTX_LOAD32 36
 #define CTX_STORE32 40
+#define CTX_OFFSET2 44
+#define CTX_MARGIN 48
 
 // struct ARMCore
 #define CPU_CYCLES 72
@@ -38,11 +40,22 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define ARM_MIXER_BYTES (22u * 4u)
+#define ARM_MIXER_BYTES (28u * 4u) // the longest of the loops
 
 struct ARMCore;
 
-enum { ARM_MIXER_NONE, ARM_MIXER_AT_34, ARM_MIXER_AT_38 };
+// Which loop, and where it is entered: at its start, or at the target of its
+// inner branch, behind the loads of the mixing buffer.
+enum {
+	ARM_MIXER_NONE,
+	ARM_MIXER_AT_34,
+	ARM_MIXER_AT_38,
+	ARM_MIXER_STEREO,
+	ARM_MIXER_STEREO_INNER,
+	ARM_MIXER_FIXED,
+	ARM_MIXER_FIXED_INNER,
+	ARM_MIXER_END
+};
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,11 +64,20 @@ extern "C" {
 // For comparisons: off means the interpreter. Flush the block cache after a change.
 extern bool g_arm_mixer_native;
 
-// Is the code at `offset` in IWRAM the loop, entered at one of its two branch targets?
+// Is the code at `offset` in IWRAM a loop, entered at one of its two branch targets?
 unsigned ARMMixerFind(const uint32_t* iwram, uint32_t offset);
 
-// Runs it from there until an event is due or the loop is left.
-void ARMMixerRun(struct ARMCore* cpu, unsigned at);
+// Bytes from the start of the loop to where `at` enters it.
+unsigned ARMMixerEntry(unsigned at);
+
+// ARMMixerRun() needs more cycles than this before the next event, how many more
+// depends on where the samples and the buffer are.
+unsigned ARMMixerCycles(unsigned at);
+
+// Runs it from there until shortly before the next event or until the loop is
+// left. False if the event is too close to begin: the interpreter has to go on,
+// so that the event comes at the right instruction.
+bool ARMMixerRun(struct ARMCore* cpu, unsigned at);
 
 #ifdef __cplusplus
 }

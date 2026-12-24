@@ -45,6 +45,8 @@
 #include <mgba-util/vfs.h>
 #include <errno.h>
 
+#include <esp_heap_caps.h>
+
 static const struct mCoreChannelInfo _GBAVideoLayers[] = {
 	{GBA_LAYER_BG0, "bg0", "Background 0", NULL}, {GBA_LAYER_BG1, "bg1", "Background 1", NULL},
 	{GBA_LAYER_BG2, "bg2", "Background 2", NULL}, {GBA_LAYER_BG3, "bg3", "Background 3", NULL},
@@ -1679,8 +1681,28 @@ static void _GBACoreEndVideoLog(struct mCore* core) {
 }
 #endif
 
+/* Retro_Metro: the internal RAM there is, for what is used most: IWRAM, then the
+ * core with the renderer's line buffers. Whatever is left is for translated code,
+ * which gains less from it. */
+static struct GBACore* s_reserved;
+
+void GBACoreReserveMemory(void) {
+	GBAMemoryReserveIWRAM();
+	const uint32_t caps = MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT; // not the slow LP SRAM
+	if (!s_reserved && heap_caps_get_largest_free_block(caps) >= sizeof(*s_reserved) + 0x400) {
+		s_reserved = heap_caps_aligned_alloc(64, sizeof(*s_reserved), caps);
+	}
+}
+
+void GBACoreReleaseMemory(void) {
+	GBAMemoryReleaseIWRAM();
+	heap_caps_free(s_reserved);
+	s_reserved = NULL;
+}
+
 struct mCore* GBACoreCreate(void) {
-	struct GBACore* gbacore = malloc(sizeof(*gbacore));
+	struct GBACore* gbacore = s_reserved ? s_reserved : malloc(sizeof(*gbacore));
+	s_reserved = NULL;
 	// Upstream mGBA relies on every code path that touches a field to set it,
 	// but the GBA struct inside gbacore has plenty that GBAInit doesn't zero
 	// (e.g. romVf only gets cleared once GBALoadROM is called). On ESP32 with

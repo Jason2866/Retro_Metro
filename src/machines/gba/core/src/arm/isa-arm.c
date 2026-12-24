@@ -9,12 +9,18 @@
 #include <mgba/internal/arm/emitter-arm.h>
 #include <mgba/internal/arm/isa-inlines.h>
 
+#include "arm_jit.h"
+
 #ifdef MGBA_STANDALONE
 #include <esp_attr.h>
 // Keep the large ARM opcode handlers in flash so they don't crowd out the
 // ESP-IDF runtime's IRAM on targets with a small internal instruction RAM.
 #define MGBA_HOT
+#ifdef MGBA_JIT
+#define MGBA_HOT_DATA // internal RAM is for the translated code
+#else
 #define MGBA_HOT_DATA DRAM_ATTR
+#endif
 #else
 #define MGBA_HOT
 #define MGBA_HOT_DATA
@@ -198,6 +204,12 @@ MGBA_HOT_HIGH ATTRIBUTE_NOINLINE static void _subtractionS(struct ARMCore* cpu, 
 	cpu->cpsr.c = ARM_BORROW_FROM(m, n, d);
 	cpu->cpsr.v = ARM_V_SUBTRACTION(m, n, d);
 }
+
+// MULS and MLAS: C means nothing after them. It stays as it is here, rather
+// than to take the carry of whatever shift came last.
+#define ARM_NEUTRAL_MUL_S(D)   \
+	cpu->cpsr.n = ARM_SIGN(D); \
+	cpu->cpsr.z = !(D);
 
 MGBA_HOT_HIGH ATTRIBUTE_NOINLINE static void _neutralS(struct ARMCore* cpu, int32_t d) {
 	cpu->cpsr.n = ARM_SIGN(d);
@@ -534,10 +546,10 @@ DEFINE_ALU_INSTRUCTION_ARM(RSB, ARM_SUBTRACTION_S(cpu->shifterOperand, n, cpu->g
                            cpu->gprs[rd] = cpu->shifterOperand - n;)
 
 DEFINE_ALU_INSTRUCTION_ARM(RSC, ARM_SUBTRACTION_CARRY_S(cpu->shifterOperand, n, cpu->gprs[rd], !cpu->cpsr.c),
-                           cpu->gprs[rd] = cpu->shifterOperand - n - !cpu->cpsr.c;)
+                           cpu->gprs[rd] = (uint32_t)cpu->shifterOperand - n - !cpu->cpsr.c;)
 
 DEFINE_ALU_INSTRUCTION_ARM(SBC, ARM_SUBTRACTION_CARRY_S(n, cpu->shifterOperand, cpu->gprs[rd], !cpu->cpsr.c),
-                           cpu->gprs[rd] = n - cpu->shifterOperand - !cpu->cpsr.c;)
+                           cpu->gprs[rd] = (uint32_t)n - cpu->shifterOperand - !cpu->cpsr.c;)
 
 DEFINE_ALU_INSTRUCTION_ARM(SUB, ARM_SUBTRACTION_S(n, cpu->shifterOperand, cpu->gprs[rd]),
                            cpu->gprs[rd] = n - cpu->shifterOperand;)
@@ -551,9 +563,9 @@ DEFINE_ALU_INSTRUCTION_S_ONLY_ARM(TST, _neutralS(cpu, aluOut), int32_t aluOut = 
 // Begin multiply definitions
 
 DEFINE_MULTIPLY_INSTRUCTION_2_ARM(MLA, cpu->gprs[rdHi] = cpu->gprs[rm] * cpu->gprs[rs] + cpu->gprs[rd],
-                                  ARM_NEUTRAL_S(, , cpu->gprs[rdHi]), S, 1)
+                                  ARM_NEUTRAL_MUL_S(cpu->gprs[rdHi]), S, 1)
 DEFINE_MULTIPLY_INSTRUCTION_ARM(MUL, cpu->gprs[rd] = cpu->gprs[rm] * cpu->gprs[rs],
-                                ARM_NEUTRAL_S(cpu->gprs[rm], cpu->gprs[rs], cpu->gprs[rd]), S)
+                                ARM_NEUTRAL_MUL_S(cpu->gprs[rd]), S)
 
 DEFINE_MULTIPLY_INSTRUCTION_2_ARM(SMLAL, int64_t d = ((int64_t)cpu->gprs[rm]) * ((int64_t)cpu->gprs[rs]) +
                                                      ((uint32_t)cpu->gprs[rd]);
