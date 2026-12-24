@@ -8,8 +8,11 @@
 // scheme as the GBA core's thread-renderer.c, but the emulator takes the
 // picture at the end of its frame, so it's shown without a frame's delay.
 //
-// The emulator's side converts the picture to RGB565, line by line behind the
-// drawing: core 0 also presents the frames and has less time to spare.
+// Both cores convert the picture to RGB565, each taking the next line that
+// nobody has (convert_lines). The drawing side starts right after the last line,
+// while the emulator still runs the vertical blank; the emulator joins in at the
+// end of its frame. Core 0 also presents the frames, so it may come late: then
+// the emulator converts most of the lines.
 //
 // Both cores share the L1 data cache on the ESP32-P4, so the ring needs no
 // cache maintenance, only ordered loads and stores.
@@ -45,7 +48,7 @@ extern int sprite_overflow;  // the status register's
 #define SAT_WORDS (SAT_CACHE_MAX_SIZE / 4)
 #define PUBLISH_LINES 8  // waking the other core for every line costs more than it gains
 
-enum { CMD_VRAM = 1, CMD_REGS, CMD_VSRAM, CMD_SAT, CMD_LINE };
+enum { CMD_VRAM = 1, CMD_REGS, CMD_VSRAM, CMD_SAT, CMD_LINE, CMD_CONVERT };
 #define CMD(type, arg) (((uint32_t)(type) << 24) | (uint32_t)(arg))
 
 typedef struct {
@@ -63,6 +66,14 @@ static uint16_t* g_out;
 static int g_width, g_height;
 static uint32_t g_line_end[240];  // the ring position after each line
 
+// The conversion. The tables hold the palette for the left and the right pixel
+// of a pair; they change only while no line can be taken.
+#define NO_LINES 0x10000
+static uint16_t g_pal[CRAM_MAX_SIZE * 4];  // the palette in the tables
+static uint32_t g_left[CRAM_MAX_SIZE * 4], g_right[CRAM_MAX_SIZE * 4];
+static uint32_t g_next_line = NO_LINES;  // the next one to take
+static uint32_t g_lines_done;
+
 static uint32_t g_head;       // the emulator's
 static uint32_t g_published;  // up to here the drawing side may read
 static uint32_t g_tail;       // the drawing side's
@@ -70,6 +81,30 @@ static uint32_t g_tail;       // the drawing side's
 static uint32_t g_sleeping = 1;
 static TaskHandle_t g_task;
 #endif
+
+// ---- Both sides ----------------------------------------------------------------
+
+static void convert_lines(void) {
+	uint32_t y;
+	while ((y = __atomic_fetch_add(&g_next_line, 1, __ATOMIC_ACQ_REL)) < (uint32_t)g_height) {
+		// Drawn? A 256-wide line in a 320-wide frame clears the end of the line
+		// before it, so the next line must be drawn too. (Never waits on the
+		// drawing side, which gets here after the last line.)
+		uint32_t end = g_line_end[y + 1 < (uint32_t)g_height ? y + 1 : y];
+		while ((int32_t)(__atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) - end) < 0) {
+		}
+		const uint32_t* in = (const uint32_t*)(g_index + y * 320);
+		uint32_t* out = (uint32_t*)(g_out + y * g_width);
+		for (int x = 0; x < g_width; x += 8, in += 2, out += 4) {
+			uint32_t a = in[0], b = in[1];
+			out[0] = g_left[a & 0xFF] | g_right[(a >> 8) & 0xFF];
+			out[1] = g_left[(a >> 16) & 0xFF] | g_right[a >> 24];
+			out[2] = g_left[b & 0xFF] | g_right[(b >> 8) & 0xFF];
+			out[3] = g_left[(b >> 16) & 0xFF] | g_right[b >> 24];
+		}
+		__atomic_fetch_add(&g_lines_done, 1, __ATOMIC_ACQ_REL);
+	}
+}
 
 // ---- The drawing side --------------------------------------------------------
 
@@ -91,6 +126,7 @@ static void replay(void) {
 				case CMD_VSRAM: t = take((uint32_t*)vdp_draw_vsram, t, VSRAM_WORDS); break;
 				case CMD_SAT: t = take(g_b->sat, t, SAT_WORDS); break;
 				case CMD_LINE: gwenesis_vdp_render_line(arg); break;
+				case CMD_CONVERT: convert_lines(); break;
 			}
 			__atomic_store_n(&g_tail, t, __ATOMIC_RELEASE);
 		}
@@ -137,6 +173,26 @@ static void push(int type, int arg, const void* data, uint32_t words) {
 	g_b->ring[h++ & RING_MASK] = CMD(type, arg);
 	for (uint32_t i = 0; i < words; i++) g_b->ring[h++ & RING_MASK] = src[i];
 	g_head = h;
+}
+
+// Lets both sides take lines, with the palette as it is now. Before: no line can
+// be taken, and none is being converted.
+static void start_converting(void) {
+	memcpy(g_pal, CRAM565, sizeof(g_pal));
+	for (int i = 0; i < CRAM_MAX_SIZE * 4; i++) {
+		g_left[i] = g_pal[i];
+		g_right[i] = (uint32_t)g_pal[i] << 16;
+	}
+	g_lines_done = 0;
+	__atomic_store_n(&g_next_line, 0, __ATOMIC_RELEASE);
+#ifdef ESP_PLATFORM
+	if (g_task) push(CMD_CONVERT, 0, NULL, 0);
+#endif
+}
+
+static void wait_lines(uint32_t n) {
+	while (__atomic_load_n(&g_lines_done, __ATOMIC_ACQUIRE) != n) {
+	}
 }
 
 bool rm_md_render_open(void) {
@@ -209,20 +265,22 @@ void rm_md_render_line(int y) {
 	}
 	push(CMD_LINE, y, NULL, 0);
 	g_line_end[y] = g_head;
+	if (y == g_height - 1) start_converting();
 	if (y % PUBLISH_LINES == PUBLISH_LINES - 1 || y == g_height - 1) publish();
 }
 
 // The whole picture is shown in the palette the frame ends with.
 void rm_md_render_finish(void) {
-	for (int y = 0; y < g_height; y++) {
-		// A 256-wide line in a 320-wide frame clears the end of the line before
-		// it, so the next line must be drawn too.
-		uint32_t end = g_line_end[y + 1 < g_height ? y + 1 : y];
-		while ((int32_t)(__atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) - end) < 0) {
-		}
-		const uint8_t* in = g_index + y * 320;
-		uint16_t* out = g_out + y * g_width;
-		for (int x = 0; x < g_width; x++) out[x] = CRAM565[in[x]];
+	if (memcmp(g_pal, CRAM565, sizeof(g_pal))) {  // changed since the last line: convert again
+		uint32_t taken = __atomic_exchange_n(&g_next_line, NO_LINES, __ATOMIC_ACQ_REL);
+		wait_lines(taken < (uint32_t)g_height ? taken : (uint32_t)g_height);
+		start_converting();
+		publish();
+	}
+	convert_lines();
+	wait_lines(g_height);
+	// The drawing side may still have to find that there's nothing left to take.
+	while (__atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) != g_head) {
 	}
 	sprite_overflow = vdp_draw_overflow;
 }

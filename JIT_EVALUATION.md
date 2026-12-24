@@ -12,7 +12,7 @@ this order:
 1. Build the snes and md cores with `-mno-save-restore` (done). Measured gain when
    every frame is drawn: 3–5 % on snes, 2–6 % on md.
 2. Draw md on the other CPU core (done). Measured gain when every frame is drawn:
-   4–6 ms, see [Drawing md on core 0](#drawing-md-on-core-0).
+   6–8 ms, see [Drawing md on core 0](#drawing-md-on-core-0).
 3. Make the SNES sprite sort (`S9xSetupOBJ`) cheaper.
 4. Draw snes on the other CPU core.
 
@@ -168,22 +168,23 @@ RAM, where less than 1 KB is left (see
 
 [rm_md_render.c](src/machines/md/rm_md_render.c) queues what changed in the video
 memory and registers before each line, and a task on core 0 draws from its own
-copies. Core 1 converts the lines to RGB565 at the end of the frame, behind the
-drawing, so the picture is shown without an extra frame of delay.
+copies. Both cores then convert the lines to RGB565, so the picture is shown without
+an extra frame of delay.
 
 Time on core 1 per frame, without the game loop, every frame drawn:
 
-| game | before | after |
-| --- | --- | --- |
-| Sonic & Knuckles | 18.3 ms | 13.6 ms |
-| Space Invaders '91 | 17.9 ms | 13.6 ms |
-| Thunder Force II | 15.9 ms | 11.1 ms |
-| Micro Machines 2 | 17.2 ms | 11.0 ms |
+| game | before | drawing on core 0 | and converting on both cores |
+| --- | --- | --- | --- |
+| Sonic & Knuckles | 18.3 ms | 13.6 ms | 12.4 ms |
+| Space Invaders '91 | 17.9 ms | 13.6 ms | 12.0 ms |
+| Thunder Force II | 15.9 ms | 11.1 ms | 9.5 ms |
+| Micro Machines 2 | 17.2 ms | 11.0 ms | 9.3 ms |
 
 Skipped frames take about 0.1 ms longer. All four games end in
 the same picture.
 
-Frames shown per second in the real game loop, one run of 10 seconds each:
+Frames shown per second in the real game loop, one run of 10 seconds each, core 1
+still converting alone:
 
 | game | before | after |
 | --- | --- | --- |
@@ -202,7 +203,7 @@ Frames shown per second in the real game loop, one run of 10 seconds each:
 - **Presenting itself is cheap for core 1.** It costs 0.7–1.4 ms per frame in a fixed
   scene, most of it for copying the frame to the staging buffer. Scaling with the PPA
   adds up to 0.4 ms, and the cache syncs of the frame buffer cost nothing measurable.
-- **The budget in the game loop** (Micro Machines 2, 16.7 ms available): 15.7 ms for
+- **The budget in the game loop** (Micro Machines 2, before the next two changes, 16.7 ms available): 15.7 ms for
   the drawn frame, about 1.3 ms for everything else in the step (sound, copying the
   frame, input), and 0.9 ms for the one-tick sleep after every step. That is 18 ms, so
   the loop falls behind and skips drawing some frames. Calculated from these
@@ -226,9 +227,26 @@ Frames shown per second in the real game loop, one run of 10 seconds each:
   mean little.
 - **Priority.** The drawing task runs below the presenter. Above it, Sonic showed
   37 frames per second instead of 50 (one run each).
-- **Converting on core 0 was tried** and was up to 1.7 ms faster on core 1, but core 0
-  then had too little time left: Sonic showed 43 frames per second instead of 50.
-- **Memory:** about 200 KB of PSRAM and 5 KB of internal RAM.
+- **Converting to RGB565 on both cores** (done). The loop on core 1 took 2.5 ms per
+  frame, about 0.9 ms of it for writing 140 KB to PSRAM. Each core now takes the next
+  line that nobody has. Core 0 starts right after the last line, during the vertical
+  blank, and is often done before core 1 reaches the end of its frame. The loop itself
+  converts 8 pixels at a time with two tables for the left and the right pixel of a
+  pair. If the palette changes after the last line, the picture is converted again.
+  All three ways alternating every 2 seconds in one run, 8 seconds each:
+
+  | game | time on core 1: before | new loop, core 1 only | both cores | shown: before | new loop, core 1 only | both cores |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Sonic & Knuckles | 2.52 ms | 2.14 ms | 0.78 ms | 55.0 | 59.5 | 57.6 |
+  | Space Invaders '91 | 2.45 ms | 2.06 ms | 0.02 ms | 57.5 | 59.8 | 59.9 |
+  | Thunder Force II | 2.50 ms | 2.09 ms | 0.20 ms | 47.5 | 48.5 | 50.8 |
+  | Micro Machines 2 | 2.51 ms | 2.08 ms | 0.02 ms | 45.0 | 46.1 | 49.2 |
+
+  The time includes waiting for core 0. The scenes differ between the columns, so a
+  frame or two mean little here too. The presenter skipped practically no frames.
+- **Converting on core 0 alone was tried** before that. Core 0 then had too little
+  time left: Sonic showed 43 frames per second instead of 50.
+- **Memory:** about 200 KB of PSRAM and 8 KB of internal RAM.
 
 ## How well each core would suit a JIT
 
