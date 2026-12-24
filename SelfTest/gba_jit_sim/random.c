@@ -610,8 +610,28 @@ static bool test_called(uint32_t test, unsigned kind, uint32_t code, uint32_t di
 	return false;
 }
 
-static int test_mixer(uint32_t first, uint32_t count) {
+// Natively only if the sample's end leads to IWRAM too
+static int test_mixer_exits(void) {
 	int failures = 0;
+	g_arm_mixer_native = true;
+	for (unsigned kind = 0; kind < 2; kind++) {
+		static const uint32_t targets[] = {0x03000000, 0x03007FFC, 0x03008000, 0x02FFFFFC, 0x02000000, 0x04000000};
+		for (unsigned i = 0; i < sizeof(targets) / 4; i++) {
+			uint32_t code = 0x03002000, at = code + s_loops[kind].ble * 4;
+			memcpy(host(code), s_loops[kind].code, s_loops[kind].words * 4);
+			*host(at) = 0xDA000000 | ((targets[i] - at - 8) >> 2 & 0xFFFFFF);
+			bool found = ARMMixerFind(gba->memory.iwram, code - 0x03000000) != ARM_MIXER_NONE;
+			if (found == i < 2) continue;
+			failures++;
+			printf("mixer: %s, sample's end at %08lx: %s\n", s_loops[kind].name, (unsigned long)targets[i],
+			       found ? "native" : "not native");
+		}
+	}
+	return failures;
+}
+
+static int test_mixer(uint32_t first, uint32_t count) {
+	int failures = test_mixer_exits();
 	unsigned long events = 0;
 	ARMJitDeinit(); // the loops only
 	GBAAdjustWaitstates(gba, 0x4317);
@@ -625,8 +645,10 @@ static int test_mixer(uint32_t first, uint32_t count) {
 		start[0] = (uint32_t)(int8_t)any32();
 		start[1] = (uint32_t)(int8_t)any32();
 		start[2] = one_in(3) ? below(300) : 100000; // samples left
-		static const uint32_t samples[6] = {0x08012345, 0x08012345, 0x08012345, 0x0801FF80, 0x02012345, 0x03004001};
-		start[3] = samples[below(6)] + below(5);
+		// The last one goes on into a region with more wait states
+		static const uint32_t samples[7] = {0x08012345, 0x08012345, 0x08012345, 0x0801FF80,
+		                                    0x02012345, 0x03004001, 0x0BFFFFF0};
+		start[3] = samples[below(7)] + below(5);
 		start[4] = one_in(5) ? below(0x400000) : below(0x1800000); // pitch
 		start[5] = !one_in(20) ? 0x03003000 : one_in(2) ? 0x03007F00 : 0x02003000;
 		start[8] = 4 * (1 + below(60));

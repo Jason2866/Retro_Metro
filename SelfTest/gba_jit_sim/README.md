@@ -37,7 +37,7 @@ cache (`stress`), so that hot blocks and ROM pages are thrown out often.
 
 If a random test fails, `--first <its number> --programs 1` repeats it. For a
 game the first frames that differ and the words of the save state are printed.
-If a program never ends, `RVLIMIT=<n> build/rvsim ...` stops it after n
+If a program never ends, `RVLIMIT=<n> SelfTest/gba_jit_sim/build/rvsim ...` stops it after n
 instructions and shows where it was.
 
 To see whether the tests notice anything, five faults were put in on purpose: a

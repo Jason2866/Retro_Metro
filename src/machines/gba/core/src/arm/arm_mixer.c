@@ -92,7 +92,7 @@ static const uint32_t s_stereo[] = {
 	0x0A000007, // beq (adds r5)
 	0xE3CEE5FE, // bic lr, lr, #0x3F800000
 	0xE0522009, // subs r2, r2, r9
-	0xDA000000, // ble (sample ended): anywhere
+	0xDA000000, // ble (sample ended): anywhere in IWRAM
 	0xE2599001, // subs r9, r9, #1
 	0x00800001, // addeq r0, r0, r1
 	0x11B300D9, // ldrsbne r0, [r3, r9]!
@@ -157,6 +157,11 @@ static bool mix_matches(const uint32_t* guest, unsigned loop) {
 	return !store2 || !((guest[1] ^ guest[store2]) & 0xFFFu);
 }
 
+// Where the loop goes at the sample's end, as an offset in IWRAM like `loop`
+static uint32_t mix_ble_target(uint32_t loop, unsigned kind, uint32_t ble) {
+	return loop + (s_loops[kind].ble + 2) * WORD_SIZE_ARM + (uint32_t)((int32_t)(ble << 8) >> 6);
+}
+
 unsigned ARMMixerEntry(unsigned at) {
 	return at & 1 ? 0 : s_loops[(at - 1) / 2].inner * 4u;
 }
@@ -175,6 +180,12 @@ unsigned ARMMixerFind(const uint32_t* iwram, uint32_t offset) {
 		if (iwram[offset >> 2] != s_loops[loop].code[entry / 4] || offset < entry ||
 		    offset - entry + s_loops[loop].words * 4u > GBA_SIZE_IWRAM ||
 		    !mix_matches(&iwram[(offset - entry) >> 2], loop)) {
+			continue;
+		}
+		// ARMMixerRun() doesn't change the region that code comes from
+		if (s_loops[loop].ble &&
+		    mix_ble_target(offset - entry, loop, iwram[((offset - entry) >> 2) + s_loops[loop].ble]) >=
+		        GBA_SIZE_IWRAM) {
 			continue;
 		}
 		static uint32_t s_reported[COUNT(s_loops)];
@@ -278,7 +289,11 @@ IRAM_ATTR bool ARMMixerRun(struct ARMCore* cpu, unsigned at) {
 		.store32 = mix_store32,
 	};
 	unsigned kind = (at - 1) / 2;
-	c.margin = s_loops[kind].cycles + 2u * (uint8_t)gba->memory.waitstatesNonseq16[(uint32_t)cpu->gprs[3] >> 24 & 15];
+	// The samples may go on into the next region, where a load can take longer
+	unsigned region = (uint32_t)cpu->gprs[3] >> 24;
+	uint8_t wait = (uint8_t)gba->memory.waitstatesNonseq16[region & 15];
+	uint8_t nextWait = (uint8_t)gba->memory.waitstatesNonseq16[(region + 1) & 15];
+	c.margin = s_loops[kind].cycles + 2u * (wait > nextWait ? wait : nextWait);
 	if ((uint32_t)cpu->gprs[5] >> 24 != GBA_REGION_IWRAM) {
 		c.margin += 4u * (uint8_t)gba->memory.waitstatesNonseq32[(uint32_t)cpu->gprs[5] >> 24 & 15];
 	}
@@ -307,7 +322,7 @@ IRAM_ATTR bool ARMMixerRun(struct ARMCore* cpu, unsigned at) {
 			break;
 		case MIXER_EXIT_EB8:
 			mix_flags_sub(cpu, (int32_t)((uint32_t)cpu->gprs[2] + (uint32_t)cpu->gprs[9]), cpu->gprs[9]);
-			pc = loop + (s_loops[kind].ble + 2) * WORD_SIZE_ARM + (uint32_t)((int32_t)(ble << 8) >> 6);
+			pc = mix_ble_target(loop, kind, ble);
 			break;
 		case MIXER_EXIT_34:
 			mix_flags_sub(cpu, (int32_t)((uint32_t)cpu->gprs[8] + 4u), 4);

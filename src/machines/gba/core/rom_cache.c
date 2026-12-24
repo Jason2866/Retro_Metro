@@ -95,7 +95,13 @@ static uint32_t find_slot(uint32_t page_idx, bool* ready) {
 	uint32_t state = ahead_take(page_idx);
 	*ready = state == AHEAD_READY;
 	if (state != AHEAD_NONE) {
-		// If the reader is at it, both write the same there
+		// If the reader is at it, let it finish its part: should the card fail
+		// one of the two, that must not end up over what the other has read
+		while (state == AHEAD_READING && atomic_load(&s_ahead_slot) == page_idx + 1) {
+#ifdef ESP_PLATFORM
+			vTaskDelay(1);
+#endif
+		}
 		return page_idx + 1;
 	}
 	for (;;) {

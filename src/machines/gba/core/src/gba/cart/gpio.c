@@ -11,6 +11,9 @@
 #include <mgba-util/formatting.h>
 #include <mgba-util/hash.h>
 #include <mgba-util/memory.h>
+#ifndef MGBA_DISABLE_BLOCKCACHE
+#include "arm/arm_blockcache.h"
+#endif
 
 mLOG_DEFINE_CATEGORY(GBA_HW, "GBA Pak Hardware", "gba.hardware");
 
@@ -514,6 +517,8 @@ void GBAHardwareDeserialize(struct GBACartridgeHardware* hw, const struct GBASer
 
 	if ((hw->devices & HW_GPIO) && hw->gpioBase) {
 		// TODO: This needs to update the pristine state somehow
+		uint16_t before[3];
+		memcpy(before, hw->gpioBase, sizeof(before));
 		if (hw->readWrite) {
 			STORE_16(hw->pinState, 0, hw->gpioBase);
 			STORE_16(hw->direction, 2, hw->gpioBase);
@@ -523,6 +528,11 @@ void GBAHardwareDeserialize(struct GBACartridgeHardware* hw, const struct GBASer
 			hw->gpioBase[1] = 0;
 			hw->gpioBase[2] = 0;
 		}
+#ifndef MGBA_DISABLE_BLOCKCACHE
+		if (memcmp(before, hw->gpioBase, sizeof(before))) {
+			ARMBlockCacheFlush(); // blocks are kept over a state, and these bytes are in the ROM
+		}
+#endif
 	}
 
 	hw->rtc.sioOutput = GBASerializedHWFlags3GetRtcSioOutput(state->hw.flags3);

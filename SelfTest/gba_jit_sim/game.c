@@ -57,7 +57,10 @@ int main(int argc, char** argv) {
 	// In the firmware's order: the JIT takes its memory first
 #ifdef MGBA_JIT
 	g_arm_mixer_native = translate;
-	if (translate) ARMJitInit();
+	if (translate && !ARMJitInit()) {
+		puts("no memory for the JIT");
+		return 2;
+	}
 #endif
 	if (!rom_cache_init(argv[0], ROM_CACHE_BYTES)) {
 		puts("can't load the game");

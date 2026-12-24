@@ -48,7 +48,11 @@ int main(int argc, char** argv) {
 		static const uint32_t slots[3] = {PAGES + 1, 7, 40}; // all of the ROM, little, some
 		if (!rom_cache_init(argv[1], slots[round % 3] * ROM_CACHE_PAGE_SIZE)) return 2;
 		pthread_t thread;
-		pthread_create(&thread, NULL, reader, NULL);
+		if (pthread_create(&thread, NULL, reader, NULL)) {
+			puts("ROM cache: no second thread");
+			rom_cache_deinit();
+			return 2;
+		}
 		uint32_t exec = 0;
 		const uint8_t* exec_page = rom_cache_page_for_addr(0);
 		for (int i = 20 + rand() % 300; i; i--, accesses++) {
@@ -67,7 +71,10 @@ int main(int argc, char** argv) {
 			}
 		}
 		if (round & 1) atomic_store(&s_ahead_stop, true); // sometimes in the middle
-		pthread_join(thread, NULL);
+		if (pthread_join(thread, NULL)) {
+			puts("ROM cache: the second thread can't be joined");
+			return 2; // it may still use the cache
+		}
 		misses += s_cache.miss_count;
 		rom_cache_deinit();
 	}

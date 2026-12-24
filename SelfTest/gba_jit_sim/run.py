@@ -71,8 +71,8 @@ def build(gcc, variant, main, pool):
 
 def interpret(sim, elf, rom, seed, args):
     """The reference. It takes longest, so it is kept as long as nothing in it changes."""
-    key = hashlib.sha256(repr((os.path.abspath(rom), os.path.getmtime(rom), args.frames, seed, args.every)).encode())
-    for path in (sim, elf):
+    key = hashlib.sha256(repr((args.frames, seed, args.every)).encode())
+    for path in (sim, elf, rom):
         with open(path, "rb") as f:
             key.update(f.read())
     kept = os.path.join(BUILD, "interpreter", key.hexdigest() + ".txt")
@@ -142,7 +142,9 @@ def main():
     threads = os.path.join(BUILD, "rom_cache_threads")
     sanitize = ["-fsanitize=address,undefined", "-fno-sanitize-recover=all"]
     source = HERE + "/rom_cache_threads.c"
-    if not os.path.exists(threads) or os.path.getmtime(threads) < newest([source, CORE + "/rom_cache.c", CORE + "/rom_cache.h"]):
+    needs = [source, CORE + "/rom_cache.c", CORE + "/rom_cache.h", __file__]
+    needs += glob.glob(HERE + "/include/**/*.h", recursive=True)
+    if not os.path.exists(threads) or os.path.getmtime(threads) < newest(needs):
         cc = [os.environ.get("CC", "cc"), "-O1", "-g", "-w", "-pthread", *sanitize, "-I", HERE + "/include", "-I", CORE]
         check(run([*cc, "-o", threads, source]), "rom_cache_threads.c")
 
