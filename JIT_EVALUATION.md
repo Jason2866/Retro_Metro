@@ -1,0 +1,209 @@
+# Is a JIT worth it for the other emulator cores?
+
+The GBA core translates guest code to RISC-V
+([GBA_PERFORMANCE.md](GBA_PERFORMANCE.md)). This page looks at whether the other
+cores should get the same.
+
+**Recommendation: no.** Of the cores measured, only the Genesis / Mega Drive (md)
+and the Super Nintendo (snes) clearly fall short of 60 shown frames per second,
+and there drawing is what takes the time, not the guest CPU. Do this instead, in
+this order:
+
+1. Build the snes and md cores with `-mno-save-restore`. Measured gain: 3–5 % on
+   snes, 2–3 % on md when every frame is drawn.
+2. Draw md on the other CPU core, as the GBA core does.
+3. Make the SNES sprite sort (`S9xSetupOBJ`) cheaper.
+4. Draw snes on the other CPU core.
+
+Only step 1 has been tried. None of it is in the firmware yet.
+
+## How it was measured
+
+Firmware v0.3.0 (0262257), ESP32-P4 Function EV Board, chip rev v1.0, 360 MHz,
+PSRAM at 200 MHz, 256 KB L2 cache, 2026-12-24.
+
+- **Frame times.** Each game ran on the game task (core 1, priority 5) without
+  the game loop: 1500 frames with scripted random buttons to get into the game,
+  then 600 measured frames. For snes, md and arcade a random half of those frames
+  was drawn and the other half skipped (`skip_video`), so both times come from
+  the same scene. Times include producing the sound, but not presenting the
+  picture.
+- **Shares.** A sampling profiler (every 97 µs) over the next 300 frames, all
+  drawn. Samples were assigned to CPU, graphics or sound by source file.
+- **Real game loop.** Four games each of snes and md, 10 seconds each, with
+  presenting and catch-up as in normal play.
+
+Limits:
+
+- Few games per system, and some were in menus or on nearly still screens
+  (Axelay, Gunstar Heroes, Thunder Force II). Heavier scenes surely exist.
+- The card had no PC Engine, Master System or Game Gear games, so those cores
+  were not measured.
+- The benchmark code was temporary and is not in the repository.
+
+## Results
+
+A frame lasts 16.5 to 17.4 ms, depending on the system.
+
+| core (games) | ms/frame, drawn | ms/frame, skipped | main CPU | graphics | sound and sound CPU |
+| --- | --- | --- | --- | --- | --- |
+| snes (7) | 16.1–37.2 | 5.3–8.8 | 9–19 % | 43–67 % | 4–15 % |
+| md (5) | 13.1–21.4 | 7.7–11.1 | 15–22 % | 38–49 % | 27–36 %, of it Z80 9–16 % |
+| arcade (6) | 6.4–15.9 | 5.7–15.0 | 20–31 % | 22–38 % | 1–11 % |
+| a2600 (4) | 7.2–10.2 | no skipping | 27–38 % | 43–53 % | under 1 % |
+| nes (3) | 6.3–6.9 | no skipping | 26–28 % | 63–65 % | 3–8 % |
+| gb (3) | 3.2–5.0 | no skipping | 21–43 % | 40–60 % | 5–7 % |
+| pce | not measured | | | | |
+| sms, Game Gear | not measured | | | | |
+
+The shares don't add up to 100 %: `memcpy`, the compiler's register save/restore
+helpers, bus code and samples that couldn't be assigned are left out. For arcade,
+"main CPU" is all emulated CPUs together.
+
+For pce there are only old figures from the former DEVNOTES (11.6 and 16.2 ms per
+frame, with two older toolchains). They don't compare with the ones here.
+
+### In the real game loop
+
+| game | emulated frames/s | shown frames/s |
+| --- | --- | --- |
+| Super Mario World (snes) | 60.1 | 41.2 |
+| Super Mario Kart (snes) | 59.9 | 30.2 |
+| Street Fighter II (snes) | 60.0 | 48.6 |
+| Kirby Super Star (snes, SA-1) | 57.4 | 33.7 |
+| Sonic & Knuckles + Sonic (md) | 59.8 | 21.3 |
+| Space Invaders '91 (md) | 60.0 | 52.9 |
+| Micro Machines 2 (md) | 59.9 | 25.9 |
+| Thunder Force II (md) | 59.9 | 23.7 |
+
+So these games run at the right speed, except for small drops in Kirby, but show
+only part of their frames. That is what is left to improve.
+
+nes, gb and a2600 have time to spare. Donkey Kong (15.9 of 16.5 ms) and
+BurgerTime (15.7 of 17.4 ms) are close to the limit. The arcade games were not
+run in the real game loop.
+
+## What a JIT would gain
+
+Assuming the main CPU's emulation gets 2.5 times as fast. That factor is a guess,
+not a measurement.
+
+| game | now, drawn | main CPU | with a JIT |
+| --- | --- | --- | --- |
+| Super Mario Kart (snes) | 37.2 ms | 13 % | about 34 ms |
+| Street Fighter II (snes) | 26.3 ms | 14 % | about 24 ms |
+| Micro Machines 2 (md) | 21.4 ms | 22 % | about 18.6 ms |
+| Sonic & Knuckles + Sonic (md) | 18.7 ms | 18 % | about 16.7 ms |
+
+None of these gets clearly below the frame time, before presenting is even
+counted. Even an infinitely fast 65816 would leave Super Mario Kart above 32 ms.
+
+## Options by benefit and effort
+
+Only the first row is measured. The other gains are upper limits taken from the
+profile, for the game core's time per drawn frame.
+
+| # | option | gain | effort | do it? |
+| --- | --- | --- | --- | --- |
+| 1 | `-mno-save-restore` for snes and md | **measured**, see below | a few lines of CMake | **yes, first** |
+| 2 | md: draw on core 0, including the conversion to RGB565 | up to 5–10 ms (the conversion alone about 2 ms) | medium | **yes** |
+| 3 | snes: cheaper sprite sort (`S9xSetupOBJ`) | up to 27 % of the time in Super Mario Kart, 12 % in Street Fighter II, 3 % in Super Mario World | low to medium | **yes** |
+| 4 | snes: draw on core 0 | up to 10–28 ms | high | **yes, after md** |
+| 5 | arcade: don't draw skipped frames | up to about a third of a skipped frame | low to medium | if needed |
+| 6 | md: YM2612 on core 0 | up to about 3 ms | medium | look at it later |
+| 7 | JIT for the 68000 | about 2–3 ms | very high | no; measure again after 1, 2 and 6 |
+| 8 | JIT for the 65816 | about 1.5–3 ms | very high | no |
+| 9 | JIT for the Z80, 6502, SM83 or HuC6280 | not needed where measured | high | no |
+
+Notes:
+
+- **2 and 4:** the time doesn't disappear, it moves to core 0, which also presents
+  the picture and runs USB and Wi-Fi. In snes, drawing can take longer than a
+  frame, so core 0 may become the limit and frames would still be dropped. The
+  renderer needs its own copy of video memory and registers, or a queue of
+  writes, as in the GBA core's
+  [thread-renderer.c](src/machines/gba/core/src/gba/renderers/thread-renderer.c).
+- **3:** the sort goes through all 128 sprites, and games that change sprites
+  during the picture trigger it many times per drawn frame.
+- **5:** skipped arcade frames take only about 1 ms less than drawn ones, because
+  the machines render their lines anyway.
+- **6:** the emulated CPUs read the chip's timers and status, so those have to
+  stay exact on their side.
+
+### `-mno-save-restore`, measured
+
+The firmware is built with `-msave-restore`, which saves space but calls a helper
+at the start and end of many functions. The GBA core already turns it off in
+[RetroMetro/CMakeLists.txt](RetroMetro/CMakeLists.txt). Same games and same
+buttons, ms per frame:
+
+| game | drawn: before → after | skipped: before → after |
+| --- | --- | --- |
+| Super Mario World (snes) | 19.42 → 18.45 | 5.34 → 4.48 |
+| Super Mario Kart (snes) | 37.16 → 35.92 | 8.84 → 7.65 |
+| Street Fighter II (snes) | 26.29 → 25.29 | 6.60 → 5.79 |
+| Sonic & Knuckles + Sonic (md) | 18.70 → 18.12 | 9.90 → 9.46 |
+| Space Invaders '91 (md) | 18.19 → 17.75 | 9.78 → 9.44 |
+| Micro Machines 2 (md) | 21.43 → 20.85 | 11.05 → 10.57 |
+
+The helpers also take 4–8 % of the samples in gb, 4–6 % in a2600 and 3–7 % in
+arcade. The flag was not tried there. nes and gb have their CPU loop in internal
+RAM, where less than 1 KB is left (see
+[Constraints](GBA_PERFORMANCE.md#constraints)), so larger code may not fit.
+
+## How well each core would suit a JIT
+
+From reading the code.
+
+| core | timing | banking and self-modifying code | flags |
+| --- | --- | --- | --- |
+| md | good: the 68000 runs a scanline at a time | no ROM banking in this core; code in RAM is possible | X, N, Z, V, C: manageable |
+| snes | poor: the sound CPU and events are checked after every instruction, and cycles depend on the memory region | banked, and code in RAM is possible | register width changes at run time (M and X), and decimal mode |
+| nes | fair: several short slices per scanline | many mappers | simple |
+| gb | fair: timer, LCD and sound advance closely with the CPU | ROM banking; code in RAM is common | half-carry needed for `DAA` |
+| sms | fair: a scanline at a time, but the counters are read in mid-slice | banked; code in RAM is possible | many (Z80) |
+| pce | good: a scanline at a time | banked through the MMRs | simple, plus the T flag |
+| a2600 | poor: every bus access moves the clock | bank switches triggered by accesses | simple |
+| arcade | differs per game, often several CPUs | mostly fixed ROM | differs per CPU |
+
+## What could be reused from the GBA JIT
+
+- **As it is:** the RISC-V encoder with 16-bit instructions and the cache
+  handling, about 300 of the 2650 lines of code in
+  [arm_jit.c](src/machines/gba/core/src/arm/arm_jit.c), and the simulator
+  [rvsim.c](SelfTest/gba_jit_sim/rvsim.c).
+- **As a model:** the block table in PSRAM, linking blocks, page generations for
+  code in RAM, going on in the middle of a block after an event, and the random
+  tests against the interpreter.
+- **New for every CPU:** decoding, code generation, memory access and cycle
+  counting. That is most of the work.
+
+## Licenses
+
+As recorded in [REUSE.toml](REUSE.toml) and each core's `VENDORED.md`. This is not
+legal advice.
+
+| core | license |
+| --- | --- |
+| md | GPL-3.0-or-later; Musashi 68000 and Fayzullin Z80: **non-commercial only**; YM2612: GPL-2.0-or-later |
+| snes | Snes9x license, **non-commercial only**; MSU-1 files: GPL-3.0-or-later |
+| nes, gb, pce, a2600 | GPL-2.0-only |
+| sms | GPL-2.0-or-later, with an MIT Z80 |
+| arcade | CPU cores MIT, the MCS-48 BSD-3-Clause |
+| gba (source of the JIT) | MPL-2.0 |
+
+Moving JIT code from the MPL-2.0 GBA core into one of these needs a license check
+first, above all for the GPL-2.0-only and the non-commercial ones.
+
+## When to look at this again
+
+- After options 1, 2 and 6, if the 68000 has become the largest part of md's frame
+  time.
+- If pce or sms games turn out to be too slow. Measure those first.
+
+## Found along the way
+
+*Zou! Zou! Zou! Rescue Daisakusen (Japan)* (md) crashed the board with a load
+access fault in `m68ki_read_imm_16()`: the emulated 68000 fetched an instruction
+from outside the ROM buffer. It happened once, with random buttons. The cause is
+not known yet.
