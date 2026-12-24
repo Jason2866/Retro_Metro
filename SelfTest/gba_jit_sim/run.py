@@ -120,6 +120,7 @@ def main():
     p.add_argument("rom", nargs="*", help="GBA games or folders with them; not needed for the random tests")
     p.add_argument("--programs", type=int, default=500, help="random programs (default: %(default)s)")
     p.add_argument("--mixer", type=int, default=600, help="random mixer cases (default: %(default)s)")
+    p.add_argument("--gpio", type=int, default=70, help="cases of code in the GPIO port (default: %(default)s)")
     p.add_argument("--first", type=int, default=0, help="number of the first random one, for others or to repeat one")
     p.add_argument("--frames", type=int, default=300, help="frames of each game (default: %(default)s)")
     p.add_argument("--every", type=int, default=10, help="compare every so many frames (default: %(default)s)")
@@ -155,7 +156,7 @@ def main():
         print("built", flush=True)
 
         jobs = []
-        for kind, count in (("cpu", args.programs), ("jumps", args.programs), ("mixer", args.mixer)):
+        for kind, count in (("cpu", args.programs), ("jumps", args.programs), ("mixer", args.mixer), ("gpio", args.gpio)):
             step = max(1, -(-count // JOBS))
             for first in range(args.first, args.first + count, step):
                 n = min(step, args.first + count - first)

@@ -14,6 +14,8 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/idf_additions.h"
 #include "freertos/task.h"
+#else
+#include <sched.h>
 #endif
 
 static const char* TAG = "rom_cache";
@@ -51,6 +53,15 @@ static _Atomic bool s_ahead_done;
 // Takes a page's state away from the reader. The state it had.
 static uint32_t ahead_take(uint32_t page_idx) {
 	return atomic_exchange(&s_ahead[page_idx], AHEAD_NONE);
+}
+
+// Lets the reader go on, while the game waits for it
+static void ahead_wait(void) {
+#ifdef ESP_PLATFORM
+	vTaskDelay(1);
+#else
+	sched_yield();
+#endif
 }
 
 static uint32_t evict_lru_slot(void) {
@@ -98,9 +109,7 @@ static uint32_t find_slot(uint32_t page_idx, bool* ready) {
 		// If the reader is at it, let it finish its part: should the card fail
 		// one of the two, that must not end up over what the other has read
 		while (state == AHEAD_READING && atomic_load(&s_ahead_slot) == page_idx + 1) {
-#ifdef ESP_PLATFORM
-			vTaskDelay(1);
-#endif
+			ahead_wait();
 		}
 		return page_idx + 1;
 	}
@@ -112,9 +121,7 @@ static uint32_t find_slot(uint32_t page_idx, bool* ready) {
 		if (atomic_load(&s_ahead_slot) != slot) {
 			return slot;
 		}
-#ifdef ESP_PLATFORM
-		vTaskDelay(1); // it sees that nobody wants the page any more
-#endif
+		ahead_wait(); // it sees that nobody wants the page any more
 	}
 }
 

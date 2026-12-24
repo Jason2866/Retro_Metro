@@ -257,6 +257,14 @@ static inline bool bc_is_cacheable_region(uint32_t region) {
 	       (region >= GBA_REGION_ROM0 && region <= GBA_REGION_ROM2_EX);
 }
 
+// The GPIO port is in the ROM and changes all the time, with every bit that a game
+// gets from the cartridge's clock. Too often to drop blocks for it: instructions
+// from there are never kept, the interpreter runs them.
+static inline bool bc_is_gpio(uint32_t pc, uint32_t step) {
+	uint32_t offset = pc & (GBA_SIZE_ROM0 - 1);
+	return pc >> 24 >= GBA_REGION_ROM0 && offset + step > GPIO_REG_DATA && offset < GPIO_REG_CONTROL + 2u;
+}
+
 static inline bool bc_is_wram_region(uint32_t region) {
 	return region == GBA_REGION_EWRAM || region == GBA_REGION_IWRAM;
 }
@@ -523,7 +531,8 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
                                                                                     uint32_t start_pc,
                                                                                     enum ExecutionMode mode, uint32_t plain) {
 	uint32_t region = start_pc >> 24;
-	if (!bc_is_cacheable_region(region)) {
+	uint32_t step = (mode == MODE_THUMB) ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
+	if (!bc_is_cacheable_region(region) || bc_is_gpio(start_pc, step)) {
 		return NULL;
 	}
 
@@ -618,7 +627,6 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
 #endif
 
 	uint16_t offset = (uint16_t)s_bc.pool_used;
-	uint32_t step = (mode == MODE_THUMB) ? WORD_SIZE_THUMB : WORD_SIZE_ARM;
 	uint32_t active_mask = cpu->memory.activeMask;
 	uint32_t count = 0;
 	uint32_t raw_insns = 0;
@@ -629,7 +637,7 @@ static BC_BUILD __attribute__((noinline)) const ARMBlockHeader* bc_build_block(s
 
 	for (uint32_t i = 0; i < BC_MAX_BLOCK_LEN; ++i) {
 		uint32_t cur_pc = start_pc + i * step;
-		if ((cur_pc >> 24) != region) {
+		if ((cur_pc >> 24) != region || bc_is_gpio(cur_pc, step)) {
 			break;
 		}
 		if (((cur_pc ^ start_pc) & ~active_mask) != 0) {

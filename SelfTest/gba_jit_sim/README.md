@@ -28,6 +28,7 @@ for other buttons in the games `--seed`.
 | `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
 | `jumps`: pieces of code in four ROM pages, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed; then again with other code in some of the RAM, as after loading a state | the same as `cpu` |
 | `mixer`: the three mixer loops with random pitch, volume, addresses and event times, alone and called from translated code | registers, flags, time and RAM, native against interpreted |
+| `gpio`: a loop through the instructions that the GPIO port's registers happen to be, which it changes each time | registers, flags and time at every event, against single steps of the interpreter |
 | ROM cache: a second thread reads pages ahead while others are used, with room for all, some or few of them; on this computer, not in the simulator | the contents of the pages, no access outside of memory |
 | games with random buttons, no BIOS file; states are loaded four times and the game is reset once | save state, picture and all sound, every 10 frames |
 

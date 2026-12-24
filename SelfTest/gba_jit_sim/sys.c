@@ -82,3 +82,8 @@ void start_c(int argc, char** argv) {
 	exit(main(argc, argv));
 }
 asm(".globl _start\n_start:\n.option push\n.option norelax\nla gp, __global_pointer$\n.option pop\nj start_c\n");
+
+// There is only one thread
+int sched_yield(void) {
+	return 0;
+}

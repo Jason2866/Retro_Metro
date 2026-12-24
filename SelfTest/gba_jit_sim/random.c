@@ -2,7 +2,7 @@
 // values. Each runs twice: in the interpreter, then translated or natively.
 // Registers, flags and time have to be the same at every event, and the RAM at
 // the end.
-// Arguments: cpu first count | jumps first count | mixer first count
+// Arguments: cpu first count | jumps first count | mixer first count | gpio first count
 #include <malloc.h>
 #include <mgba-util/vfs.h>
 #include <mgba/core/core.h>
@@ -698,9 +698,99 @@ static int test_mixer(uint32_t first, uint32_t count) {
 
 static void no_log(struct mLogger* logger, int category, enum mLogLevel level, const char* format, va_list args) {}
 
+// ---- code in the GPIO port ----
+
+// The port's three registers are readable in the ROM, and small numbers are Thumb
+// instructions: this loop runs through them and changes the first one each time.
+// Against single steps, as the interpreter with blocks could be wrong as well.
+static int test_gpio(uint32_t first, uint32_t count) {
+	static const uint16_t loop[] = {
+		0x3001, // 080000be: add r0, #1
+		0x3103, // add r1, #3
+		0x3205, // add r2, #5
+		0,      // 080000c4, data: mov r0-r3, r0 or r1
+		0,      // direction: mov r7, r1
+		0,      // control: mov r1, r0
+		0x1880, // add r0, r0, r2
+		0x4059, // eor r1, r3
+		0x1864, // add r4, r4, r1
+		0x260B, // mov r6, #11
+		0x4026, // and r6, r4
+		0x802E, // strh r6, [r5]
+		0xE7F2, // b 080000be
+	};
+	enum { LOOP = 0x080000BE };
+	int failures = 0;
+	unsigned long events = 0;
+	uint16_t before[sizeof(loop) / 2];
+	uint16_t* at = (uint16_t*)rom + (LOOP & 0xFFFFFF) / 2;
+	struct GBACartridgeHardware* hw = &gba->memory.hw;
+	uint32_t devices = hw->devices;
+	memcpy(before, at, sizeof(before));
+	for (uint32_t test = first; test < first + count && failures < MAX_FAILURES; test++) {
+		seed(test, 9);
+		uint32_t start[8];
+		for (int i = 0; i < 8; i++) start[i] = any32();
+		start[5] = 0x080000C4;
+		unsigned ref_events = 0;
+		for (int translated = 0; translated < 2; translated++) {
+			if (!translated) {
+				ARMJitDeinit();
+			} else if (!ARMJitInit()) {
+				puts("no memory for the JIT");
+				return 1;
+			}
+			GBAAdjustWaitstates(gba, 0x4317);
+			memcpy(at, loop, sizeof(loop));
+			GBAHardwareClear(hw);
+			hw->devices = HW_LIGHT_SENSOR;
+			GBAHardwareGPIOWrite(hw, GPIO_REG_DIRECTION, 15);
+			GBAHardwareGPIOWrite(hw, GPIO_REG_CONTROL, 1);
+			ARMBlockCacheFlush();
+			memset(cpu->gprs, 0, sizeof(cpu->gprs));
+			memcpy(cpu->gprs, start, sizeof(start));
+			start_cpu(LOOP);
+			cpu->cpsr.t = 1;
+			cpu->executionMode = MODE_THUMB;
+			cpu->gprs[ARM_PC] = LOOP;
+			ThumbWritePC(cpu);
+			cpu->cycles = 0;
+			cpu->nextEvent = s_run.due = 37;
+			s_run.random = test * 2 + 1;
+			s_run.interval = 0;
+			s_run.time_left = 40000;
+			s_run.program = LOOP;
+			s_run.bytes = sizeof(loop) + 4;
+			while (!s_run.stopped) {
+				if (translated) {
+					ARMRunLoop(cpu);
+				} else {
+					ARMRun(cpu);
+				}
+			}
+			if (!translated) {
+				ref_events = s_events;
+				memcpy(s_ref, s_log, sizeof(s_ref));
+			}
+		}
+		events += s_events;
+		unsigned same = 0;
+		while (same < s_events && same < ref_events && !memcmp(s_log[same], s_ref[same], 18 * 4)) same++;
+		if (same == s_events && same == ref_events && same > 50) continue;
+		failures++;
+		printf("gpio %lu: event %u of %u (interpreter: %u)\n", (unsigned long)test, same, s_events, ref_events);
+		if (same < s_events && same < ref_events) print_differences(s_ref[same], s_log[same], 18);
+	}
+	memcpy(at, before, sizeof(before));
+	hw->devices = devices;
+	printf("gpio %lu to %lu: %d wrong, %lu events compared\n", (unsigned long)first, (unsigned long)(first + count - 1),
+	       failures, events);
+	return failures;
+}
+
 int main(int argc, char** argv) {
 	if (argc < 3) {
-		puts("arguments: cpu first count | jumps first count | mixer first count");
+		puts("arguments: cpu first count | jumps first count | mixer first count | gpio first count");
 		return 2;
 	}
 	static struct mLogger logger = {.log = no_log};
@@ -728,6 +818,8 @@ int main(int argc, char** argv) {
 	cpu->irqh.swi16 = on_swi;
 	cpu->irqh.swi32 = on_swi;
 	s_jumps = !strcmp(argv[0], "jumps");
-	int (*test)(uint32_t, uint32_t) = strcmp(argv[0], "mixer") ? test_cpu : test_mixer;
+	int (*test)(uint32_t, uint32_t) = test_cpu;
+	if (!strcmp(argv[0], "mixer")) test = test_mixer;
+	if (!strcmp(argv[0], "gpio")) test = test_gpio;
 	return test((uint32_t)atoi(argv[1]), (uint32_t)atoi(argv[2])) ? 1 : 0;
 }
