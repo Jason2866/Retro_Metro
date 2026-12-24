@@ -9,13 +9,14 @@ and the Super Nintendo (snes) clearly fall short of 60 shown frames per second,
 and there drawing is what takes the time, not the guest CPU. Do this instead, in
 this order:
 
-1. Build the snes and md cores with `-mno-save-restore`. Measured gain: 3–5 % on
-   snes, 2–3 % on md when every frame is drawn.
+1. Build the snes and md cores with `-mno-save-restore` (done). Measured gain when
+   every frame is drawn: 3–5 % on snes, 2–6 % on md.
 2. Draw md on the other CPU core, as the GBA core does.
 3. Make the SNES sprite sort (`S9xSetupOBJ`) cheaper.
 4. Draw snes on the other CPU core.
 
-Only step 1 has been tried. None of it is in the firmware yet.
+Step 1 is in the firmware. The others have not been tried. The results below are
+from before step 1, unless they say otherwise.
 
 ## How it was measured
 
@@ -105,7 +106,7 @@ profile, for the game core's time per drawn frame.
 
 | # | option | gain | effort | do it? |
 | --- | --- | --- | --- | --- |
-| 1 | `-mno-save-restore` for snes and md | **measured**, see below | a few lines of CMake | **yes, first** |
+| 1 | `-mno-save-restore` for snes and md | **measured**, see below | a few lines of CMake | **done** |
 | 2 | md: draw on core 0, including the conversion to RGB565 | up to 5–10 ms (the conversion alone about 2 ms) | medium | **yes** |
 | 3 | snes: cheaper sprite sort (`S9xSetupOBJ`) | up to 27 % of the time in Super Mario Kart, 12 % in Street Fighter II, 3 % in Super Mario World | low to medium | **yes** |
 | 4 | snes: draw on core 0 | up to 10–28 ms | high | **yes, after md** |
@@ -133,18 +134,29 @@ Notes:
 ### `-mno-save-restore`, measured
 
 The firmware is built with `-msave-restore`, which saves space but calls a helper
-at the start and end of many functions. The GBA core already turns it off in
-[RetroMetro/CMakeLists.txt](RetroMetro/CMakeLists.txt). Same games and same
-buttons, ms per frame:
+at the start and end of many functions. The GBA, snes and md cores turn it off in
+[RetroMetro/CMakeLists.txt](RetroMetro/CMakeLists.txt). For snes and md that takes
+4.5 KB more flash and no internal RAM. Same games and same buttons, ms per frame:
 
 | game | drawn: before → after | skipped: before → after |
 | --- | --- | --- |
-| Super Mario World (snes) | 19.42 → 18.45 | 5.34 → 4.48 |
-| Super Mario Kart (snes) | 37.16 → 35.92 | 8.84 → 7.65 |
-| Street Fighter II (snes) | 26.29 → 25.29 | 6.60 → 5.79 |
-| Sonic & Knuckles + Sonic (md) | 18.70 → 18.12 | 9.90 → 9.46 |
-| Space Invaders '91 (md) | 18.19 → 17.75 | 9.78 → 9.44 |
+| Super Mario World (snes) | 19.42 → 18.57 | 5.34 → 4.51 |
+| Super Mario Kart (snes) | 37.16 → 35.92 | 8.84 → 7.70 |
+| Street Fighter II (snes) | 26.29 → 25.31 | 6.60 → 5.81 |
+| Kirby Super Star (snes, SA-1) | 16.08 → 15.21 | 5.84 → 5.05 |
+| Sonic & Knuckles + Sonic (md) | 18.70 → 18.13 | 9.90 → 9.40 |
+| Space Invaders '91 (md) | 18.19 → 17.69 | 9.78 → 9.37 |
 | Micro Machines 2 (md) | 21.43 → 20.85 | 11.05 → 10.57 |
+| Thunder Force II (md) | 16.71 → 15.70 | 9.28 → 8.29 |
+
+After the same 2400 frames the last picture (reduced to 64 x 48) was the same with
+and without the flag in all eight games. Micro Machines 2 needs care when comparing, see
+[Found along the way](#found-along-the-way).
+
+In the real game loop six of the eight games showed more frames per second, by 0.2 to 5.5.
+Street Fighter II (48.6 → 38.3) and Kirby (33.7 → 30.8) showed fewer. That was one
+run of 10 seconds each, in which the buttons follow the clock and not the frames,
+so the scenes differ. It neither proves nor rules out a gain there.
 
 The helpers also take 4–8 % of the samples in gb, 4–6 % in a2600 and 3–7 % in
 arcade. The flag was not tried there. nes and gb have their CPU loop in internal
@@ -203,7 +215,16 @@ first, above all for the GPL-2.0-only and the non-commercial ones.
 
 ## Found along the way
 
-*Zou! Zou! Zou! Rescue Daisakusen (Japan)* (md) crashed the board with a load
-access fault in `m68ki_read_imm_16()`: the emulated 68000 fetched an instruction
-from outside the ROM buffer. It happened once, with random buttons. The cause is
-not known yet.
+Two faults in the md core, both there before and independent of the compiler flag:
+
+- **Reads past the end of the ROM return whatever is in memory there.** The core
+  reads any address below 0x800000 straight from the ROM buffer, which is only as
+  large as the ROM. *Micro Machines 2* (J-Cart) ran differently depending on which
+  games ran before it. With the memory behind the ROM filled with 0xFF, it ended in
+  the same picture in both builds. Its cartridge has controller ports in that address
+  range, which is probably what it reads.
+- ***Zou! Zou! Zou! Rescue Daisakusen (Japan)* crashes the board** with a load access
+  fault when `m68k_run()` fetches an instruction, in all three runs. An 8 MB ROM
+  buffer didn't help. The address it failed at is more than 8 MB past the buffer, so
+  the PC probably has bits above the 68000's 24 address bits set, which the fetch
+  doesn't mask. Not confirmed.
