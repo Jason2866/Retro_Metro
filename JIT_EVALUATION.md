@@ -11,12 +11,13 @@ this order:
 
 1. Build the snes and md cores with `-mno-save-restore` (done). Measured gain when
    every frame is drawn: 3–5 % on snes, 2–6 % on md.
-2. Draw md on the other CPU core, as the GBA core does.
+2. Draw md on the other CPU core (done). Measured gain when every frame is drawn:
+   4–6 ms, see [Drawing md on core 0](#drawing-md-on-core-0).
 3. Make the SNES sprite sort (`S9xSetupOBJ`) cheaper.
 4. Draw snes on the other CPU core.
 
-Step 1 is in the firmware. The others have not been tried. The results below are
-from before step 1, unless they say otherwise.
+Steps 1 and 2 are in the firmware. The others have not been tried. The results below
+are from before step 1, unless they say otherwise.
 
 ## How it was measured
 
@@ -101,13 +102,13 @@ counted. Even an infinitely fast 65816 would leave Super Mario Kart above 32 ms.
 
 ## Options by benefit and effort
 
-Only the first row is measured. The other gains are upper limits taken from the
+Only the first two rows are measured. The other gains are upper limits taken from the
 profile, for the game core's time per drawn frame.
 
 | # | option | gain | effort | do it? |
 | --- | --- | --- | --- | --- |
 | 1 | `-mno-save-restore` for snes and md | **measured**, see below | a few lines of CMake | **done** |
-| 2 | md: draw on core 0, including the conversion to RGB565 | up to 5–10 ms (the conversion alone about 2 ms) | medium | **yes** |
+| 2 | md: draw on core 0 | **measured**: 4–6 ms, see below | medium | **done** |
 | 3 | snes: cheaper sprite sort (`S9xSetupOBJ`) | up to 27 % of the time in Super Mario Kart, 12 % in Street Fighter II, 3 % in Super Mario World | low to medium | **yes** |
 | 4 | snes: draw on core 0 | up to 10–28 ms | high | **yes, after md** |
 | 5 | arcade: don't draw skipped frames | up to about a third of a skipped frame | low to medium | if needed |
@@ -118,7 +119,7 @@ profile, for the game core's time per drawn frame.
 
 Notes:
 
-- **2 and 4:** the time doesn't disappear, it moves to core 0, which also presents
+- **4:** the time doesn't disappear, it moves to core 0, which also presents
   the picture and runs USB and Wi-Fi. In snes, drawing can take longer than a
   frame, so core 0 may become the limit and frames would still be dropped. The
   renderer needs its own copy of video memory and registers, or a queue of
@@ -162,6 +163,45 @@ The helpers also take 4–8 % of the samples in gb, 4–6 % in a2600 and 3–7 %
 arcade. The flag was not tried there. nes and gb have their CPU loop in internal
 RAM, where less than 1 KB is left (see
 [Constraints](GBA_PERFORMANCE.md#constraints)), so larger code may not fit.
+
+## Drawing md on core 0
+
+[rm_md_render.c](src/machines/md/rm_md_render.c) queues what changed in the video
+memory and registers before each line, and a task on core 0 draws from its own
+copies. Core 1 converts the lines to RGB565 at the end of the frame, behind the
+drawing, so the picture is shown without an extra frame of delay.
+
+Time on core 1 per frame, without the game loop, every frame drawn:
+
+| game | before | after |
+| --- | --- | --- |
+| Sonic & Knuckles | 18.3 ms | 13.6 ms |
+| Space Invaders '91 | 17.9 ms | 13.6 ms |
+| Thunder Force II | 15.9 ms | 11.1 ms |
+| Micro Machines 2 | 17.2 ms | 11.0 ms |
+
+Skipped frames take about 0.1 ms longer. All four games end in
+the same picture.
+
+Frames shown per second in the real game loop, one run of 10 seconds each:
+
+| game | before | after |
+| --- | --- | --- |
+| Sonic & Knuckles | 26.2 | 59.9 |
+| Space Invaders '91 | 52.8 | 52.9 |
+| Thunder Force II | 27.1 | 42.5 |
+| Micro Machines 2 | 27.1 | 41.9 |
+
+- **What still limits it.** In the game loop a drawn frame of Micro Machines 2,
+  Thunder Force II and Space Invaders '91 takes 14.7–15.7 ms on core 1, more than
+  without it. Core 1 no longer waits for the drawing there: the 2.5 ms at the end of
+  the frame are about what the conversion takes. The likely cause is that presenting
+  the picture competes for the PSRAM. Not confirmed.
+- **Priority.** The drawing task runs below the presenter. Above it, Sonic showed
+  37 frames per second instead of 50 (one run each).
+- **Converting on core 0 was tried** and was up to 1.7 ms faster on core 1, but core 0
+  then had too little time left: Sonic showed 43 frames per second instead of 50.
+- **Memory:** about 200 KB of PSRAM and 5 KB of internal RAM.
 
 ## How well each core would suit a JIT
 

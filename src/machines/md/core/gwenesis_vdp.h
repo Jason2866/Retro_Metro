@@ -143,6 +143,17 @@ void gwenesis_vdp_render_line(int line);
 
 void gwenesis_vdp_render_config();
 
+/* Retro_Metro: the drawing (gwenesis_vdp_gfx.c) reads these copies of the VDP's
+ * state, so it can run on the other CPU core (../rm_md_render.c). */
+extern unsigned char* vdp_draw_vram;
+extern unsigned char* vdp_draw_sat;
+extern unsigned char vdp_draw_regs[REG_SIZE];
+extern unsigned short vdp_draw_vsram[VSRAM_MAX_SIZE];
+extern int vdp_draw_overflow;  /* the last line with too many sprites */
+/* What the emulation wrote since the last copy: 256-byte pieces of VRAM, SAT_CACHE */
+extern unsigned char vdp_vram_dirty[VRAM_MAX_SIZE / 256];
+extern unsigned char vdp_vram_any, vdp_sat_dirty;
+
 unsigned int gwenesis_vdp_get_status();
 void gwenesis_vdp_get_debug_status(char* s);
 unsigned short gwenesis_vdp_get_cram(int index);
