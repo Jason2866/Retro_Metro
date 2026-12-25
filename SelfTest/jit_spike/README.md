@@ -64,7 +64,7 @@ measurements. If the board resets partway, generated code trapped: the last
 | patching code in place | Which sync steps are needed? Only "cache sync + fence.i" must be 0 stale; the others show what happens without a step. |
 | code cache | Does filling, flushing and refilling 16 KiB work? |
 | core 0 to core 1 | Can one core generate code for the other? |
-| GBA mixer loop | How much faster is translated code than the interpreter? |
+| GBA mixer loop | How much faster is code by hand than the JIT's? |
 | cost | Cycles to write and publish a block, and generated vs. compiled loop speed |
 
 0 stale results for a shorter sync would not prove that step unnecessary. It
@@ -72,13 +72,15 @@ only means this test did not catch it.
 
 ## The GBA mixer loop
 
-The block profiler (env `esp32_p4_ev_blockprof` in the repository root) found
+A block profiler, which is gone since games only run translated, found
 one ARM loop at the top in Spyro: Season of Ice: the sample loop of the MP2K
 sound mixer. `arm_mixer_native.S` in the firmware's mGBA core is that loop
 translated by hand, one guest instruction after the other, with exact guest
 cycle counts and an event check on every backward branch. The block cache runs
 it wherever IWRAM holds exactly that loop. `mixer_bench.cpp` compares it with
-the interpreter, in the firmware's own core, linked in through `gba_core`.
+the same loop as the firmware's own core, linked in through `gba_core`, runs it
+otherwise. That was the interpreter when the numbers below were measured. Now it is
+the JIT's translation, so the test prints smaller factors.
 
 Host cycles per mixed sample, at pitch 1.00, sample in ROM:
 

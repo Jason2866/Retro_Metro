@@ -8,20 +8,8 @@
 #include <mgba/internal/arm/isa-inlines.h>
 #include <mgba/internal/arm/emitter-thumb.h>
 
-#include "arm_jit.h"
-
-#ifdef MGBA_STANDALONE
-#include <esp_attr.h>
-#define MGBA_HOT IRAM_ATTR
-#ifdef MGBA_JIT
-#define MGBA_HOT_DATA // internal RAM is for the translated code
-#else
-#define MGBA_HOT_DATA DRAM_ATTR
-#endif
-#else
-#define MGBA_HOT
-#define MGBA_HOT_DATA
-#endif
+// Not in internal RAM: games run translated, and the few instructions that are
+// left to these functions don't need it. It is for the translated code.
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize("O3")
@@ -73,11 +61,11 @@
 
 #define THUMB_STORE_POST_BODY currentCycles += cpu->memory.activeNonseqCycles16 - cpu->memory.activeSeqCycles16;
 
-#define DEFINE_INSTRUCTION_THUMB(NAME, BODY)                                             \
-	MGBA_HOT static void _ThumbInstruction##NAME(struct ARMCore* cpu, unsigned opcode) { \
-		int currentCycles = THUMB_PREFETCH_CYCLES;                                       \
-		BODY;                                                                            \
-		cpu->cycles += currentCycles;                                                    \
+#define DEFINE_INSTRUCTION_THUMB(NAME, BODY)                                    \
+	static void _ThumbInstruction##NAME(struct ARMCore* cpu, unsigned opcode) { \
+		int currentCycles = THUMB_PREFETCH_CYCLES;                              \
+		BODY;                                                                   \
+		cpu->cycles += currentCycles;                                           \
 	}
 
 #define DEFINE_IMMEDIATE_5_INSTRUCTION_THUMB(NAME, BODY)                                             \
@@ -378,4 +366,4 @@ DEFINE_INSTRUCTION_THUMB(
 
 DEFINE_INSTRUCTION_THUMB(SWI, cpu->irqh.swi16(cpu, opcode & 0xFF))
 
-MGBA_HOT_DATA const ThumbInstruction _thumbTable[0x400] = {DECLARE_THUMB_EMITTER_BLOCK(_ThumbInstruction)};
+const ThumbInstruction _thumbTable[0x400] = {DECLARE_THUMB_EMITTER_BLOCK(_ThumbInstruction)};

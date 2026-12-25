@@ -39,20 +39,12 @@ speed.
 | after 2 resets | picture after two resets (renderer down and up) | `1a87dfb9` |
 
 A speed change must leave all four unchanged. They are the values of the pure
-interpreter (`-DMGBA_DISABLE_BLOCKCACHE`), which the JIT build matches exactly.
+interpreter, measured when the firmware could still be built with it, which the JIT
+matches exactly.
 Before that they were `41982fc0` (machine) and `5282713e` (sound), and in older
 versions the sound had other values; see [Known deviations](#known-deviations).
 
-**Block profiler**: build with
-`PLATFORMIO_BUILD_FLAGS=-DMGBA_BLOCK_PROFILE=1 pio run -e esp32_p4_ev_bench`, or
-use the `esp32_p4_ev_blockprof` env. Every 30 s it prints:
-
-- the shares of block execution, timing events and block builds;
-- why blocks were built;
-- per-event costs;
-- the hottest blocks with their opcodes.
-
-The bench build also has a sampling profiler (`BH` lines in round 3) that
+The bench build has a sampling profiler (`BH` lines in round 3) that
 maps host PCs to firmware symbols.
 
 ## Results
@@ -77,8 +69,9 @@ maps host PCs to firmware symbols.
 | ROM pages read ahead, chip v1.0 | 9.61 → **9.49 ms** | 11.45 → **11.41 ms** |
 | JIT: smaller code, chip v1.0 | 9.49 → **9.05 ms** | 11.41 → **11.13 ms** |
 | IWRAM and the core's data always in L2MEM, chip v1.0 | 9.10 → **9.07 ms** | 11.30 → **11.01 ms** |
+| JIT only: every block translated at once, no interpreter, chip v1.0 | 9.17 → **8.48 ms** | 11.08 → **10.68 ms** |
 
-The last nine rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
+The last ten rows come from another board (chip rev v1.0, PSRAM at 200 MHz), so
 don't compare them with the rows above, which are from the v0.1 board.
 
 *Super Mario Ball*, a slow game with the stereo mixer (chip v1.0, scripted play
@@ -120,6 +113,10 @@ Reference points from the firmware at a679f77 (v0.1 board):
 ## Changes and their effects
 
 ### Block cache
+
+This is what it was before the JIT. Games always run translated now, so the
+handler/argument pairs, the fused pairs and the block profiler are gone; see
+[JIT and internal RAM](#jit-and-internal-ram).
 
 A direct-threaded basic-block cache
 ([arm_blockcache.c](src/machines/gba/core/src/arm/arm_blockcache.c)). A
@@ -424,9 +421,14 @@ larger change.
 ## JIT and internal RAM
 
 [arm_jit.c](src/machines/gba/core/src/arm/arm_jit.c) translates the guest's ARM
-and Thumb blocks to RISC-V. The block cache decides which blocks (those that ran
-12 times), enters them and interprets the rest. `-DMGBA_NO_JIT` leaves it out; the
-block profiler build has none either.
+and Thumb blocks to RISC-V. Games always run this way: the block cache has every
+block translated the first time it runs, the BIOS and the ROM's mirrors included, and
+enters it. The interpreter is only built for the test on the computer, as its
+reference. Without 1 MB of PSRAM for the code a game doesn't start.
+
+What still goes through the C handlers one by one: the last instructions before an
+event (`bc_step()`), and code at the GPIO port or in video memory (`ARMRun()`). In
+eight games in the simulator that is less than 0.5 % of the emulated time.
 
 **How it works**
 
@@ -434,7 +436,7 @@ block profiler build has none either.
   registers from block to block.
 - Events come at the same instruction as in the interpreter. A run of
   instructions with a fixed cost is paid for at its start. If that reaches the
-  next event, the interpreter takes over there.
+  next event, `bc_step()` takes over there.
 - IWRAM, EWRAM and cartridge accesses go through small stubs, everything else
   through the core's functions.
 - Blocks link to each other through slots that are filled in on first use.
@@ -455,7 +457,10 @@ block profiler build has none either.
   4700 in 600 frames).
 - 16-bit instructions are used where there are any. See
   [Smaller code](#smaller-code) for what else keeps blocks short.
-- BIOS code is not translated.
+- In the BIOS and in the ROM's mirrors, branches that leave the page and all
+  instructions that the stubs don't cover are left to their handlers.
+- RAM code that is written again but hasn't changed keeps its translation
+  (`ARMJitRenew()`). Games copy the same routines to RAM again and again.
 - When the code area (2 MB) is full, or wait states or the idle loop change, all
   code is dropped.
 
@@ -666,18 +671,17 @@ In this order. None of the gains have been measured.
 
 1. **The first frames of all.** With nothing translated yet, the first frame after
    loading a state takes about 34 ms, and some of the next ones more than 16.7 ms.
-2. **Translate BIOS code**, for games that use much of it.
-3. **Audio events**: numbers 1 and 2 in the table of
+2. **Audio events**: numbers 1 and 2 in the table of
    [opportunities](#remaining-optimization-opportunities) weigh more now that the
    blocks are faster.
-4. **Test more games on the board**, over longer play. So far it was two games
+3. **Test more games on the board**, over longer play. So far it was two games
     there, 600 frames at a time.
 
 ## Known deviations
 
 None are known. Since a block can be entered after an event, both games give the
-same machine state, picture and sound on the board as the pure interpreter
-(`-DMGBA_DISABLE_BLOCKCACHE`), and so do eight games in the simulator:
+same machine state, picture and sound on the board as the pure interpreter,
+and so do eight games in the simulator:
 
 | | machine | picture | sound |
 | --- | --- | --- | --- |
@@ -688,8 +692,7 @@ Older checksums on this page differ for two reasons, both removed:
 
 - **Pairs of Thumb instructions in one handler** (compare + branch, the extension
   shifts). An event between them came one instruction late, and which pairs that
-  hit depended on where blocks began. The JIT build has no such pairs any more. Builds
-  without the JIT still do.
+  hit depended on where blocks began. There are no such pairs any more.
 - **The last word read from the BIOS.** Games get it when they read the BIOS from
   outside. The block cache didn't keep it when the BIOS returned.
 

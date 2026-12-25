@@ -27,7 +27,7 @@ enum {
 extern "C" {
 #endif
 
-// For comparisons: off means the interpreter. Flush the block cache after a change.
+// For comparisons: off means the guest's own code. Flush the block cache after a change.
 extern bool g_arm_bios_native;
 
 // Is the ARM code at `offset` in the BIOS one of the loops, entered at its start?

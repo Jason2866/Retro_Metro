@@ -4,7 +4,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #include <mgba/core/timing.h>
-#include "arm/arm_blockprof.h"
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize("O3")
@@ -119,9 +118,7 @@ MGBA_HOT_HIGH int32_t mTimingTick(struct mTiming* timing, int32_t cycles) {
 			return nextWhen;
 		}
 		timing->root = next->next;
-		BP_EVENT_BEGIN(next->name);
 		next->callback(timing, next->context, -nextWhen);
-		BP_EVENT_END();
 	}
 	if (UNLIKELY(timing->reroot)) {
 		timing->root = timing->reroot;

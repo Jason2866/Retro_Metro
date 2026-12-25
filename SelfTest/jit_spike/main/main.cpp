@@ -328,7 +328,7 @@ extern "C" void app_main() {
       measure();
     }
     if (!g_failed) {
-      begin("GBA mixer loop: interpreter against translated code");
+      begin("GBA mixer loop: the JIT's code against the one by hand");
       test_mixer();
     }
     jit_buffer_free(g_buf);
