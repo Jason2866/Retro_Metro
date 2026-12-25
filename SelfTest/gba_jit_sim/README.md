@@ -70,5 +70,5 @@ reader is still writing. Each made the run fail.
 | `rom_cache_threads.c` | the ROM cache with two threads |
 | `rvsim.c` | the simulator: RV32IMAC and a few system calls |
 | `random.c`, `game.c` | the test programs, run in it |
-| `interpreter.c` | the interpreter, only for the reference |
+| `interpreter.c` | the interpreter, for the reference; the launcher preview (`extras/tools/launcher_host`) plays GBA games with it |
 | `sys.c`, `include/` | in place of ESP-IDF |
