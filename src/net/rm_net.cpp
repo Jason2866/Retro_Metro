@@ -30,6 +30,7 @@ const uint32_t JOIN_TIMEOUT_MS = 25000;
 const uint32_t STALE_FAIL_MS = 8000;
 
 std::mutex g_mu;
+std::mutex g_file_mu;  // wifi.txt and wifi.tmp: the worker saves, the UI reads. Taken before g_mu.
 std::string g_file;  // <root>/retro_metro/wifi.txt
 std::string g_tmp;   // wifi.tmp beside it, while saving (rm_web.cpp keeps both private)
 
@@ -78,7 +79,8 @@ void set_message(const char* m) {
 	changed();
 }
 
-bool read_saved(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
+// Under g_file_mu.
+bool read_file(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
 	// A power cut between the two last steps of save() leaves only the new file.
 	struct stat st;
 	if (stat(g_file.c_str(), &st) != 0) rename(g_tmp.c_str(), g_file.c_str());
@@ -99,11 +101,17 @@ bool read_saved(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
 	return !ssid->empty();
 }
 
+bool read_saved(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
+	std::lock_guard<std::mutex> l(g_file_mu);
+	return read_file(ssid, pass, auth);
+}
+
 void save(const std::string& ssid, const std::string& pass, hal_net_auth_t auth) {
+	std::lock_guard<std::mutex> l(g_file_mu);
 	// This runs after every join, so mostly there is nothing new to write.
 	std::string old_ssid, old_pass;
 	hal_net_auth_t old_auth = HAL_NET_AUTH_UNKNOWN;
-	if (read_saved(&old_ssid, &old_pass, &old_auth) && old_ssid == ssid && old_pass == pass && old_auth == auth) return;
+	if (read_file(&old_ssid, &old_pass, &old_auth) && old_ssid == ssid && old_pass == pass && old_auth == auth) return;
 	// A new file, then a rename: truncating the old one would make FatFs look for
 	// free space from there on, and the next save would read through the whole FAT
 	// (4 s on a full card).
