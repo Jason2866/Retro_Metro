@@ -223,10 +223,21 @@ Effect, Spyro over 30 s:
     waits 0.00 ms for it.
   - If the buffers or the task cannot be created, the emulator keeps the
     plain software renderer (3de2576).
-  - The task sleeps 2 ms once a second. Without that, drawing that takes
-    longer than a frame for 10 s would keep core 0's idle task from running,
-    and the task watchdog restarts the board. No game is known to do this; a
-    test with drawing slowed by 25 ms a frame did, and now runs on.
+  - The task runs below the one that puts pictures on the screen (priority 3
+    instead of 5). Above it, a finished picture waited for the drawing of the
+    next one, in heavy scenes for seconds. Shown frames per second in the game
+    loop, both priorities alternating every 2 s, 10 s each:
+
+    | game | above (5) | below (3) |
+    |---|---|---|
+    | Mario Kart - Super Circuit | 27.2 | 53.7 |
+    | Spyro - Season of Ice | 53.8 | 60.0 |
+    | Pokemon Emerald | 48.7 | 51.5 |
+
+  - The task sleeps 2 ms once a second. Where drawing can't keep up, core 0's
+    idle task otherwise doesn't get to run, and after 10 s the task watchdog
+    restarts the board. Mario Kart came to 2.3 s in a minute of play. A restart
+    was only seen with drawing slowed by 25 ms a frame; that test now runs on.
 - **Presentation-aligned frame skipping** (earlier work). Only frames that
   will be shown are rasterized (`GBACoreSkipFrameDraw`).
 

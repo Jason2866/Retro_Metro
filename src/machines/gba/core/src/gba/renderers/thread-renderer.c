@@ -128,10 +128,10 @@ static void _replay(struct GBAVideoThreadRenderer* r) {
 		}
 		_storeRelease(&r->tail, t);
 		if (cmd >> 24 == CMD_FINISH && xTaskGetTickCount() - rested >= pdMS_TO_TICKS(1000)) {
-			int64_t rest = esp_timer_get_time();
+			g_gba_thread_busy_us += esp_timer_get_time() - t0;
 			vTaskDelay(2);
 			rested = xTaskGetTickCount();
-			t0 += esp_timer_get_time() - rest;  // not counted as busy
+			t0 = esp_timer_get_time();  // the rest isn't busy time
 		}
 		h = _loadAcquire(&r->published);
 	}
@@ -268,7 +268,9 @@ static bool _allocBuffers(struct GBAVideoThreadRenderer* r) {
 
 static bool _startWorker(void) {
 	if (!s_worker) {
-		xTaskCreatePinnedToCore(_worker, "gba_render", 4096, NULL, 5, &s_worker, GBA_THREAD_RENDERER_CORE);
+		// Below the presenter (RetroMetro/main.cpp), like md_render and snes_draw:
+		// above it, a finished picture waits for the drawing of the next one.
+		xTaskCreatePinnedToCore(_worker, "gba_render", 4096, NULL, 3, &s_worker, GBA_THREAD_RENDERER_CORE);
 	}
 	return s_worker != NULL;
 }
