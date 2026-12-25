@@ -293,8 +293,14 @@ little.
 On a computer the new sort gave the same lists as the old one for 400,000 random sprite
 tables, and twelve games had the same picture and sound over 3000 frames.
 
-`nes_core.c` (frame buffers) and `rm_rom_loader.cpp` (decompressor tables) ask for
-internal RAM the same way. Whether they ever get LP SRAM was not checked.
+Two other places asked for internal RAM the same way. Neither gets LP SRAM today:
+
+- **nes frame buffers** (`nes_core.c`): 64 KB each, more than the 32 KB of LP SRAM.
+  They don't fit in the rest of the internal RAM either (largest free block 44 KB), so
+  they are in PSRAM.
+- **Decompressor tables** for zipped games (`rm_rom_loader.cpp`): 11 KB, in fast
+  internal RAM in both zipped games checked. The loader now leaves out LP SRAM too, in
+  case less RAM is free one day. Loading takes the same time.
 
 ## How well each core would suit a JIT
 
