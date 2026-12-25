@@ -13,6 +13,7 @@
 #include <sys/stat.h>
 
 #include "machines/md/core/gwenesis.h"
+#include "machines/md/rm_md_render.h"
 
 #define MD_RATE 53267          // the core's audio rate (YM2612 native)
 #define MD_AUDIO_MAX 1200      // a frame's samples at that rate, with room
@@ -33,7 +34,6 @@ extern unsigned char* VRAM;
 extern int zclk;
 extern unsigned char gwenesis_vdp_regs[0x20];
 extern unsigned short gwenesis_vdp_status;  // a short: retro-go's frontend declares it int and writes past it
-extern unsigned short CRAM565[256];
 extern int screen_width, screen_height;
 extern int hint_pending;
 
@@ -126,7 +126,7 @@ bool rm_md_start(uint8_t* rom, size_t size, uint32_t rate, const char* save_path
 	// clears 32 bytes left of each line).
 	if (!g_index_alloc) g_index_alloc = (uint8_t*)calloc(1, 320 * 242 + 320);
 	if (!g_frame) g_frame = (uint16_t*)calloc(320 * 240, sizeof(uint16_t));
-	if (!VRAM || !g_index_alloc || !g_frame) return snprintf(err, cap, "out of memory"), false;
+	if (!VRAM || !g_index_alloc || !g_frame || !rm_md_render_open()) return snprintf(err, cap, "out of memory"), false;
 	g_index = g_index_alloc + 160;
 	load_cartridge(rom, size);  // copies the ROM (64 KB-aligned)
   // A start is a power-on, and the core's reset doesn't clear everything a
@@ -182,8 +182,8 @@ void rm_md_run_frame(void) {
 	int hint_counter = gwenesis_vdp_regs[10];
 	screen_width = REG12_MODE_H40 ? 320 : 256;
 	screen_height = REG1_PAL ? 240 : 224;
-	gwenesis_vdp_set_buffer((unsigned short*)g_index);
-	gwenesis_vdp_render_config();
+	const bool draw = !g_skip_video;
+	rm_md_render_config(draw, g_index, g_frame, screen_width, screen_height);
 
 	system_clock = 0;
 	zclk = 0;
@@ -202,7 +202,7 @@ void rm_md_run_frame(void) {
 		}
 		// A frame that won't be shown runs without drawing (rm_machine.h,
 		// skip_video): the board emulates some games just short of 60.
-		if (!g_skip_video && scan_line < (int)screen_height) gwenesis_vdp_render_line(scan_line);
+		if (draw && scan_line < (int)screen_height) rm_md_render_line(scan_line);
 		if (scan_line == 0 || scan_line > (int)screen_height)
 			hint_counter = REG10_LINE_COUNTER;  // reloaded on these lines
 		if (--hint_counter < 0) {
@@ -229,18 +229,14 @@ void rm_md_run_frame(void) {
 	}
 	m68k.cycles -= system_clock;
 	frame_counter++;
-	if (g_skip_video) return;  // g_frame keeps the last picture
+	if (!draw) return;  // g_frame keeps the last picture
+	rm_md_render_finish();
 
 	g_fmt.w = (uint16_t)screen_width;
 	g_fmt.h = (uint16_t)screen_height;
 	// H40 (320) and H32 (256) both fill the width of a 4:3 picture.
 	g_fmt.dar_num = 4;
 	g_fmt.dar_den = 3;
-	for (unsigned y = 0; y < screen_height; y++) {
-		const uint8_t* in = g_index + y * 320;
-		uint16_t* out = g_frame + y * screen_width;
-		for (unsigned x = 0; x < screen_width; x++) out[x] = CRAM565[in[x]];
-	}
 }
 
 const uint16_t* rm_md_frame(void) {

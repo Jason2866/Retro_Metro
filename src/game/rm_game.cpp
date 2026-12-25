@@ -72,6 +72,10 @@ void fit() {
 	g.refit = true;
 }
 
+uint64_t frames_due() {
+	return (uint64_t)((uint32_t)(now() - g.start_ms) * g.m->fps / 1000.0);
+}
+
 void restart_pacing() {
 	g.start_ms = now() - (uint32_t)(g.frames * 1000.0 / g.m->fps);
 }
@@ -169,7 +173,7 @@ rm_game_event_t rm_game_tick(uint32_t held) {
 
 	const rm_machine_t* m = g.m;
 	m->set_buttons(rm_controls_apply(g.sys.c_str(), held));  // this system's buttons, with the player's remaps
-	uint64_t due = (uint64_t)((uint32_t)(now() - g.start_ms) * m->fps / 1000.0);
+	uint64_t due = frames_due();
 	if (due > g.frames + MAX_CATCH_UP) {  // fell behind: skip ahead
 		s_skipped_frames += due - g.frames - 1;  // the frames jumped over, never emulated
 		g.frames = due - 1;
@@ -277,6 +281,10 @@ const rm_machine_t* rm_game_machine(void) {
 }
 uint64_t rm_game_frames(void) {
 	return g.frames;
+}
+
+bool rm_game_behind(void) {
+	return g.active && !g.paused && frames_due() > g.frames;
 }
 
 void rm_game_frame_stats(uint64_t* catchup, uint64_t* skipped) {

@@ -13,9 +13,14 @@ idf_component_register(
 )
 
 # The firmware is built with -msave-restore to save space. In the GBA core those
-# calls took a tenth of the time, so it saves its registers inline.
-file(GLOB_RECURSE gba_core_sources "${CMAKE_SOURCE_DIR}/src/machines/gba/core/src/*.c")
-set_source_files_properties(${gba_core_sources} PROPERTIES COMPILE_OPTIONS "-mno-save-restore")
+# calls took a tenth of the time, so it saves its registers inline. So do the SNES
+# and Genesis cores, which gain 2-6 % (JIT_EVALUATION.md).
+file(GLOB_RECURSE inline_save_sources
+  "${CMAKE_SOURCE_DIR}/src/machines/gba/core/src/*.c"
+  "${CMAKE_SOURCE_DIR}/src/machines/md/*.c"
+  "${CMAKE_SOURCE_DIR}/src/machines/snes/*.c"
+)
+set_source_files_properties(${inline_save_sources} PROPERTIES COMPILE_OPTIONS "-mno-save-restore")
 
 # Stops the link if the code in internal RAM reaches the bootloader's code.
 target_linker_script(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/iram_limit.ld")

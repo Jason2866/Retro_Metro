@@ -64,7 +64,7 @@ mkdir -p "$BUILD/nes" "$BUILD/gb" "$BUILD/sms" "$BUILD/pce"
 # Genesis: GwENESIS (src/machines/md/core), flattened into one folder.
 MDC="$SRC/machines/md/core"
 mkdir -p "$BUILD/md"
-(cd "$BUILD/md" && cc -O2 -g -std=gnu11 -w -I"$SRC" -c "$MDC"/*.c && cc -O2 -g -std=gnu11 -Wall -I"$SRC" -c "$SRC/machines/md/rm_md.c" -o rm_md_glue.o)
+(cd "$BUILD/md" && cc -O2 -g -std=gnu11 -w -I"$SRC" -c "$MDC"/*.c && cc -O2 -g -std=gnu11 -Wall -I"$SRC" -c "$SRC/machines/md/rm_md.c" -o rm_md_glue.o && cc -O2 -g -std=gnu11 -Wall -Wextra -I"$SRC" -c "$SRC/machines/md/rm_md_render.c" -o rm_md_render.o)
 # Super Nintendo: pico-snesPlus's snes9x (src/machines/snes/core).
 mkdir -p "$BUILD/snes"
 (cd "$BUILD/snes" && cc -O2 -g -std=gnu11 -fno-strict-aliasing -w -c "$SRC/machines/snes/core"/*.c && cc -O2 -g -std=gnu11 -fno-strict-aliasing -Wall -I"$SRC" -c "$SRC/machines/snes/rm_snes.c" -o rm_snes_glue.o)

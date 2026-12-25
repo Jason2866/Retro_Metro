@@ -71,6 +71,9 @@ bool rm_game_runner_playing(void);
 // One input tick if the game thread owns the game. False when there was
 // nothing to do (the UI owns it): sleep before the next call.
 bool rm_game_runner_step(void);
+// True when the game runs and its next frame is already due: don't sleep long
+// before the next step. The UI thread still needs a turn, to read the buttons.
+bool rm_game_runner_behind(void);
 
 // ---- Either ----
 rm_runner_state_t rm_game_runner_state(void);

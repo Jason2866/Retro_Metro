@@ -1,4 +1,4 @@
-static const unsigned char m68ki_cycles[] = {
+static const unsigned char m68ki_cycles[0x10000] = {  // Retro_Metro: full size; the opcodes past the list are illegal, 0 cycles
 	8 * 7,  8 * 7,  8 * 7,  8 * 7,  8 * 7,  8 * 7,  8 * 7,  8 * 7,  0 * 7,  0 * 7,  0 * 7,  0 * 7,  0 * 7,  0 * 7,
 	0 * 7,  0 * 7,  16 * 7, 16 * 7, 16 * 7, 16 * 7, 16 * 7, 16 * 7, 16 * 7, 16 * 7, 16 * 7, 16 * 7, 16 * 7, 16 * 7,
 	16 * 7, 16 * 7, 16 * 7, 16 * 7, 18 * 7, 18 * 7, 18 * 7, 18 * 7, 18 * 7, 18 * 7, 18 * 7, 18 * 7, 20 * 7, 20 * 7,

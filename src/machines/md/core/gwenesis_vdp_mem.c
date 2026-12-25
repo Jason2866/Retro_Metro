@@ -73,11 +73,19 @@ unsigned char* VRAM;
 #endif
 
 unsigned short CRAM[CRAM_MAX_SIZE];           // CRAM - Palettes
-unsigned char SAT_CACHE[SAT_CACHE_MAX_SIZE];  // Sprite cache
-unsigned char gwenesis_vdp_regs[REG_SIZE];    // Registers
+unsigned char SAT_CACHE[SAT_CACHE_MAX_SIZE] __attribute__((aligned(4)));  // Sprite cache
+unsigned char gwenesis_vdp_regs[REG_SIZE] __attribute__((aligned(4)));    // Registers
 unsigned short fifo[FIFO_SIZE];               // Fifo
-unsigned short CRAM565[CRAM_MAX_SIZE * 4];    // CRAM - Palettes
-unsigned short VSRAM[VSRAM_MAX_SIZE];         // VSRAM - Scrolling
+unsigned short CRAM565[CRAM_MAX_SIZE * 4] __attribute__((aligned(4)));    // CRAM - Palettes
+unsigned short VSRAM[VSRAM_MAX_SIZE] __attribute__((aligned(4)));         // VSRAM - Scrolling
+
+// Retro_Metro: what the drawing's copies miss (gwenesis_vdp.h)
+unsigned char vdp_vram_dirty[VRAM_MAX_SIZE / 256];
+unsigned char vdp_vram_any, vdp_sat_dirty;
+static void vdp_all_dirty(void) {
+	memset(vdp_vram_dirty, 1, sizeof(vdp_vram_dirty));
+	vdp_vram_any = vdp_sat_dirty = 1;
+}
 
 // Define VDP control code and set initial code
 static unsigned char code_reg = 0;
@@ -150,6 +158,7 @@ int m68k_irq_acked(int irq) {
 
 void gwenesis_vdp_reset() {
 	memset(VRAM, 0, VRAM_MAX_SIZE);
+	vdp_all_dirty();  // Retro_Metro
 	memset(SAT_CACHE, 0, sizeof(SAT_CACHE));
 	memset(CRAM, 0, sizeof(CRAM));
 	memset(CRAM565, 0, sizeof(CRAM565));
@@ -310,11 +319,15 @@ static inline __attribute__((always_inline)) void push_fifo(unsigned int value) 
  ******************************************************************************/
 static inline __attribute__((always_inline)) void gwenesis_vdp_vram_write(unsigned int address, unsigned int value) {
 	VRAM[address] = value;
+	vdp_vram_dirty[address >> 8] = 1;  // Retro_Metro
+	vdp_vram_any = 1;
 
 	// Update internal SAT Cache
 	// used in Castlevania Bloodlines
-	if (address >= REG5_SAT_ADDRESS && address < REG5_SAT_ADDRESS + REG5_SAT_SIZE)
+	if (address >= REG5_SAT_ADDRESS && address < REG5_SAT_ADDRESS + REG5_SAT_SIZE) {
 		SAT_CACHE[address - REG5_SAT_ADDRESS] = value;
+		vdp_sat_dirty = 1;  // Retro_Metro
+	}
 }
 
 static inline __attribute__((always_inline)) unsigned short status_register_r(void) {
@@ -924,6 +937,7 @@ void gwenesis_vdp_mem_load_state() {
 	SaveState* state = saveGwenesisStateOpenForRead("vdp_mem");
 
 	saveGwenesisStateGetBuffer(state, "VRAM", VRAM, VRAM_MAX_SIZE);
+	vdp_all_dirty();  // Retro_Metro
 	saveGwenesisStateGetBuffer(state, "CRAM", CRAM, sizeof(CRAM));
 	saveGwenesisStateGetBuffer(state, "SAT_CACHE", SAT_CACHE, sizeof(SAT_CACHE));
 	saveGwenesisStateGetBuffer(state, "gwenesis_vdp_regs", gwenesis_vdp_regs, sizeof(gwenesis_vdp_regs));

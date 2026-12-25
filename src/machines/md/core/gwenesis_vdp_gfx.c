@@ -54,6 +54,17 @@ extern unsigned short CRAM565[];    // CRAM - Palettes
 
 extern unsigned short VSRAM[];        // VSRAM - Scrolling
 
+// Retro_Metro: everything below draws from copies (gwenesis_vdp.h)
+unsigned char* vdp_draw_vram;
+unsigned char* vdp_draw_sat;
+unsigned char vdp_draw_regs[REG_SIZE] __attribute__((aligned(4)));
+unsigned short vdp_draw_vsram[VSRAM_MAX_SIZE] __attribute__((aligned(4)));
+int vdp_draw_overflow;
+#define VRAM vdp_draw_vram
+#define SAT_CACHE vdp_draw_sat
+#define gwenesis_vdp_regs vdp_draw_regs
+#define VSRAM vdp_draw_vsram
+
 // Define screen buffers: original and scaled for host RGB
 unsigned char *screen, *scaled_screen;
 
@@ -80,7 +91,7 @@ int screen_height;
 
 int gwenesis_H32upscaler;
 
-int sprite_overflow;
+int sprite_overflow;  // Retro_Metro: for the status register, from vdp_draw_overflow after a frame
 bool sprite_collision;
 
 // Window Plane and A plane spearation
@@ -93,7 +104,8 @@ static int Window_lastcol;
 
 // 16 bits access to VRAM
 // #define FETCH16VRAM(A)  ({size_t addr = (A); (VRAM[addr+1]) | (VRAM[addr] << 8);})
-#define FETCH16VRAM(A) ((VRAM[(A) + 1]) | (VRAM[(A)] << 8))
+// Retro_Metro: wraps at 64 KB; large planes and high scroll tables read past VRAM
+#define FETCH16VRAM(A) ((VRAM[((A) & 0xFFFF) + 1]) | (VRAM[(A) & 0xFFFF] << 8))
 #define VDP_GFX_DISABLE_LOGGING 1
 
 #if !VDP_GFX_DISABLE_LOGGING
@@ -712,7 +724,7 @@ static inline __attribute__((always_inline)) void draw_sprites_over_planes(int l
 			// to see if we reach a pixel overflow (because it would affect masking
 			// on next line).
 			if (sx == 0) {
-				if (one_sprite_nonzero || (sprite_overflow == line - 1)) masking = true;
+				if (one_sprite_nonzero || (vdp_draw_overflow == line - 1)) masking = true;
 			} else one_sprite_nonzero = true;
 
 			int row = (line - sy) >> 3;
@@ -743,7 +755,7 @@ static inline __attribute__((always_inline)) void draw_sprites_over_planes(int l
 			} else num_pixels += sw * 8;
 
 			if (num_pixels >= MAX_PIXELS_PER_LINE) {
-				sprite_overflow = line;
+				vdp_draw_overflow = line;
 				break;
 			}
 			if (++num_sprites >= MAX_SPRITES_PER_LINE) break;
@@ -804,7 +816,7 @@ static inline __attribute__((always_inline)) void draw_sprites(int line) {
 			// to see if we reach a pixel overflow (because it would affect masking
 			// on next line).
 			if (sx == 0) {
-				if (one_sprite_nonzero || sprite_overflow == line - 1) masking = true;
+				if (one_sprite_nonzero || vdp_draw_overflow == line - 1) masking = true;
 			} else one_sprite_nonzero = true;
 
 			int row = (line - sy) >> 3;
@@ -835,7 +847,7 @@ static inline __attribute__((always_inline)) void draw_sprites(int line) {
 			} else num_pixels += sw * 8;
 
 			if (num_pixels >= MAX_PIXELS_PER_LINE) {
-				sprite_overflow = line;
+				vdp_draw_overflow = line;
 				break;
 			}
 			if (++num_sprites >= MAX_SPRITES_PER_LINE) break;

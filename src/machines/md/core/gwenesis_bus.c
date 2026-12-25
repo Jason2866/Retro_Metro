@@ -71,7 +71,8 @@ unsigned char* M68K_RAM = (void*)(uint32_t)(0); // 68K RAM
 #else
 
 unsigned char* ROM_DATA; // 68K Main Program (uncompressed)
-RM_PSRAM_ARRAY(unsigned char, M68K_RAM, MAX_RAM_SIZE, );  // Retro_Metro: in PSRAM (src/arch/rm_psram.h)    // 68K RAM
+unsigned int ROM_DATA_SIZE;  // Retro_Metro: bytes before the 0xFF slack (rom_at() in m68k.h)
+RM_PSRAM_ARRAY(unsigned char, M68K_RAM, MAX_RAM_SIZE + 2, );  // Retro_Metro: in PSRAM (src/arch/rm_psram.h), + 2 for a word read at an odd address    // 68K RAM
 #endif
 
 
@@ -120,14 +121,19 @@ void load_cartridge(unsigned char* buffer, size_t size) {
 #ifdef RETRO_GO
 	ROM_DATA = buffer;
 #else
-	ROM_DATA = realloc(ROM_DATA, (size & ~0xFFFF) + 0x10000); // 64KB align just in case
+	// Retro_Metro: what follows the ROM reads as 0xFF, not as whatever was in memory
+	ROM_DATA_SIZE = (size & ~0xFFFF) + 0x10000; // 64KB align just in case
+	ROM_DATA = realloc(ROM_DATA, ROM_DATA_SIZE + ROM_READ_SLACK);
 	memcpy(ROM_DATA, buffer, size);
+	memset(ROM_DATA + size, 0xFF, ROM_DATA_SIZE + ROM_READ_SLACK - size);
 #endif
 
 	// https://github.com/franckverrot/EmulationResources/blob/master/consoles/megadrive/genesis_rom.txt
 	if (ROM_DATA[1] == 0x03 && ROM_DATA[8] == 0xAA && ROM_DATA[9] == 0xBB) {
 		printf("--SMD de-interleave mode--\n");
 		memmove(ROM_DATA, ROM_DATA + 512, size - 512);
+		size -= 512;  // Retro_Metro: the 512-byte header is gone
+		memset(ROM_DATA + size, 0xFF, 512);
 		uint8* temp = malloc(0x4000);
 		for (size_t i = 0; i < size; i += 0x4000) {
 			memcpy(temp, ROM_DATA + i, 0x4000);

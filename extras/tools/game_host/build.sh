@@ -44,6 +44,7 @@ MDC="$SRC/machines/md/core"
 mkdir -p "$OBJ/md"
 (cd "$OBJ/md" && cc $FLAGS -std=gnu11 -w -I"$SRC" -c "$MDC"/*.c)
 cc $FLAGS -std=gnu11 -Wall -I"$SRC" -c "$SRC/machines/md/rm_md.c" -o "$OBJ/md/rm_md_glue.o"
+cc $FLAGS -std=gnu11 -Wall -Wextra -I"$SRC" -c "$SRC/machines/md/rm_md_render.c" -o "$OBJ/md/rm_md_render.o"
 
 # Super Nintendo: pico-snesPlus's snes9x (src/machines/snes/core).
 mkdir -p "$OBJ/snes"

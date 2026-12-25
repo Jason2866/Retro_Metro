@@ -517,6 +517,21 @@ static const rm_game_platform_t g_game_platform = {
 	nullptr,
 };
 
+// A game that runs late doesn't sleep between frames, but the launcher task
+// (lower priority, same core) must still read the buttons: it's asked to, and
+// the game goes on as soon as it has, usually well within the tick it slept before.
+static SemaphoreHandle_t g_input_ask, g_input_done;
+
+static void input_turn() {
+	if (!g_input_ask || !g_input_done) {
+		vTaskDelay(1);
+		return;
+	}
+	xSemaphoreTake(g_input_done, 0);  // from a turn nobody asked for
+	xSemaphoreGive(g_input_ask);
+	xSemaphoreTake(g_input_done, 1);
+}
+
 static void game_task(void*) {
 	// Debug: heap floor while a game runs — if min-free approaches zero the
 	// "weird crashes" are allocation failures, not emulator bugs.
@@ -538,7 +553,8 @@ static void game_task(void*) {
 		uint32_t t0 = rm_micros();
 		bool stepping = rm_game_runner_step();
 		uint32_t t1 = rm_micros();
-		vTaskDelay(stepping ? 1 : pdMS_TO_TICKS(5));
+		if (stepping && rm_game_runner_behind()) input_turn();
+		else vTaskDelay(stepping ? 1 : pdMS_TO_TICKS(5));
 		g_gt_run_us.fetch_add(t1 - t0, std::memory_order_relaxed);
 		g_gt_delay_us.fetch_add(rm_micros() - t1, std::memory_order_relaxed);
 	}
@@ -953,6 +969,8 @@ static void app_setup() {
 #endif
 	if (net_ok == pdPASS) rm_net_enable(rm_settings_get("net.wifi") != 0);
 	else printf("%s\n", "wifi: couldn't start its task");
+	g_input_ask = xSemaphoreCreateBinary();
+	g_input_done = xSemaphoreCreateBinary();
 	// No MALLOC_CAP_SPIRAM: the game task's stack must stay in internal RAM
 	// (see GAME_STACK above); only ~42 KB are free there while gaming.
 	// Prio 5 on core 1: the emulator must never queue behind the Arduino
@@ -1069,7 +1087,14 @@ static void app_loop() {
 	uint32_t now = rm_millis();
 	drive(pads_held() | touch_held(now), now);
 	if (rm_game_runner_playing()) {
-		rm_delay(4);  // the game task has the screen; LVGL sleeps
+		// The game task has the screen; LVGL sleeps. The buttons are read again in
+		// 4 ms, or at once when the game asks (input_turn).
+		if (g_input_ask && g_input_done) {
+			xSemaphoreGive(g_input_done);
+			xSemaphoreTake(g_input_ask, pdMS_TO_TICKS(4));
+		} else {
+			rm_delay(4);
+		}
 		return;
 	}
 	uint32_t next = lv_timer_handler();

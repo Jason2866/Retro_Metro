@@ -1,0 +1,326 @@
+# Is a JIT worth it for the other emulator cores?
+
+The GBA core translates guest code to RISC-V
+([GBA_PERFORMANCE.md](GBA_PERFORMANCE.md)). This page looks at whether the other
+cores should get the same.
+
+**Recommendation: no.** Of the cores measured, only the Genesis / Mega Drive (md)
+and the Super Nintendo (snes) clearly fall short of 60 shown frames per second,
+and there drawing is what takes the time, not the guest CPU. Do this instead, in
+this order:
+
+1. Build the snes and md cores with `-mno-save-restore` (done). Measured gain when
+   every frame is drawn: 3–5 % on snes, 2–6 % on md.
+2. Draw md on the other CPU core (done). Measured gain when every frame is drawn:
+   6–8 ms, see [Drawing md on core 0](#drawing-md-on-core-0).
+3. Make the SNES sprite sort (`S9xSetupOBJ`) cheaper.
+4. Draw snes on the other CPU core.
+
+Steps 1 and 2 are in the firmware. The others have not been tried. The results below
+are from before step 1, unless they say otherwise.
+
+## How it was measured
+
+Firmware v0.3.0 (0262257), ESP32-P4 Function EV Board, chip rev v1.0, 360 MHz,
+PSRAM at 200 MHz, 256 KB L2 cache, 2026-12-24.
+
+- **Frame times.** Each game ran on the game task (core 1, priority 5) without
+  the game loop: 1500 frames with scripted random buttons to get into the game,
+  then 600 measured frames. For snes, md and arcade a random half of those frames
+  was drawn and the other half skipped (`skip_video`), so both times come from
+  the same scene. Times include producing the sound, but not presenting the
+  picture.
+- **Shares.** A sampling profiler (every 97 µs) over the next 300 frames, all
+  drawn. Samples were assigned to CPU, graphics or sound by source file.
+- **Real game loop.** Four games each of snes and md, 10 seconds each, with
+  presenting and catch-up as in normal play.
+
+Limits:
+
+- Few games per system, and some were in menus or on nearly still screens
+  (Axelay, Gunstar Heroes, Thunder Force II). Heavier scenes surely exist.
+- The card had no PC Engine, Master System or Game Gear games, so those cores
+  were not measured.
+- The benchmark code was temporary and is not in the repository.
+
+## Results
+
+A frame lasts 16.5 to 17.4 ms, depending on the system.
+
+| core (games) | ms/frame, drawn | ms/frame, skipped | main CPU | graphics | sound and sound CPU |
+| --- | --- | --- | --- | --- | --- |
+| snes (7) | 16.1–37.2 | 5.3–8.8 | 9–19 % | 43–67 % | 4–15 % |
+| md (5) | 13.1–21.4 | 7.7–11.1 | 15–22 % | 38–49 % | 27–36 %, of it Z80 9–16 % |
+| arcade (6) | 6.4–15.9 | 5.7–15.0 | 20–31 % | 22–38 % | 1–11 % |
+| a2600 (4) | 7.2–10.2 | no skipping | 27–38 % | 43–53 % | under 1 % |
+| nes (3) | 6.3–6.9 | no skipping | 26–28 % | 63–65 % | 3–8 % |
+| gb (3) | 3.2–5.0 | no skipping | 21–43 % | 40–60 % | 5–7 % |
+| pce | not measured | | | | |
+| sms, Game Gear | not measured | | | | |
+
+The shares don't add up to 100 %: `memcpy`, the compiler's register save/restore
+helpers, bus code and samples that couldn't be assigned are left out. For arcade,
+"main CPU" is all emulated CPUs together.
+
+For pce there are only old figures from the former DEVNOTES (11.6 and 16.2 ms per
+frame, with two older toolchains). They don't compare with the ones here.
+
+### In the real game loop
+
+| game | emulated frames/s | shown frames/s |
+| --- | --- | --- |
+| Super Mario World (snes) | 60.1 | 41.2 |
+| Super Mario Kart (snes) | 59.9 | 30.2 |
+| Street Fighter II (snes) | 60.0 | 48.6 |
+| Kirby Super Star (snes, SA-1) | 57.4 | 33.7 |
+| Sonic & Knuckles + Sonic (md) | 59.8 | 21.3 |
+| Space Invaders '91 (md) | 60.0 | 52.9 |
+| Micro Machines 2 (md) | 59.9 | 25.9 |
+| Thunder Force II (md) | 59.9 | 23.7 |
+
+So these games run at the right speed, except for small drops in Kirby, but show
+only part of their frames. That is what is left to improve.
+
+nes, gb and a2600 have time to spare. Donkey Kong (15.9 of 16.5 ms) and
+BurgerTime (15.7 of 17.4 ms) are close to the limit. The arcade games were not
+run in the real game loop.
+
+## What a JIT would gain
+
+Assuming the main CPU's emulation gets 2.5 times as fast. That factor is a guess,
+not a measurement.
+
+| game | now, drawn | main CPU | with a JIT |
+| --- | --- | --- | --- |
+| Super Mario Kart (snes) | 37.2 ms | 13 % | about 34 ms |
+| Street Fighter II (snes) | 26.3 ms | 14 % | about 24 ms |
+| Micro Machines 2 (md) | 21.4 ms | 22 % | about 18.6 ms |
+| Sonic & Knuckles + Sonic (md) | 18.7 ms | 18 % | about 16.7 ms |
+
+None of these gets clearly below the frame time, before presenting is even
+counted. Even an infinitely fast 65816 would leave Super Mario Kart above 32 ms.
+
+## Options by benefit and effort
+
+Only the first two rows are measured. The other gains are upper limits taken from the
+profile, for the game core's time per drawn frame.
+
+| # | option | gain | effort | do it? |
+| --- | --- | --- | --- | --- |
+| 1 | `-mno-save-restore` for snes and md | **measured**, see below | a few lines of CMake | **done** |
+| 2 | md: draw on core 0 | **measured**: 4–6 ms, see below | medium | **done** |
+| 3 | snes: cheaper sprite sort (`S9xSetupOBJ`) | up to 27 % of the time in Super Mario Kart, 12 % in Street Fighter II, 3 % in Super Mario World | low to medium | **yes** |
+| 4 | snes: draw on core 0 | up to 10–28 ms | high | **yes, after md** |
+| 5 | arcade: don't draw skipped frames | up to about a third of a skipped frame | low to medium | if needed |
+| 6 | md: YM2612 on core 0 | up to about 3 ms | medium | look at it later |
+| 7 | JIT for the 68000 | about 2–3 ms | very high | no; measure again after 1, 2 and 6 |
+| 8 | JIT for the 65816 | about 1.5–3 ms | very high | no |
+| 9 | JIT for the Z80, 6502, SM83 or HuC6280 | not needed where measured | high | no |
+
+Notes:
+
+- **4:** the time doesn't disappear, it moves to core 0, which also presents
+  the picture and runs USB and Wi-Fi. In snes, drawing can take longer than a
+  frame, so core 0 may become the limit and frames would still be dropped. The
+  renderer needs its own copy of video memory and registers, or a queue of
+  writes, as in the GBA core's
+  [thread-renderer.c](src/machines/gba/core/src/gba/renderers/thread-renderer.c).
+- **3:** the sort goes through all 128 sprites, and games that change sprites
+  during the picture trigger it many times per drawn frame.
+- **5:** skipped arcade frames take only about 1 ms less than drawn ones, because
+  the machines render their lines anyway.
+- **6:** the emulated CPUs read the chip's timers and status, so those have to
+  stay exact on their side.
+
+### `-mno-save-restore`, measured
+
+The firmware is built with `-msave-restore`, which saves space but calls a helper
+at the start and end of many functions. The GBA, snes and md cores turn it off in
+[RetroMetro/CMakeLists.txt](RetroMetro/CMakeLists.txt). For snes and md that takes
+4.5 KB more flash and no internal RAM. Same games and same buttons, ms per frame:
+
+| game | drawn: before → after | skipped: before → after |
+| --- | --- | --- |
+| Super Mario World (snes) | 19.42 → 18.57 | 5.34 → 4.51 |
+| Super Mario Kart (snes) | 37.16 → 35.92 | 8.84 → 7.70 |
+| Street Fighter II (snes) | 26.29 → 25.31 | 6.60 → 5.81 |
+| Kirby Super Star (snes, SA-1) | 16.08 → 15.21 | 5.84 → 5.05 |
+| Sonic & Knuckles + Sonic (md) | 18.70 → 18.13 | 9.90 → 9.40 |
+| Space Invaders '91 (md) | 18.19 → 17.69 | 9.78 → 9.37 |
+| Micro Machines 2 (md) | 21.43 → 20.85 | 11.05 → 10.57 |
+| Thunder Force II (md) | 16.71 → 15.70 | 9.28 → 8.29 |
+
+After the same 2400 frames the last picture (reduced to 64 x 48) was the same with
+and without the flag in all eight games. Micro Machines 2 needs care when comparing, see
+[Found along the way](#found-along-the-way).
+
+In the real game loop six of the eight games showed more frames per second, by 0.2 to 5.5.
+Street Fighter II (48.6 → 38.3) and Kirby (33.7 → 30.8) showed fewer. That was one
+run of 10 seconds each, in which the buttons follow the clock and not the frames,
+so the scenes differ. It neither proves nor rules out a gain there.
+
+The helpers also take 4–8 % of the samples in gb, 4–6 % in a2600 and 3–7 % in
+arcade. The flag was not tried there. nes and gb have their CPU loop in internal
+RAM, where less than 1 KB is left (see
+[Constraints](GBA_PERFORMANCE.md#constraints)), so larger code may not fit.
+
+## Drawing md on core 0
+
+[rm_md_render.c](src/machines/md/rm_md_render.c) queues what changed in the video
+memory and registers before each line, and a task on core 0 draws from its own
+copies. Both cores then convert the lines to RGB565, so the picture is shown without
+an extra frame of delay.
+
+Time on core 1 per frame, without the game loop, every frame drawn:
+
+| game | before | drawing on core 0 | and converting on both cores |
+| --- | --- | --- | --- |
+| Sonic & Knuckles | 18.3 ms | 13.6 ms | 12.4 ms |
+| Space Invaders '91 | 17.9 ms | 13.6 ms | 12.0 ms |
+| Thunder Force II | 15.9 ms | 11.1 ms | 9.5 ms |
+| Micro Machines 2 | 17.2 ms | 11.0 ms | 9.3 ms |
+
+Skipped frames take about 0.1 ms longer. All four games end in
+the same picture.
+
+Frames shown per second in the real game loop, one run of 10 seconds each, core 1
+still converting alone:
+
+| game | before | after |
+| --- | --- | --- |
+| Sonic & Knuckles | 26.2 | 59.9 |
+| Space Invaders '91 | 52.8 | 52.9 |
+| Thunder Force II | 27.1 | 42.5 |
+| Micro Machines 2 | 27.1 | 41.9 |
+
+- **What still limits it: heavier scenes, not presenting.** In the game loop a drawn
+  frame takes 14.7–15.7 ms on core 1 in the last three games. The first table
+  measures easier scenes. With the same scenes and buttons, Micro Machines 2
+  executes the same number of instructions with and without the game loop
+  (3.2 million per drawn frame, frames 600–1499), and takes 15.8 ms with it and
+  15.2 ms without. Switching presenting and sound off in the running game saved less
+  than 0.2 ms.
+- **Presenting itself is cheap for core 1.** It costs 0.7–1.4 ms per frame in a fixed
+  scene, most of it for copying the frame to the staging buffer. Scaling with the PPA
+  adds up to 0.4 ms, and the cache syncs of the frame buffer cost nothing measurable.
+- **The budget in the game loop** (Micro Machines 2, before the next two changes, 16.7 ms available): 15.7 ms for
+  the drawn frame, about 1.3 ms for everything else in the step (sound, copying the
+  frame, input), and 0.9 ms for the one-tick sleep after every step. That is 18 ms, so
+  the loop falls behind and skips drawing some frames. Calculated from these
+  figures, 42 frames per second can be shown, as measured. About 1.3 ms per frame are missing for 60.
+- **No sleep when the loop is late** (done, for all cores). `game_task` slept one tick
+  after every step, which also gave the launcher task on the same core its turn to read
+  the buttons. When the next frame is already due, it now waits only until the buttons
+  have been read, 0.15 ms on average instead of 0.9 ms. Frames shown per second, both
+  ways alternating every 2 seconds in one run, 10 seconds each:
+
+  | game | sleep | no sleep when late |
+  | --- | --- | --- |
+  | Sonic & Knuckles (md) | 50.1 | 56.6 |
+  | Space Invaders '91 (md) | 54.2 | 57.8 |
+  | Thunder Force II (md) | 43.2 | 47.5 |
+  | Micro Machines 2 (md) | 42.8 | 45.3 |
+  | Street Fighter II - The World Warrior (snes) | 48.3 | 50.9 |
+  | Super Mario World (snes) | 44.7 | 43.4 |
+
+  The scenes in the two columns are not the same, so differences of a frame or two
+  mean little.
+- **Priority.** The drawing task runs below the presenter. Above it, Sonic showed
+  37 frames per second instead of 50 (one run each).
+- **Converting to RGB565 on both cores** (done). The loop on core 1 took 2.5 ms per
+  frame, about 0.9 ms of it for writing 140 KB to PSRAM. Each core now takes the next
+  line that nobody has. Core 0 starts right after the last line, during the vertical
+  blank, and is often done before core 1 reaches the end of its frame. The loop itself
+  converts 8 pixels at a time with two tables for the left and the right pixel of a
+  pair. If the palette changes after the last line, the picture is converted again.
+  All three ways alternating every 2 seconds in one run, 8 seconds each:
+
+  | game | time on core 1: before | new loop, core 1 only | both cores | shown: before | new loop, core 1 only | both cores |
+  | --- | --- | --- | --- | --- | --- | --- |
+  | Sonic & Knuckles | 2.52 ms | 2.14 ms | 0.78 ms | 55.0 | 59.5 | 57.6 |
+  | Space Invaders '91 | 2.45 ms | 2.06 ms | 0.02 ms | 57.5 | 59.8 | 59.9 |
+  | Thunder Force II | 2.50 ms | 2.09 ms | 0.20 ms | 47.5 | 48.5 | 50.8 |
+  | Micro Machines 2 | 2.51 ms | 2.08 ms | 0.02 ms | 45.0 | 46.1 | 49.2 |
+
+  The time includes waiting for core 0. The scenes differ between the columns, so a
+  frame or two mean little here too. The presenter skipped practically no frames.
+- **Converting on core 0 alone was tried** before that. Core 0 then had too little
+  time left: Sonic showed 43 frames per second instead of 50.
+- **Memory:** about 200 KB of PSRAM and 8 KB of internal RAM.
+
+## How well each core would suit a JIT
+
+From reading the code.
+
+| core | timing | banking and self-modifying code | flags |
+| --- | --- | --- | --- |
+| md | good: the 68000 runs a scanline at a time | no ROM banking in this core; code in RAM is possible | X, N, Z, V, C: manageable |
+| snes | poor: the sound CPU and events are checked after every instruction, and cycles depend on the memory region | banked, and code in RAM is possible | register width changes at run time (M and X), and decimal mode |
+| nes | fair: several short slices per scanline | many mappers | simple |
+| gb | fair: timer, LCD and sound advance closely with the CPU | ROM banking; code in RAM is common | half-carry needed for `DAA` |
+| sms | fair: a scanline at a time, but the counters are read in mid-slice | banked; code in RAM is possible | many (Z80) |
+| pce | good: a scanline at a time | banked through the MMRs | simple, plus the T flag |
+| a2600 | poor: every bus access moves the clock | bank switches triggered by accesses | simple |
+| arcade | differs per game, often several CPUs | mostly fixed ROM | differs per CPU |
+
+## What could be reused from the GBA JIT
+
+- **As it is:** the RISC-V encoder with 16-bit instructions and the cache
+  handling, about 300 of the 2650 lines of code in
+  [arm_jit.c](src/machines/gba/core/src/arm/arm_jit.c), and the simulator
+  [rvsim.c](SelfTest/gba_jit_sim/rvsim.c).
+- **As a model:** the block table in PSRAM, linking blocks, page generations for
+  code in RAM, going on in the middle of a block after an event, and the random
+  tests against the interpreter.
+- **New for every CPU:** decoding, code generation, memory access and cycle
+  counting. That is most of the work.
+
+## Licenses
+
+As recorded in [REUSE.toml](REUSE.toml) and each core's `VENDORED.md`. This is not
+legal advice.
+
+| core | license |
+| --- | --- |
+| md | GPL-3.0-or-later; Musashi 68000 and Fayzullin Z80: **non-commercial only**; YM2612: GPL-2.0-or-later |
+| snes | Snes9x license, **non-commercial only**; MSU-1 files: GPL-3.0-or-later |
+| nes, gb, pce, a2600 | GPL-2.0-only |
+| sms | GPL-2.0-or-later, with an MIT Z80 |
+| arcade | CPU cores MIT, the MCS-48 BSD-3-Clause |
+| gba (source of the JIT) | MPL-2.0 |
+
+Moving JIT code from the MPL-2.0 GBA core into one of these needs a license check
+first, above all for the GPL-2.0-only and the non-commercial ones.
+
+## When to look at this again
+
+- After options 1, 2 and 6, if the 68000 has become the largest part of md's frame
+  time.
+- If pce or sms games turn out to be too slow. Measure those first.
+
+## Found along the way
+
+Two faults in the md core, both independent of the compiler flag. Both are fixed now;
+the timings in the tables above are from before the fix.
+
+- **Reads past the end of the ROM returned whatever was in memory there.** The core
+  read any address below 0x800000 straight from the ROM buffer, which is only as
+  large as the ROM. *Micro Machines 2* (J-Cart) ran differently depending on which
+  games ran before it. Its cartridge has controller ports in that address range, which
+  is probably what it reads. These addresses now read 0xFF, and the game ends in the
+  same picture whether it runs first or after another game.
+- ***Zou! Zou! Zou! Rescue Daisakusen (Japan)* crashed the board** with a load access
+  fault when `m68k_run()` fetched an instruction. The game keeps data in the top byte
+  of its code addresses (for example PC 0x1000149E). The 68000 has 24 address bits and
+  ignores that byte; the core didn't. It does now, and the game runs.
+
+The checks cost 0.2 to 0.3 ms per frame (about 2 %), measured with the same games and
+the same build flags:
+
+| game | every frame drawn | not drawn |
+| --- | --- | --- |
+| Sonic & Knuckles | 18.13 → 18.36 ms | 9.40 → 9.59 ms |
+| Space Invaders '91 | 17.69 → 17.99 ms | 9.37 → 9.60 ms |
+| Thunder Force II | 15.70 → 15.95 ms | 8.29 → 8.48 ms |
+
+All three end in the same picture as before the fix.
