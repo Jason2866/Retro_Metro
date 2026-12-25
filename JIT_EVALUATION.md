@@ -13,10 +13,12 @@ this order:
    every frame is drawn: 3–5 % on snes, 2–6 % on md.
 2. Draw md on the other CPU core (done). Measured gain when every frame is drawn:
    6–8 ms, see [Drawing md on core 0](#drawing-md-on-core-0).
-3. Make the SNES sprite sort (`S9xSetupOBJ`) cheaper.
+3. Make the SNES sprite sort (`S9xSetupOBJ`) cheaper (done), and move its lists out
+   of the slow LP SRAM (done). Measured gain when every frame is drawn: 0.5–12 ms, see
+   [The SNES sprite sort](#the-snes-sprite-sort).
 4. Draw snes on the other CPU core.
 
-Steps 1 and 2 are in the firmware. The others have not been tried. The results below
+Steps 1 to 3 are in the firmware. Step 4 has not been tried. The results below
 are from before step 1, unless they say otherwise.
 
 ## How it was measured
@@ -102,15 +104,15 @@ counted. Even an infinitely fast 65816 would leave Super Mario Kart above 32 ms.
 
 ## Options by benefit and effort
 
-Only the first two rows are measured. The other gains are upper limits taken from the
+Only the first three rows are measured. The other gains are upper limits taken from the
 profile, for the game core's time per drawn frame.
 
 | # | option | gain | effort | do it? |
 | --- | --- | --- | --- | --- |
 | 1 | `-mno-save-restore` for snes and md | **measured**, see below | a few lines of CMake | **done** |
 | 2 | md: draw on core 0 | **measured**: 4–6 ms, see below | medium | **done** |
-| 3 | snes: cheaper sprite sort (`S9xSetupOBJ`) | up to 27 % of the time in Super Mario Kart, 12 % in Street Fighter II, 3 % in Super Mario World | low to medium | **yes** |
-| 4 | snes: draw on core 0 | up to 10–28 ms | high | **yes, after md** |
+| 3 | snes: cheaper sprite sort (`S9xSetupOBJ`) | **measured**: 0.5–12 ms, see below | low | **done** |
+| 4 | snes: draw on core 0 | up to 10–16 ms | high | **yes, after md** |
 | 5 | arcade: don't draw skipped frames | up to about a third of a skipped frame | low to medium | if needed |
 | 6 | md: YM2612 on core 0 | up to about 3 ms | medium | look at it later |
 | 7 | JIT for the 68000 | about 2–3 ms | very high | no; measure again after 1, 2 and 6 |
@@ -119,14 +121,11 @@ profile, for the game core's time per drawn frame.
 
 Notes:
 
-- **4:** the time doesn't disappear, it moves to core 0, which also presents
-  the picture and runs USB and Wi-Fi. In snes, drawing can take longer than a
-  frame, so core 0 may become the limit and frames would still be dropped. The
-  renderer needs its own copy of video memory and registers, or a queue of
-  writes, as in the GBA core's
-  [thread-renderer.c](src/machines/gba/core/src/gba/renderers/thread-renderer.c).
+- **4:** the time doesn't disappear, it moves to core 0. The renderer needs its own
+  copy of video memory and registers, or a queue of changes, as md has. Core 0 has the
+  time for it, see [Room for snes drawing on core 0](#room-for-snes-drawing-on-core-0).
 - **3:** the sort goes through all 128 sprites, and games that change sprites
-  during the picture trigger it many times per drawn frame.
+  during the picture trigger it several times per drawn frame.
 - **5:** skipped arcade frames take only about 1 ms less than drawn ones, because
   the machines render their lines anyway.
 - **6:** the emulated CPUs read the chip's timers and status, so those have to
@@ -247,6 +246,81 @@ still converting alone:
 - **Converting on core 0 alone was tried** before that. Core 0 then had too little
   time left: Sonic showed 43 frames per second instead of 50.
 - **Memory:** about 200 KB of PSRAM and 8 KB of internal RAM.
+
+## The SNES sprite sort
+
+`S9xSetupOBJ` ([snes_gfx.c](src/machines/snes/core/snes_gfx.c)) lists the sprites on
+each line. Two things made it slow:
+
+- **Its lists were in LP SRAM.** `port_alloc_sram` in
+  [rm_snes.c](src/machines/snes/rm_snes.c) asked for internal RAM, and by then only the
+  chip's 32 KB of LP SRAM had 23 KB in one piece. It counts as internal, but is
+  uncached and much slower than PSRAM behind its cache. The same block holds the
+  scroll positions of each line, which drawing reads. It now asks for
+  `MALLOC_CAP_DMA` too, as the GBA core does, and the block goes to PSRAM.
+- **It did more than needed.** It now returns at once if no position, size, vertical
+  flip or first sprite changed. In Super Mario Kart that is every second call. The
+  lines a sprite covers are worked out before the loop over them.
+
+Time per drawn frame, without the game loop:
+
+| game | before | new sort | and not in LP SRAM | the sort alone |
+| --- | --- | --- | --- | --- |
+| Super Mario Kart | 36.4 ms | 30.1 ms | 24.1 ms | 10.6 → 0.4 ms |
+| Street Fighter II | 25.6 ms | 24.3 ms | 19.3 ms | 4.5 → 0.3 ms |
+| Super Mario World | 18.6 ms | 18.5 ms | 16.9 ms | 0.6 → 0.1 ms |
+| Kirby Super Star (SA-1) | 15.4 ms | 15.6 ms | 14.9 ms | not called |
+
+Skipped frames take the same time, in Kirby 0.7 ms less. The last picture is the same
+in all four games.
+
+Frames shown per second in the real game loop, before and with both changes
+alternating every 2 seconds in one run, 9 seconds counted for each:
+
+| game | before | after |
+| --- | --- | --- |
+| Super Mario Kart | 36.0 | 42.8 |
+| Street Fighter II | 50.0 | 54.8 |
+| Super Mario World | 44.3 | 44.2 |
+| Kirby Super Star (SA-1) | 38.4 | 40.9 |
+
+The scenes in the two columns are not the same, so differences of a frame or two mean
+little.
+
+On a computer the new sort gave the same lists as the old one for 400,000 random sprite
+tables, and twelve games had the same picture and sound over 3000 frames.
+
+Two other places asked for internal RAM the same way. Neither gets LP SRAM today:
+
+- **nes frame buffers** (`nes_core.c`): 64 KB each, more than the 32 KB of LP SRAM.
+  They don't fit in the rest of the internal RAM either (largest free block 44 KB), so
+  they are in PSRAM.
+- **Decompressor tables** for zipped games (`rm_rom_loader.cpp`): 11 KB, in fast
+  internal RAM in both zipped games checked. The loader now leaves out LP SRAM too, in
+  case less RAM is free one day. Loading takes the same time.
+
+## Room for snes drawing on core 0
+
+Measured in the real game loop. A task on core 0 below the presenter, at the priority
+md's drawing has, got 91–92 % of the time. It was never held up for more than 1.3 ms.
+Presenting a frame takes about 7 ms, but most of that is waiting for the PPA.
+
+As a test, that task drew the real frames while core 1 waited:
+
+| game | rest of the frame on core 1 | drawing on core 0 | 95 % of the frames within |
+| --- | --- | --- | --- |
+| Super Mario Kart | 6.0 ms | 10.6 ms | 13.5 ms |
+| Street Fighter II | 4.6 ms | 9.0 ms | 9.5 ms |
+| Super Mario World | 4.8 ms | 11.8 ms | 12.5 ms |
+| Kirby Super Star (SA-1) | 6.8 ms | 9.3 ms | 14.0 ms |
+
+- In the two games whose scenes were alike, drawing takes as long on core 0 as on
+  core 1 (Street Fighter II 9.0 and 8.8 ms, Super Mario World 11.8 and 11.7 ms).
+- Side by side, both parts fit into 16.7 ms, so 60 frames per second are possible.
+- **The risk is memory.** With a task on core 0 copying PSRAM without a break,
+  emulation and drawing on core 1 took about twice as long. Drawing loads the memory
+  far less than that, but how much it slows the other core was not measured. The
+  heaviest scenes have 2.7 ms to spare, and copying the video memory comes on top.
 
 ## How well each core would suit a JIT
 

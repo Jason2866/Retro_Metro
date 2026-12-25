@@ -56,9 +56,11 @@ uint32_t le32(const uint8_t* p) {
 
 // The decompressor state is ~11 KB of tables touched for every symbol: keep
 // it in internal RAM on the board rather than letting malloc pick PSRAM.
+// MALLOC_CAP_DMA leaves out the LP SRAM, which counts as internal but is
+// uncached and slower than PSRAM.
 void* fast_alloc(size_t n) {
 #ifdef ESP_PLATFORM
-	void* p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	void* p = heap_caps_malloc(n, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
 	if (p) return p;
 #endif
 	return malloc(n);

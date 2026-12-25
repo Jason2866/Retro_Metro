@@ -154,6 +154,12 @@ void DrawLargePixel16Sub(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uin
 void DrawLargePixel16Sub1_2(uint32_t Tile, int32_t Offset, uint32_t StartPixel, uint32_t Pixels, uint32_t StartLine,
                             uint32_t LineCount);
 
+/* Retro_Metro: what the lists in GFX.OBJLines were made from, one word a sprite
+ * and one for the rest, so S9xSetupOBJ can tell when they're still right: games
+ * also change tiles and palettes, or move FirstSprite there and back. */
+static uint32_t OBJKeys[129];
+static bool OBJKeysValid;
+
 S9X_COLD_INIT bool S9xInitGFX(void) {
 	/* Pico port: LocalState is ~22 KB of scanline/sprite scratch
     * (LineData[240] + LineMatrixData[240] + OBJLines[239]). OBJLines is
@@ -171,6 +177,7 @@ S9X_COLD_INIT bool S9xInitGFX(void) {
 	memset(LocalState, 0, sizeof(*LocalState));
 
 	GFX.OBJLines = LocalState->OBJLines;
+	OBJKeysValid = false;  /* Retro_Metro */
 	GFX.RealPitch = GFX.Pitch2 = GFX.Pitch;
 	GFX.ZPitch = GFX.Pitch;
 	GFX.ZPitch >>= 1;
@@ -433,61 +440,82 @@ void S9xSetupOBJ(void) {
     * easy, the last is somewhat more ... interesting. So we split them up. */
 
 	if (!PPU.OAMPriorityRotation || !(PPU.OAMFlip & PPU.OAMAddr & 1)) {
-		int32_t Y;
-		int32_t i;
-		uint8_t FirstSprite;
 		/* normal case */
-		uint8_t LineOBJ[SNES_HEIGHT_EXTENDED];
-		memset(LineOBJ, 0, sizeof(LineOBJ));
-		for (i = 0; i < SNES_HEIGHT_EXTENDED; i++) {
-			GFX.OBJLines[i].RTOFlags = 0;
-			GFX.OBJLines[i].Tiles = SNES_SPRITE_TILE_PER_LINE;
+		/* Retro_Metro: rewritten for speed, with the same result. Nothing to do
+       * if no input changed; the lines a sprite covers are worked out before
+       * the loop over them; and each line's flags are set once, at the end
+       * (Tiles only ever goes down). */
+		int32_t Y, i;
+		uint8_t FirstSprite = PPU.FirstSprite, Flags = 0;
+		uint8_t LineOBJ[SNES_HEIGHT_EXTENDED]; /* sprites on the line, also those past 32 */
+		uint32_t Key = PPU.OBJSizeSelect | (FirstSprite << 8), Changed = Key ^ OBJKeys[128];
+		OBJKeys[128] = Key;
+		for (i = 0; i < 128; i++) {
+			const SOBJ* Obj = &PPU.OBJ[i];
+			Key = (uint16_t)Obj->HPos | ((uint32_t)(Obj->VPos & 0xff) << 16) | (Obj->Size ? 1u << 24 : 0) |
+			      (Obj->VFlip ? 1u << 25 : 0);
+			Changed |= Key ^ OBJKeys[i];
+			OBJKeys[i] = Key;
 		}
-		FirstSprite = PPU.FirstSprite;
+		if (OBJKeysValid && !Changed) {
+			IPPU.OBJChanged = false;
+			return;
+		}
+		OBJKeysValid = true;
+
+		memset(LineOBJ, 0, sizeof(LineOBJ));
+		for (i = 0; i < SNES_HEIGHT_EXTENDED; i++) GFX.OBJLines[i].Tiles = SNES_SPRITE_TILE_PER_LINE;
 		S = FirstSprite;
 		do {
-			int32_t HPos;
-			if (PPU.OBJ[S].Size) {
-				GFX.OBJWidths[S] = LargeWidth;
-				Height = LargeHeight;
-			} else {
-				GFX.OBJWidths[S] = SmallWidth;
-				Height = SmallHeight;
-			}
-			HPos = PPU.OBJ[S].HPos;
+			const SOBJ* Obj = &PPU.OBJ[S];
+			int32_t Width = Obj->Size ? LargeWidth : SmallWidth;
+			int32_t HPos = Obj->HPos;
+			Height = Obj->Size ? LargeHeight : SmallHeight;
+			GFX.OBJWidths[S] = Width;
 			if (HPos == -256) HPos = 256;
-			if (HPos > -GFX.OBJWidths[S] && HPos <= 256) {
-				uint8_t line, Y;
-				if (HPos < 0) GFX.OBJVisibleTiles[S] = (GFX.OBJWidths[S] + HPos + 7) >> 3;
-				else if (HPos + GFX.OBJWidths[S] >= 257) GFX.OBJVisibleTiles[S] = (257 - HPos + 7) >> 3;
-				else GFX.OBJVisibleTiles[S] = GFX.OBJWidths[S] >> 3;
-				for (line = 0, Y = (uint8_t)(PPU.OBJ[S].VPos & 0xff); line < Height; Y++, line++) {
-					if (Y >= SNES_HEIGHT_EXTENDED) continue;
-					if (LineOBJ[Y] >= 32) {
-						GFX.OBJLines[Y].RTOFlags |= 0x40;
-						continue;
+			if (HPos > -Width && HPos <= 256) {
+				/* Yes, Width not Height. It so happens that the
+             * sprites with H = 2 * W flip as two W * W sprites. */
+				const uint32_t Flip = Obj->VFlip ? Width - 1 : 0;
+				const uint32_t Top = Obj->VPos & 0xff;
+				int32_t Visible = Width >> 3;
+				uint32_t Part;
+				if (HPos < 0) Visible = (Width + HPos + 7) >> 3;
+				else if (HPos + Width >= 257) Visible = (257 - HPos + 7) >> 3;
+				GFX.OBJVisibleTiles[S] = Visible;
+				/* From Top down, then what wraps around from line 255 to line 0. */
+				for (Part = 0; Part < 2; Part++) {
+					uint32_t line = Part ? 256 - Top : 0;
+					uint32_t First = Part ? 0 : Top;
+					uint32_t End = Top + Height - (Part ? 256 : 0);
+					SOBJLines* L;
+					if (Part && Top + Height <= 256) break;
+					if (End > SNES_HEIGHT_EXTENDED) End = SNES_HEIGHT_EXTENDED;
+					if (First >= End) continue; /* starts below the last line: only the wrapped part shows */
+					for (L = &GFX.OBJLines[First]; First < End; First++, line++, L++) {
+						uint32_t n = LineOBJ[First];
+						LineOBJ[First] = n + 1;
+						if (n >= 32) continue;
+						L->Tiles -= Visible;
+						L->OBJ[n].Sprite = S;
+						L->OBJ[n].Line = line ^ Flip;
 					}
-					GFX.OBJLines[Y].Tiles -= GFX.OBJVisibleTiles[S];
-					if (GFX.OBJLines[Y].Tiles < 0) GFX.OBJLines[Y].RTOFlags |= 0x80;
-					GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = S;
-					if (PPU.OBJ[S].VFlip) {
-						/* Yes, Width not Height. It so happens that the
-                   * sprites with H = 2 * W flip as two W * W sprites. */
-						GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Line = line ^ (GFX.OBJWidths[S] - 1);
-					} else GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Line = line;
-					LineOBJ[Y]++;
 				}
 			}
 			S = (S + 1) & 0x7F;
 		} while (S != FirstSprite);
 
-		for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++)
-			if (LineOBJ[Y] < 32) /* Add the sentinel */
-				GFX.OBJLines[Y].OBJ[LineOBJ[Y]].Sprite = -1;
-		for (Y = 1; Y < SNES_HEIGHT_EXTENDED; Y++) GFX.OBJLines[Y].RTOFlags |= GFX.OBJLines[Y - 1].RTOFlags;
+		for (Y = 0; Y < SNES_HEIGHT_EXTENDED; Y++) {
+			SOBJLines* L = &GFX.OBJLines[Y];
+			if (LineOBJ[Y] < 32) L->OBJ[LineOBJ[Y]].Sprite = -1; /* Add the sentinel */
+			else if (LineOBJ[Y] > 32) Flags |= 0x40;
+			if (L->Tiles < 0) Flags |= 0x80;
+			L->RTOFlags = Flags; /* and those of the lines above */
+		}
 	} else /* evil FirstSprite+Y case */
 	{
 		int32_t j, Y;
+		OBJKeysValid = false;  /* Retro_Metro */
 		/* First, find out which sprites are on which lines */
 		// uint8_t OBJOnLine[SNES_HEIGHT_EXTENDED][128];
 

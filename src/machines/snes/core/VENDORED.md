@@ -36,6 +36,7 @@ Each change is marked `Retro_Metro` in the source.
 
   Not defined: `PICO_SNESPLUS_HSTX` (RGB555 output; we use RGB565), `RENDER_TO_FB` (the RP2350 strip renderer; we render whole frames), `ENABLE_MSU1`.
 - **`port.h`:** `S9X_COLD_INIT` only if not already defined.
+- **`snes_gfx.c`, `S9xSetupOBJ`:** the normal case (no FirstSprite+Y) is rewritten for speed, with the same result. It returns at once if nothing it uses has changed (`OBJKeys`).
 - **`snes_memmap.c`:** no `<malloc.h>` (not on macOS).
 - **`snes_snapshot.c`:** `<stdio.h>`/`<string.h>`, which retro-go's headers had supplied.
 - **Left out:** pico-snesPlus's `port_glue.cpp` and `port_alloc.cpp`, which are RP2350-specific. `../rm_snes.c` provides the port layer instead.
@@ -46,7 +47,7 @@ Each change is marked `Retro_Metro` in the source.
 - **Guard space:** one line before and after each block. A tile clipped at the left edge reads the depth a few pixels before x = 0, which on the first line is before the buffer. Found by AddressSanitizer in 7 of the card's 19 games.
 - **Save states:** declined for carts with an expansion chip (SA-1, Super FX, DSP-1, S-DD1, SPC7110, C4, OBC1, S-RTC), because the snapshot doesn't hold the chip's state.
 - **Battery saves:** pico-snesPlus's `.SAV` format (the battery RAM, plus a 32-byte "S7RT" clock trailer for SPC7110 carts), so saves move between the two.
-- **Two-tier memory:** `port_alloc_sram` asks for internal RAM and `port_alloc_psram` for PSRAM through `heap_caps_malloc` on the board, falling back to `malloc`.
+- **Two-tier memory:** `port_alloc_sram` asks for internal RAM and `port_alloc_psram` for PSRAM through `heap_caps_malloc` on the board, falling back to `malloc`. The internal RAM leaves out the slow LP SRAM (`MALLOC_CAP_DMA`).
 
 ## Not done
 

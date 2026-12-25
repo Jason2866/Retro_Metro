@@ -34,10 +34,12 @@
 // ---- Port layer --------------------------------------------------------------
 
 // Two tiers, as on the RP2350: the hot working set in internal RAM when it
-// fits, the rest in PSRAM. On a computer both are malloc.
+// fits, the rest in PSRAM. On a computer both are malloc. MALLOC_CAP_DMA leaves
+// out the 32 KB of LP SRAM, which count as internal but are uncached and far
+// slower than PSRAM behind its cache.
 void* port_alloc_sram(size_t bytes) {
 #if defined(ESP_PLATFORM)
-	void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+	void* p = heap_caps_malloc(bytes, MALLOC_CAP_INTERNAL | MALLOC_CAP_DMA | MALLOC_CAP_8BIT);
 	if (p) return p;
 #endif
 	return malloc(bytes);
