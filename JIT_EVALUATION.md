@@ -369,7 +369,11 @@ in one run, 10 s each:
   Pilotwings). After loading, only the first picture drawn can differ, as before.
   DSP-1 games such as the last two couldn't be saved at all before; the state now holds
   that chip. Saving takes 0.2–0.3 s instead of about 5 s, because the file is written
-  in larger pieces; the first save after a start can still take 4–5 s.
+  in larger pieces; the first save after a start took
+  another 4 s, because rewriting the Wi-Fi file at every join sent FatFs back
+  to the start of the FAT to look for free space. That file is now only written
+  when it changes. The card itself still pauses now and then for up to 0.6 s
+  per write, which can stretch a single save to a few seconds.
 
 ### Showing the picture one frame later
 

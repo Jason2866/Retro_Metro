@@ -95,12 +95,23 @@ bool read_saved(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
 }
 
 void save(const std::string& ssid, const std::string& pass, hal_net_auth_t auth) {
-	FILE* f = fopen(g_file.c_str(), "w");
-	if (!f) return set_message("Joined, but couldn't save the network to the SD card");
+	// This runs after every join, so mostly there is nothing new to write.
+	std::string old_ssid, old_pass;
+	hal_net_auth_t old_auth = HAL_NET_AUTH_UNKNOWN;
+	if (read_saved(&old_ssid, &old_pass, &old_auth) && old_ssid == ssid && old_pass == pass && old_auth == auth) return;
+	// A new file, then a rename: truncating the old one would make FatFs look for
+	// free space from there on, and the next save would read through the whole FAT
+	// (4 s on a full card).
+	const std::string tmp = g_file + ".tmp";
+	const char* failed = "Joined, but couldn't save the network to the SD card";
+	FILE* f = fopen(tmp.c_str(), "w");
+	if (!f) return set_message(failed);
 	fprintf(f,
 	        "# Retro_Metro Wi-Fi: the network it joins (written by Network settings)\nssid=%s\npassword=%s\nauth=%d\n",
 	        ssid.c_str(), pass.c_str(), (int)auth);
-	fclose(f);
+	if (fclose(f) != 0) return set_message(failed);
+	remove(g_file.c_str());  // FAT's rename won't overwrite
+	if (rename(tmp.c_str(), g_file.c_str()) != 0) set_message(failed);
 }
 
 const char* why(hal_net_status_t s) {
