@@ -407,6 +407,8 @@ struct SDSP4 {
 
 uint8_t S9xGetDSP(uint16_t);
 void S9xSetDSP(uint8_t, uint16_t);
+/* Retro_Metro: the DSP-1's whole state, for save states; NULL without that chip. */
+void* S9xDSP1State(size_t* size);
 void S9xResetDSP(void);
 void S9xInitDSP(void);
 uint8_t DSP1GetByte(uint16_t);

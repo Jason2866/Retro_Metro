@@ -24,6 +24,7 @@
 #include "machines/snes/core/memmap.h"
 #include "machines/snes/core/ppu.h"
 #include "machines/snes/core/soundux.h"
+#include "machines/snes/core/snes_draw.h"
 #include "machines/snes/core/spc7110.h"
 #include "machines/snes/core/snapshot.h"
 
@@ -317,18 +318,10 @@ void rm_snes_skip_video(bool skip) {
 	g_skip_video = skip;
 }
 
-void rm_snes_run_frame(void) {
-	if (!g_running) return;
-	// Drawing is much of a frame's work here; a frame that won't be shown
-	// runs the game without it (the board can't emulate SNES at full speed).
-	IPPU.RenderThisFrame = !g_skip_video;
-	S9xMainLoop();
-	g_frames++;
-	if (Settings.SPC7110RTC) S9xSPC7110RTCTick((uint64_t)(g_frames * 1000000.0 / RM_SNES_FPS));
-	if (g_skip_video) return;  // g_frame keeps the last picture
-
-  // The picture: 256 or 512 wide, up to 239 lines, doubled when interlaced.
-	int w = IPPU.RenderedScreenWidth, h = IPPU.RenderedScreenHeight;
+// Called where the core draws (core/snes_draw.c), when a picture is done.
+void rm_snes_picture(void) {
+	// The picture: 256 or 512 wide, up to 239 lines, doubled when interlaced.
+	int w = S9xDrawIPPU->RenderedScreenWidth, h = S9xDrawIPPU->RenderedScreenHeight;
 	if (w <= 0 || w > FB_W) w = 256;
 	if (h <= 0 || h > FB_H) h = 224;
 	const uint16_t* src = (const uint16_t*)GFX.Screen;
@@ -338,15 +331,36 @@ void rm_snes_run_frame(void) {
 	// interlace halves its height, extra lines add height.
 	g_fmt.w = (uint16_t)w;
 	g_fmt.h = (uint16_t)h;
-	int lines = IPPU.Interlace ? h / 2 : h;
+	int lines = S9xDrawIPPU->Interlace ? h / 2 : h;
 	g_fmt.dar_num = 256 * 7;
 	g_fmt.dar_den = (uint16_t)(lines * 6);
 }
 
+void rm_snes_set_late(bool late) {
+	S9xDrawSetLate(late);
+}
+
+void rm_snes_run_frame(void) {
+	if (!g_running) return;
+	S9xDrawNext();
+	// Drawing is much of a frame's work here; a frame that won't be shown
+	// runs the game without it (the board can't emulate SNES at full speed).
+	IPPU.RenderThisFrame = !g_skip_video;
+	S9xMainLoop();
+	g_frames++;
+	if (Settings.SPC7110RTC) S9xSPC7110RTCTick((uint64_t)(g_frames * 1000000.0 / RM_SNES_FPS));
+	if (g_skip_video) return;  // g_frame keeps the last picture
+	S9xDrawFinish();
+}
+
+// After a frame without a picture, the last one may still be on its way here
+// (rm_snes_set_late); after a drawn frame S9xDrawFinish has waited.
 const uint16_t* rm_snes_frame(void) {
+	if (g_skip_video) S9xDrawSync();
 	return g_frame;
 }
 const rm_video_format_t* rm_snes_frame_format(void) {
+	if (g_skip_video) S9xDrawSync();
 	return &g_fmt;
 }
 
@@ -374,12 +388,12 @@ bool rm_snes_has_battery(void) {
 }
 
 // Save states: snes9x's snapshot (core/snes_snapshot.c, from retro-go) holds
-// the CPU, PPU, DMA, APU and sound state and the RAMs, but none of the
-// expansion chips' own state (SA-1, Super FX, DSP-1, S-DD1, SPC7110, C4...),
-// so for those carts a state would come back broken: declined instead.
+// the CPU, PPU, DMA, APU and sound state, the RAMs and a DSP-1, but none of the
+// other expansion chips' state (SA-1, Super FX, DSP-2 to 4, S-DD1, SPC7110,
+// C4...), so for those carts a state would come back broken: declined instead.
 static bool states_supported(void) {
 	return !(Settings.SA1 || Settings.SuperFX || Settings.SDD1 || Settings.SPC7110 || Settings.C4 || Settings.OBC1 ||
-	         Settings.DSP1Master || Settings.SRTC);
+	         (Settings.DSP1Master && Settings.DSP != 1) || Settings.SRTC);
 }
 
 bool rm_snes_state_save(const char* path) {
@@ -394,11 +408,14 @@ bool rm_snes_state_save(const char* path) {
 
 bool rm_snes_state_load(const char* path) {
 	if (!g_running || !path || !states_supported()) return false;
+	S9xDrawSync();
 	return S9xLoadState(path);
 }
 
 void rm_snes_reset(void) {
-	if (g_running) S9xSoftReset();
+	if (!g_running) return;
+	S9xDrawSync();
+	S9xSoftReset();
 }
 
 const char* rm_snes_info(void) {

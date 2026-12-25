@@ -300,6 +300,7 @@ const std::vector<Menu>& menu_templates() {
 			{MI::SYSSET, "", "Crop overscan", "game.overscan", 0, nullptr},
 			{MI::SYSSET, "", "Palette", "game.gb_palette", 0, nullptr},
 			{MI::SYSSET, "", "Screen rotation", "game.arcade_rotation", 0, nullptr},
+			{MI::SET, "", "Faster, 1 frame delay", "game.snes_late", 0, nullptr},
 			{MI::SUB, "", "Buttons", "this", M_REMAP, nullptr},
 			{MI::ACTION, LV_SYMBOL_CLOSE, "Quit game", "game.quit", 0, nullptr},
 		}};
@@ -475,7 +476,7 @@ bool gba_bios_on_card() {
 
 // Rows that only some systems have: "Crop overscan" where the picture has
 // overscan to crop (NES, Master System...), not on a Game Boy; "Palette"
-// only on the Game Boy; "Screen rotation" only on Arcade.
+// only on the Game Boy; "Screen rotation" only on Arcade; "Faster" only on SNES.
 bool row_applies(const MenuItem& it) {
 	// A game to mark: not a folder, not an empty list.
 	if (it.type == MI::FAVORITE) return ui && cur_sys() && selected() && !selected()->is_folder;
@@ -492,6 +493,7 @@ bool row_applies(const MenuItem& it) {
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "gb");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.arcade_rotation"))
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "arcade");
+	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.overscan") && ui && cur_sys()) {
 		const rm_video_format_t* f = rm_video_system_format(game_sys()->info->id);
 		return !f || f->crop_top || f->crop_bottom || f->crop_left || f->crop_right;

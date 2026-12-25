@@ -83,6 +83,12 @@ void S9xResetDSP(void) {
 	}
 }
 
+/* Retro_Metro */
+void* S9xDSP1State(size_t* size) {
+	*size = sizeof(*DSP1);
+	return Settings.DSP == 1 ? DSP1 : NULL;
+}
+
 uint8_t S9xGetDSP(uint16_t address) {
 	return GetDSP ? ((*GetDSP)(address)) : OpenBus;
 }

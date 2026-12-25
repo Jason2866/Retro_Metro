@@ -54,6 +54,7 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"game.overscan", RM_SET_BOOL, 1, 0, 1, 1, nullptr, nullptr},
 	{"game.gb_palette", RM_SET_CHOICE, 0, 0, 0, 0, GB_PALETTE, nullptr},
 	{"game.arcade_rotation", RM_SET_CHOICE, 0, 0, 0, 0, ARCADE_ROTATION, nullptr},
+	{"game.snes_late", RM_SET_BOOL, 1, 0, 1, 1, nullptr, nullptr},  // faster, a frame's delay (src/machines/snes)
 	{"game.gba_bios", RM_SET_BOOL, 1, 0, 1, 1, nullptr, nullptr},  // the BIOS file on the card, if there is one
 	{"game.bezel", RM_SET_CHOICE, 0, 0, 0, 0, BEZELS_BUILTIN, nullptr},
 	{"game.slot", RM_SET_RANGE, 1, 1, 4, 1, nullptr,

@@ -11,7 +11,7 @@
 // interlaced modes some games use: rm_snes_frame_format()) and that frame's
 // mono audio. Battery saves in pico-snesPlus's .SAV format (the battery RAM,
 // plus the SPC7110 clock). Save states, except for carts with an expansion
-// chip (the state wouldn't include the chip's).
+// chip other than the DSP-1 (the state wouldn't include the chip's).
 
 #ifndef RM_SNES_RM_SNES_H
 #define RM_SNES_RM_SNES_H
@@ -50,6 +50,9 @@ void rm_snes_set_pad(uint32_t bits);
 void rm_snes_run_frame(void);
 // True: the next rm_snes_run_frame() emulates without drawing (rm_machine.h, skip_video).
 void rm_snes_skip_video(bool skip);
+// True: rm_snes_frame() is the picture before the last one drawn. A frame's delay,
+// but then this core never waits for the one that draws (core/snes_draw.c).
+void rm_snes_set_late(bool late);
 const uint16_t* rm_snes_frame(void);
 const rm_video_format_t* rm_snes_frame_format(void);
 uint32_t rm_snes_audio(int16_t* out, uint32_t cap);

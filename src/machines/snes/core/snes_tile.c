@@ -8,6 +8,8 @@
 #include "display.h"
 #include "gfx.h"
 #include "tile.h"
+#define SNES_DRAW_SIDE  /* Retro_Metro */
+#include "snes_draw.h"
 
 static const uint32_t HeadMask[4] = {
 #ifdef MSB_FIRST

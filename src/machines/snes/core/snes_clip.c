@@ -6,6 +6,8 @@
 #include "snes9x.h"
 #include "memmap.h"
 #include "ppu.h"
+#define SNES_DRAW_SIDE  /* Retro_Metro */
+#include "snes_draw.h"
 
 typedef struct {
 	uint32_t Left;
