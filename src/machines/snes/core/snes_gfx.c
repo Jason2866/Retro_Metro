@@ -491,6 +491,7 @@ void S9xSetupOBJ(void) {
 					SOBJLines* L;
 					if (Part && Top + Height <= 256) break;
 					if (End > SNES_HEIGHT_EXTENDED) End = SNES_HEIGHT_EXTENDED;
+					if (First >= End) continue; /* starts below the last line: only the wrapped part shows */
 					for (L = &GFX.OBJLines[First]; First < End; First++, line++, L++) {
 						uint32_t n = LineOBJ[First];
 						LineOBJ[First] = n + 1;
