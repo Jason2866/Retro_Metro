@@ -121,12 +121,9 @@ profile, for the game core's time per drawn frame.
 
 Notes:
 
-- **4:** the time doesn't disappear, it moves to core 0, which also presents
-  the picture and runs USB and Wi-Fi. In snes, drawing can take longer than a
-  frame, so core 0 may become the limit and frames would still be dropped. The
-  renderer needs its own copy of video memory and registers, or a queue of
-  writes, as in the GBA core's
-  [thread-renderer.c](src/machines/gba/core/src/gba/renderers/thread-renderer.c).
+- **4:** the time doesn't disappear, it moves to core 0. The renderer needs its own
+  copy of video memory and registers, or a queue of changes, as md has. Core 0 has the
+  time for it, see [Room for snes drawing on core 0](#room-for-snes-drawing-on-core-0).
 - **3:** the sort goes through all 128 sprites, and games that change sprites
   during the picture trigger it several times per drawn frame.
 - **5:** skipped arcade frames take only about 1 ms less than drawn ones, because
@@ -301,6 +298,29 @@ Two other places asked for internal RAM the same way. Neither gets LP SRAM today
 - **Decompressor tables** for zipped games (`rm_rom_loader.cpp`): 11 KB, in fast
   internal RAM in both zipped games checked. The loader now leaves out LP SRAM too, in
   case less RAM is free one day. Loading takes the same time.
+
+## Room for snes drawing on core 0
+
+Measured in the real game loop. A task on core 0 below the presenter, at the priority
+md's drawing has, got 91–92 % of the time. It was never held up for more than 1.3 ms.
+Presenting a frame takes about 7 ms, but most of that is waiting for the PPA.
+
+As a test, that task drew the real frames while core 1 waited:
+
+| game | rest of the frame on core 1 | drawing on core 0 | 95 % of the frames within |
+| --- | --- | --- | --- |
+| Super Mario Kart | 6.0 ms | 10.6 ms | 13.5 ms |
+| Street Fighter II | 4.6 ms | 9.0 ms | 9.5 ms |
+| Super Mario World | 4.8 ms | 11.8 ms | 12.5 ms |
+| Kirby Super Star (SA-1) | 6.8 ms | 9.3 ms | 14.0 ms |
+
+- In the two games whose scenes were alike, drawing takes as long on core 0 as on
+  core 1 (Street Fighter II 9.0 and 8.8 ms, Super Mario World 11.8 and 11.7 ms).
+- Side by side, both parts fit into 16.7 ms, so 60 frames per second are possible.
+- **The risk is memory.** With a task on core 0 copying PSRAM without a break,
+  emulation and drawing on core 1 took about twice as long. Drawing loads the memory
+  far less than that, but how much it slows the other core was not measured. The
+  heaviest scenes have 2.7 ms to spare, and copying the video memory comes on top.
 
 ## How well each core would suit a JIT
 
