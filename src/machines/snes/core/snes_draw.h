@@ -26,10 +26,14 @@ extern SDrawMemory S9xDrawMemory;
 // The emulator's side
 bool S9xDrawOpen(void);
 void S9xDrawClose(void);
-void S9xDrawFinish(void);           // waits until the frame is drawn
+void S9xDrawSetLate(bool late);     // from the next frame on: show each picture a frame later
+void S9xDrawNext(void);             // before each frame: the last picture's buffer is free again
+void S9xDrawFinish(void);           // after a drawn frame: waits for its picture (late: the one before)
+void S9xDrawSync(void);             // waits until nothing is left to draw
 uint8_t S9xSpriteFlags(void);       // $213E's range and time over
 
 // The drawing side (snes_gfx.c)
+void rm_snes_picture(void);         // rm_snes.c: a picture is done in GFX.Screen
 void S9xDrawStart(void);
 void S9xDrawBlock(void);
 void S9xDrawEnd(void);

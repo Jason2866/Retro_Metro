@@ -41,16 +41,17 @@ Each change is marked `Retro_Metro` in the source.
   - The emulator queues blocks of lines with what changed: registers, sprites, colours, VRAM pages and scroll values. A task on core 0 applies them to its own copies and draws. Without the task (host builds) the same code draws at once.
   - `snes_gfx.c`, `snes_tile.c`, `snes_clip.c`: `PPU`, `IPPU` and `Memory` mean the drawing side's copies (`SNES_DRAW_SIDE`). `S9xStartScreenRefresh`, `RenderLine`, `S9xUpdateScreen` and `S9xEndScreenRefresh` are split: the emulator's halves are in `snes_draw.c`.
   - `ppu.h`: VRAM writes mark a 256-byte page (`S9xVRAMWritten`) instead of clearing the tile cache's flags, which the drawing side does. `snes_ppu.c` (reset) and `snes_snapshot.c` (load) mark all of VRAM.
-  - `snes_ppu.c`, `$213E`: the range/time-over flags are worked out when a game reads them (`S9xSpriteFlags`), after the picture from the sprites it was drawn with. Before, a read in a frame that isn't drawn used the next picture's sprites; Axelay reads them all the time.
+  - The emulator waits for its picture at the end of a frame, or with `S9xDrawSetLate` (the setting `game.snes_late`, on by default) for the one before: faster, a frame's delay, no second picture buffer.
+  - `snes_ppu.c`, `$213E`: the range/time-over flags are worked out when a game reads them (`S9xSpriteFlags`), for each line from the sprites it was drawn with. Before, a read in a frame that isn't drawn used the next picture's sprites; Axelay reads them all the time.
 - **`snes_memmap.c`:** no `<malloc.h>` (not on macOS).
-- **`snes_snapshot.c`:** `<stdio.h>`/`<string.h>`, which retro-go's headers had supplied.
+- **`snes_snapshot.c`:** `<stdio.h>`/`<string.h>`, which retro-go's headers had supplied. A DSP-1's state (`S9xDSP1State`, `snes_dsp.c`) comes after the rest, for carts that have one. The file is written through a 16 KB buffer.
 - **Left out:** pico-snesPlus's `port_glue.cpp` and `port_alloc.cpp`, which are RP2350-specific. `../rm_snes.c` provides the port layer instead.
 
 ## In the glue (`../rm_snes.c`)
 
 - **Render buffers:** 512×480, so the hi-res and interlaced modes fit; pico-snesPlus's full-frame path sized them 256×239, and notes the 512-wide layouts overflowed. The screen and sub-screen share one allocation, and so do the two depth buffers, because `gfx.c` keeps the distance between each pair in an `int`.
 - **Guard space:** one line before and after each block. A tile clipped at the left edge reads the depth a few pixels before x = 0, which on the first line is before the buffer. Found by AddressSanitizer in 7 of the card's 19 games.
-- **Save states:** declined for carts with an expansion chip (SA-1, Super FX, DSP-1, S-DD1, SPC7110, C4, OBC1, S-RTC), because the snapshot doesn't hold the chip's state.
+- **Save states:** declined for carts with an expansion chip (SA-1, Super FX, DSP-2 to 4, S-DD1, SPC7110, C4, OBC1, S-RTC), because the snapshot doesn't hold the chip's state. It does for the DSP-1.
 - **Battery saves:** pico-snesPlus's `.SAV` format (the battery RAM, plus a 32-byte "S7RT" clock trailer for SPC7110 carts), so saves move between the two.
 - **Two-tier memory:** `port_alloc_sram` asks for internal RAM and `port_alloc_psram` for PSRAM through `heap_caps_malloc` on the board, falling back to `malloc`. The internal RAM leaves out the slow LP SRAM (`MALLOC_CAP_DMA`).
 

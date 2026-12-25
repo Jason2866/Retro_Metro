@@ -113,7 +113,7 @@ profile, for the game core's time per drawn frame.
 | 1 | `-mno-save-restore` for snes and md | **measured**, see below | a few lines of CMake | **done** |
 | 2 | md: draw on core 0 | **measured**: 4–6 ms, see below | medium | **done** |
 | 3 | snes: cheaper sprite sort (`S9xSetupOBJ`) | **measured**: 0.5–12 ms, see below | low | **done** |
-| 4 | snes: draw on core 0 | **measured**: 3–6 ms, see below; 3–7 ms more without the wait | high | **prototype works** |
+| 4 | snes: draw on core 0 | **measured**: 3–6 ms, see below; up to 7 frames per second more [without the wait](#showing-the-picture-one-frame-later) | high | **works**, switchable |
 | 5 | arcade: don't draw skipped frames | up to about a third of a skipped frame | low to medium | if needed |
 | 6 | md: YM2612 on core 0 | up to about 3 ms | medium | look at it later |
 | 7 | JIT for the 68000 | about 2–3 ms | very high | no; measure again after 1, 2 and 6 |
@@ -353,17 +353,47 @@ in one run, 10 s each:
 - The first column includes the queue, which the old code didn't have, so it can make
   the gain look larger. The last column is the old code, but in other scenes. The gain
   lies between about 2 and 7 frames per second.
-- **What limits it now is the wait:** 4–8 ms per drawn frame in the game loop. Core 0
+- **What limits it then is the wait:** 4–8 ms per drawn frame in the game loop. Core 0
   gets its first lines only once core 1 has emulated them, and drawing takes longer
-  than the emulation. Not waiting, and showing the picture one frame later, would save
-  that, for 17 ms more delay between button and picture. This wasn't tried.
-- **Same output:** on the Mac, twelve games of 3000 frames have the same picture and
-  sound as before. With frames skipped, Axelay differs in three drawn frames, and there
-  the old code was wrong (see `$213E` in [VENDORED.md](src/machines/snes/core/VENDORED.md)).
-  Save states load to the same pictures. AddressSanitizer and ThreadSanitizer found
-  nothing. On the board, the four games end in the same picture.
+  than the emulation. See the next section.
+- **Same output:** on the Mac, 397 ROMs ran 1500 frames each with the old and the new
+  code. In 391 every picture and all sound are the same, among them games in 512-wide,
+  239-line and interlaced modes. In five, one black picture has the size of the one
+  before. Derby Jockey 2 can't be compared: the old code's own runs differ.
+- **An old fault fixed:** with frames skipped, Axelay got the wrong sprite flags (see
+  `$213E` in [VENDORED.md](src/machines/snes/core/VENDORED.md)).
+- Save states load to the same pictures as before. AddressSanitizer and ThreadSanitizer
+  find nothing. On the board, the four games end in the same picture.
 - **Cost:** about 340 KB of PSRAM.
-- **Not tested:** save states on the board, and games in the 512-wide or interlaced modes.
+- **Save states on the board** work in both modes (Super Mario World, Super Mario Kart,
+  Pilotwings). After loading, only the first picture drawn can differ, as before.
+  DSP-1 games such as the last two couldn't be saved at all before; the state now holds
+  that chip. Saving takes 0.2–0.3 s instead of about 5 s, because the file is written
+  in larger pieces; the first save after a start can still take 4–5 s.
+
+### Showing the picture one frame later
+
+The in-game menu of snes games has a switch, "Faster, 1 frame delay" (`game.snes_late`,
+on by default). Core 1 then doesn't wait for its own picture but for the one before,
+which is nearly always done. Button to picture takes one frame (17 ms) more. It needs
+no second picture buffer: core 0 copies a finished picture only when core 1 has handed
+on the last one.
+
+Real game loop, shown frames per second. Both modes alternated every 2 s in one run,
+10 s each:
+
+| game | waiting | one frame later | core 1 waits per drawn frame |
+| --- | --- | --- | --- |
+| Super Mario Kart | 46.7 | 53.4 | 6.7 → 1.2 ms |
+| Street Fighter II | 60.1 | 59.9 | 6.4 → 0.0 ms |
+| Super Mario World | 52.3 | 55.8 | 7.9 → 6.8 ms |
+| Kirby Super Star (SA-1) | 50.2 | 57.9 | 6.2 → 0.5 ms |
+
+- The scenes differ between runs: in others the gain was 5–6 (Super Mario Kart), 4
+  (Super Mario World) and 1–3 (Kirby).
+- Super Mario World still waits: there drawing alone takes too long for core 0.
+- The pictures are exactly those of the waiting mode, one drawn frame later, in the same
+  comparison of 397 ROMs (but for Derby Jockey 2).
 
 ## How well each core would suit a JIT
 

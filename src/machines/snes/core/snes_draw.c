@@ -13,9 +13,13 @@
 // doesn't start at the end of the picture only, a block is also cut every
 // S9X_DRAW_LINES lines.
 //
-// The emulator waits for the picture at the end of its frame (S9xDrawFinish),
-// so it's shown without a frame's delay. Both cores share the L1 data cache on
-// the ESP32-P4: the ring needs only ordered loads and stores.
+// Unless told otherwise the emulator waits for the picture at the end of its frame
+// (S9xDrawFinish), so it's shown without a frame's delay. With S9xDrawSetLate it
+// waits for the one before instead: a frame's delay, but emulating and drawing
+// overlap in full. The picture's copy (rm_snes_picture) then belongs to the start
+// of the next frame, when the caller is done with the last copy: one buffer does.
+// Both cores share the L1 data cache on the ESP32-P4: the ring needs only ordered
+// loads and stores.
 
 #include <stddef.h>
 #include <string.h>
@@ -82,6 +86,9 @@ static buffers_t* g_b;
 static uint32_t g_head;       // the emulator's
 static uint32_t g_published;  // up to here the drawing side may read
 static uint32_t g_tail;       // the drawing side's
+static uint32_t g_picture, g_picture_before;  // the ring after the last picture's copy, and after the last frame's
+static bool g_late, g_want_late;
+static bool g_hold;  // late: this frame's picture is queued, its copy waits for S9xDrawNext
 #ifdef ESP_PLATFORM
 static uint32_t g_sleeping = 1;
 static TaskHandle_t g_task;
@@ -158,7 +165,11 @@ static void replay(void) {
 				case CMD_LINES: t = take_lines(arg, t); break;
 				case CMD_START: S9xDrawStart(); break;
 				case CMD_BLOCK: S9xDrawBlock(); break;
-				case CMD_END: S9xDrawEnd(); break;
+				case CMD_END:
+					set_height((uint16_t)arg);
+					S9xDrawEnd();
+					rm_snes_picture();
+					break;
 			}
 			__atomic_store_n(&g_tail, t, __ATOMIC_RELEASE);
 		}
@@ -183,7 +194,7 @@ static void draw_task(void* arg) {
 // ---- The emulator's side -------------------------------------------------------
 
 static void publish(void) {
-	if (g_published == g_head) return;
+	if (g_hold || g_published == g_head) return;
 	__atomic_store_n(&g_published, g_head, __ATOMIC_SEQ_CST);
 #ifdef ESP_PLATFORM
 	if (g_task) {
@@ -197,6 +208,7 @@ static void publish(void) {
 static void push(int type, uint32_t arg, const void* data, uint32_t words, const void* data2, uint32_t words2) {
 	uint32_t need = words + words2 + 1;
 	if (RING_WORDS - (g_head - __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE)) < need) {
+		g_hold = false;  // rather a torn picture than waiting for ever
 		publish();
 		while (RING_WORDS - (g_head - __atomic_load_n(&g_tail, __ATOMIC_ACQUIRE)) < need) {
 		}
@@ -245,7 +257,74 @@ static void push_state(void) {
 	PPU.RecomputeClipWindows = false;
 }
 
+// ---- $213E's range and time over -----------------------------------------------
+//
+// More than 32 sprites or 34 tiles on a line so far in this picture. Worked out
+// without S9xSetupOBJ's lists, which are the drawing side's: only when a game
+// changes the sprites during the picture, and when it reads the flags. After the
+// picture they still are those of the sprites it was drawn with; games have often
+// written the next one's by then.
+static struct {
+	SOBJ OBJ[128];
+	uint8_t FirstSprite, OBJSizeSelect;
+	bool Rotate;
+	bool any;       // the sprites above are this picture's, from line `from` on
+	int32_t from;
+	uint8_t flags;  // of the lines before
+} g_sprites;
+
+static uint8_t sprite_flags(int32_t from, int32_t to) {
+	static const uint8_t Sizes[8][4] = {{8, 8, 16, 16},   {8, 8, 32, 32},   {8, 8, 64, 64},   {16, 16, 32, 32},
+	                                    {16, 16, 64, 64}, {32, 32, 64, 64}, {16, 32, 32, 64}, {16, 32, 32, 32}};
+	const uint8_t* size = Sizes[g_sprites.OBJSizeSelect & 7];
+	uint8_t n[SNES_HEIGHT_EXTENDED] = {0}, flags = 0;
+	int16_t tiles[SNES_HEIGHT_EXTENDED];
+	if (to > SNES_HEIGHT_EXTENDED) to = SNES_HEIGHT_EXTENDED;
+	if (g_sprites.Rotate && to - from > 1) {  // each line starts with another sprite
+		for (; from < to; from++) flags |= sprite_flags(from, from + 1);
+		return flags;
+	}
+	for (int32_t y = from; y < to; y++) tiles[y] = SNES_SPRITE_TILE_PER_LINE;
+	int32_t first = g_sprites.FirstSprite + (g_sprites.Rotate ? from : 0);
+	for (int32_t i = 0; i < 128; i++) {
+		const SOBJ* o = &g_sprites.OBJ[(first + i) & 0x7F];
+		int32_t w = size[o->Size ? 2 : 0], h = size[o->Size ? 3 : 1], x = o->HPos == -256 ? 256 : o->HPos;
+		if (x <= -w || x > 256) continue;
+		int32_t t = x < 0 ? (w + x + 7) >> 3 : x + w >= 257 ? (257 - x + 7) >> 3 : w >> 3;
+		// Below line 255 a sprite goes on at the top.
+		for (int32_t top = (o->VPos & 0xFF) - 256; top < to; top += 256) {
+			int32_t y = top < from ? from : top, end = top + h < to ? top + h : to;
+			for (; y < end; y++) {
+				if (n[y] == 32) flags |= 0x40;
+				else {
+					n[y]++;
+					if ((tiles[y] -= t) < 0) flags |= 0x80;
+				}
+			}
+		}
+	}
+	return flags;
+}
+
+static void keep_sprites(int32_t from) {
+	memcpy(g_sprites.OBJ, PPU.OBJ, sizeof(g_sprites.OBJ));
+	g_sprites.FirstSprite = PPU.FirstSprite;
+	g_sprites.OBJSizeSelect = PPU.OBJSizeSelect;
+	g_sprites.Rotate = PPU.OAMPriorityRotation && (PPU.OAMFlip & PPU.OAMAddr & 1);
+	g_sprites.from = from;
+	g_sprites.any = true;
+}
+
+uint8_t S9xSpriteFlags(void) {
+	int32_t lines = CPU.V_Counter - FIRST_VISIBLE_LINE;  // done so far
+	if (lines > PPU.ScreenHeight) lines = PPU.ScreenHeight;
+	else if (!IPPU.RenderThisFrame) keep_sprites(0);  // no blocks: the sprites now
+	return g_sprites.any ? g_sprites.flags | sprite_flags(g_sprites.from, lines) : 0;
+}
+
 void S9xStartScreenRefresh(void) {
+	g_sprites.any = false;
+	g_sprites.flags = 0;
 	if (IPPU.RenderThisFrame) {
 		IPPU.PreviousLine = IPPU.CurrentLine = 0;
 		if (PPU.BGMode == 5 || PPU.BGMode == 6) IPPU.Interlace = (Memory.FillRAM[0x2133] & 1);
@@ -299,76 +378,63 @@ void S9xUpdateScreen(void) {
 		push(CMD_LINES, y | (n << 8) | (m7 << 16), &g_b->line[y], n * WORDS(SLineData), &g_b->matrix[y],
 		     m7 ? n * WORDS(SLineMatrixData) : 0);
 	}
+	if (!g_sprites.any) keep_sprites(IPPU.PreviousLine);
+	else if (IPPU.OBJChanged) {
+		g_sprites.flags |= sprite_flags(g_sprites.from, IPPU.PreviousLine);
+		keep_sprites(IPPU.PreviousLine);
+	}
 	push_state();
 	push(CMD_BLOCK, 0, NULL, 0, NULL, 0);
 	IPPU.PreviousLine = IPPU.CurrentLine;
 	publish();
 }
 
-// What $213E's flags come from: the sprites as the picture had them.
-typedef struct {
-	SOBJ OBJ[128];
-	uint8_t FirstSprite, OBJSizeSelect;
-	bool Rotate;
-} sprites_t;
-static sprites_t g_shown;
-
-static void keep_sprites(void) {
-	memcpy(g_shown.OBJ, PPU.OBJ, sizeof(g_shown.OBJ));
-	g_shown.FirstSprite = PPU.FirstSprite;
-	g_shown.OBJSizeSelect = PPU.OBJSizeSelect;
-	g_shown.Rotate = PPU.OAMPriorityRotation && (PPU.OAMFlip & PPU.OAMAddr & 1);
-}
-
 void S9xEndScreenRefresh(void) {
-	keep_sprites();
+	if (!IPPU.RenderThisFrame) keep_sprites(0);
 	if (IPPU.RenderThisFrame) {
 		FLUSH_REDRAW();
-		push(CMD_END, 0, NULL, 0, NULL, 0);
-		publish();
+		push(CMD_END, PPU.ScreenHeight, NULL, 0, NULL, 0);
+		g_picture = g_head;
+		// A long DMA can take the frame on into the next picture (Pilotwings):
+		// its lines mustn't be published either.
+		if (g_late) g_hold = true;
+		else publish();
 	}
 	if (CPU.SRAMModified) CPU.SRAMModified = false;
 }
 
-void S9xDrawFinish(void) {
-	publish();
-	while (__atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) != g_head) {
+static void wait_for(uint32_t at) {
+	while ((int32_t)(__atomic_load_n(&g_tail, __ATOMIC_ACQUIRE) - at) < 0) {
 	}
-	set_height(PPU.ScreenHeight);
+}
+
+void S9xDrawSetLate(bool late) {
+	g_want_late = late;
+}
+
+void S9xDrawNext(void) {
+	g_hold = false;
+	publish();
+	g_late = g_want_late;
+	g_picture_before = g_picture;
+}
+
+void S9xDrawFinish(void) {
+	if (g_late) wait_for(g_picture_before);
+	else S9xDrawSync();
+}
+
+void S9xDrawSync(void) {
+	if (!g_b) return;
+	g_hold = false;
+	publish();
+	wait_for(g_head);
 }
 
 // All of VRAM is new: after a reset or a loaded state.
 void S9xVRAMAllDirty(void) {
 	memset(S9xVRAMDirty, 1, sizeof(S9xVRAMDirty));
 	S9xVRAMAnyDirty = true;
-}
-
-// Range and time over at this moment, without S9xSetupOBJ's lists, which are the
-// drawing side's. After the picture, games have often written the next one's
-// sprites already: then those it was drawn with count.
-uint8_t S9xSpriteFlags(void) {
-	static const uint8_t Sizes[8][4] = {{8, 8, 16, 16},   {8, 8, 32, 32},   {8, 8, 64, 64},   {16, 16, 32, 32},
-	                                    {16, 16, 64, 64}, {32, 32, 64, 64}, {16, 32, 32, 64}, {16, 32, 32, 32}};
-	int32_t line = CPU.V_Counter - FIRST_VISIBLE_LINE;
-	if (line >= PPU.ScreenHeight) line = PPU.ScreenHeight - 1;
-	else keep_sprites();
-	const uint8_t* size = Sizes[g_shown.OBJSizeSelect & 7];
-	uint8_t flags = 0;
-	for (int32_t y = 0; y <= line && flags != 0xC0; y++) {
-		int32_t n = 0, tiles = SNES_SPRITE_TILE_PER_LINE;
-		for (int32_t i = 0; i < 128; i++) {
-			const SOBJ* o = &g_shown.OBJ[(g_shown.FirstSprite + (g_shown.Rotate ? y : 0) + i) & 0x7F];
-			int32_t w = size[o->Size ? 2 : 0], h = size[o->Size ? 3 : 1], x = o->HPos == -256 ? 256 : o->HPos;
-			if (((y - o->VPos) & 0xFF) >= h || x <= -w || x > 256) continue;
-			if (++n > 32) {
-				flags |= 0x40;
-				break;
-			}
-			tiles -= x < 0 ? (w + x + 7) >> 3 : x + w >= 257 ? (257 - x + 7) >> 3 : w >> 3;
-			if (tiles < 0) flags |= 0x80;
-		}
-	}
-	return flags;
 }
 
 bool S9xDrawOpen(void) {
@@ -390,7 +456,10 @@ bool S9xDrawOpen(void) {
 	memset(S9xDrawMemory.FillRAM, 0, 0x2140);
 	memset(S9xDrawMemory.VRAM, 0, VRAM_SIZE);
 	memset(g_b, 0, sizeof(*g_b));
-	g_head = g_published = g_tail = 0;
+	// The ring goes on where the last game left it, empty: the task may still be
+	// looking at the counters.
+	g_picture = g_picture_before = g_head;
+	g_hold = false;
 	IPPU.ColorsChanged = IPPU.OBJChanged = true;
 	S9xVRAMAllDirty();
 #ifdef ESP_PLATFORM
@@ -402,6 +471,7 @@ bool S9xDrawOpen(void) {
 }
 
 void S9xDrawClose(void) {
+	S9xDrawSync();
 	if (S9xDrawIPPU) port_alloc_free(S9xDrawIPPU->ScreenColors);
 	port_alloc_free(S9xDrawPPU);
 	port_alloc_free(S9xDrawIPPU);

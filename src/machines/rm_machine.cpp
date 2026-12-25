@@ -268,7 +268,7 @@ const rm_machine_t SNES_M = {
 	rm_snes_state_load,
 	rm_snes_reset,
 	rm_snes_info,
-	[](const char*) {},
+	[](const char*) { rm_snes_set_late(rm_settings_get("game.snes_late")); },
 	rm_snes_frame_format,
 	nullptr,  // start_file
 	rm_snes_skip_video,

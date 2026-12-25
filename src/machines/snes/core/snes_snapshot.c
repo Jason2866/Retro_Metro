@@ -11,6 +11,7 @@
 #include "cpuexec.h"
 #include "apu.h"
 #include "dma.h"
+#include "dsp.h"  /* Retro_Metro */
 #include "display.h"
 #include "srtc.h"
 #include "soundux.h"
@@ -44,6 +45,10 @@ bool S9xSaveState(const char* filename) {
 	FILE* fp = NULL;
 
 	if (!(fp = fopen(filename, "wb"))) return false;
+	/* Retro_Metro: write in large pieces. In stdio's small ones a state took
+	 * 5 to 10 s to reach the SD card. */
+	char* buffer = (char*)aligned_alloc(128, STATE_BOUNCE);
+	if (buffer) setvbuf(fp, buffer, _IOFBF, STATE_BOUNCE);
 
 	chunks += fwrite(&header, sizeof(header), 1, fp);
 	chunks += fwrite(&CPU, sizeof(CPU), 1, fp);
@@ -59,11 +64,17 @@ bool S9xSaveState(const char* filename) {
 	chunks += fwrite(IAPU.RAM, 0x10000, 1, fp);
 	chunks += fwrite(&SoundData, sizeof(SoundData), 1, fp);
 
+	/* Retro_Metro: for DSP-1 carts, that chip's state at the end. */
+	size_t dsp_size;
+	void* dsp = S9xDSP1State(&dsp_size);
+	if (dsp) chunks += fwrite(dsp, dsp_size, 1, fp);
+
 	printf("Saved chunks = %d\n", chunks);
 
-	fclose(fp);
+	bool closed = fclose(fp) == 0;
+	free(buffer);
 
-	return chunks == 13;
+	return closed && chunks == (dsp ? 14 : 13);
 }
 
 bool S9xLoadState(const char* filename) {
@@ -99,6 +110,9 @@ bool S9xLoadState(const char* filename) {
 	chunks += read_chunk(&IAPU, sizeof(IAPU), fp);
 	chunks += read_chunk(IAPU.RAM, 0x10000, fp);
 	chunks += read_chunk(&SoundData, sizeof(SoundData), fp);
+	size_t dsp_size;
+	void* dsp = S9xDSP1State(&dsp_size); /* Retro_Metro */
+	if (dsp) chunks += read_chunk(dsp, dsp_size, fp);
 
 	printf("Loaded chunks = %d\n", chunks);
 
