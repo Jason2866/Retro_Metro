@@ -119,7 +119,9 @@ bool S9xLoadState(const char* filename) {
 	chunks += read_chunk(Memory.FillRAM, FILLRAM_SIZE, fp);
 	chunks += read_chunk(&APU, sizeof(APU), fp);
 	chunks += read_chunk(&IAPU, sizeof(IAPU), fp);
-	chunks += read_chunk(IAPU.RAM, 0x10000, fp);
+	/* Retro_Metro: not to IAPU.RAM, which now is the address from the saving run.
+	 * When the sound RAM had moved since, this wrote 64 KB over other memory. */
+	chunks += read_chunk(IAPU_RAM, 0x10000, fp);
 	chunks += read_chunk(&SoundData, sizeof(SoundData), fp);
 	if (dsp) chunks += read_chunk(dsp, dsp_size, fp);
 
@@ -129,8 +131,8 @@ bool S9xLoadState(const char* filename) {
 
 	IAPU.PC = IAPU.PC - IAPU.RAM + IAPU_RAM;
 	IAPU.DirectPage = IAPU.DirectPage - IAPU.RAM + IAPU_RAM;
-	IAPU.WaitAddress1 = IAPU.WaitAddress1 - IAPU.RAM + IAPU_RAM;
-	IAPU.WaitAddress2 = IAPU.WaitAddress2 - IAPU.RAM + IAPU_RAM;
+	if (IAPU.WaitAddress1) IAPU.WaitAddress1 = IAPU.WaitAddress1 - IAPU.RAM + IAPU_RAM;
+	if (IAPU.WaitAddress2) IAPU.WaitAddress2 = IAPU.WaitAddress2 - IAPU.RAM + IAPU_RAM;
 	IAPU.RAM = IAPU_RAM;
 
 	FixROMSpeed();
