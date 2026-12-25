@@ -36,7 +36,7 @@ static inline IRAM_ATTR void rom_cache_check_pc(struct ARMCore* cpu) {
 }
 #define MGBA_ROM_CACHE_CHECK_PC(cpu) rom_cache_check_pc(cpu)
 static inline IRAM_ATTR bool rom_cache_validate_captured_instruction(struct ARMCore* cpu, uint32_t width) {
-	if (cpu->memory.activeMask) {
+	if (cpu->memory.activeMask || !g_rom_cache_check_mask) {
 		return true;
 	}
 	// setActiveRegion may leave a deadbeef mapping after a speculative fetch
@@ -158,9 +158,7 @@ void ARMReset(struct ARMCore* cpu) {
 	cpu->halted = 0;
 
 	cpu->irqh.reset(cpu);
-#ifndef MGBA_DISABLE_BLOCKCACHE
 	ARMBlockCacheReset(cpu);
-#endif
 }
 
 void ARMRaiseIRQ(struct ARMCore* cpu) {
@@ -280,38 +278,8 @@ static inline void ThumbStep(struct ARMCore* cpu) {
 	instruction(cpu, opcode);
 }
 
-#ifdef MGBA_ROM_CACHE
-static inline void ARMStepNoCache(struct ARMCore* cpu) {
-	uint32_t opcode = cpu->prefetch[0];
-	cpu->prefetch[0] = cpu->prefetch[1];
-	cpu->gprs[ARM_PC] += WORD_SIZE_ARM;
-	LOAD_32(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
-
-	unsigned condition = opcode >> 28;
-	if (condition != 0xE) {
-		unsigned flags = cpu->cpsr.flags >> 4;
-		bool conditionMet = conditionLut[condition] & (1 << flags);
-		if (!conditionMet) {
-			cpu->cycles += ARM_PREFETCH_CYCLES;
-			return;
-		}
-	}
-	ARMInstruction instruction = _armTable[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0x00F)];
-	instruction(cpu, opcode);
-}
-
-static inline void ThumbStepNoCache(struct ARMCore* cpu) {
-	uint32_t opcode = cpu->prefetch[0];
-	cpu->prefetch[0] = cpu->prefetch[1];
-	cpu->gprs[ARM_PC] += WORD_SIZE_THUMB;
-	LOAD_16(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
-	ThumbInstruction instruction = _thumbTable[opcode >> 6];
-	instruction(cpu, opcode);
-}
-#endif
-
 // For the simulator, see BC_STEPPED. Here because events reset the cycle count.
-#if defined(MGBA_JIT_SIM) && defined(MGBA_JIT)
+#ifdef MGBA_JIT_SIM
 #define ARM_STEP_BEGINS(CPU) int32_t before = (CPU)->cycles
 #define ARM_STEP_ENDS(CPU) g_arm_jit_stats.stepped += (uint32_t)((CPU)->cycles - before)
 #else
@@ -326,20 +294,6 @@ void ARMRun(struct ARMCore* cpu) {
 		cpu->irqh.processEvents(cpu);
 	}
 	ARM_STEP_BEGINS(cpu);
-#ifdef MGBA_ROM_CACHE
-	if (__builtin_expect(!g_rom_cache_check_mask, 1)) {
-		if (cpu->executionMode == MODE_THUMB) {
-			ThumbStepNoCache(cpu);
-		} else {
-			ARMStepNoCache(cpu);
-		}
-		ARM_STEP_ENDS(cpu);
-		while (cpu->cycles >= cpu->nextEvent) {
-			cpu->irqh.processEvents(cpu);
-		}
-		return;
-	}
-#endif
 	if (cpu->executionMode == MODE_THUMB) {
 		ThumbStep(cpu);
 	} else {
@@ -352,19 +306,7 @@ void ARMRun(struct ARMCore* cpu) {
 }
 
 void ARMRunLoop(struct ARMCore* cpu) {
-#ifndef MGBA_DISABLE_BLOCKCACHE
 	ARMBlockCacheRunLoop(cpu);
-#else
-	// Only SelfTest/gba_jit_sim runs games this way, to have something to compare with
-	while (cpu->cycles < cpu->nextEvent) {
-		if (cpu->executionMode == MODE_THUMB) {
-			ThumbStep(cpu);
-		} else {
-			ARMStep(cpu);
-		}
-	}
-	cpu->irqh.processEvents(cpu);
-#endif
 }
 
 void ARMRunFake(struct ARMCore* cpu, uint32_t opcode) {

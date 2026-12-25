@@ -11,9 +11,7 @@
 #include <mgba/internal/gba/serialize.h>
 #include <mgba-util/vfs.h>
 
-#ifndef MGBA_DISABLE_BLOCKCACHE
 #include "arm/arm_blockcache.h"
-#endif
 
 #define MAPPING_MASK (GBA_MATRIX_MAPPINGS_MAX - 1)
 
@@ -39,9 +37,7 @@ static void _remapMatrix(struct GBA* gba) {
 
 	gba->romVf->seek(gba->romVf, gba->memory.matrix.paddr, SEEK_SET);
 	gba->romVf->read(gba->romVf, &gba->memory.rom[gba->memory.matrix.vaddr >> 2], gba->memory.matrix.size);
-#ifndef MGBA_DISABLE_BLOCKCACHE
 	ARMBlockCacheFlush(); // ROM blocks from the old bank
-#endif
 }
 
 void GBAMatrixReset(struct GBA* gba) {

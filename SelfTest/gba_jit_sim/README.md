@@ -32,11 +32,12 @@ for other buttons in the games `--seed`.
 | ROM cache: a second thread reads pages ahead while others are used, with room for all, some or few of them; on this computer, not in the simulator | the contents of the pages, no access outside of memory |
 | games with random buttons, no BIOS file; states are loaded four times and the game is reset once | save state, picture and all sound, every 10 frames |
 
-Games on the board always run translated; the interpreter is only built here, as the
-reference. For each game `stepped` is the share of the time that passed outside of
+Games on the board always run translated. The interpreter is not in the firmware, only
+here, as the reference: `interpreter.c` takes the place of the core's run loop. The random
+tests use the core's `ARMRun()` for that, which does one instruction. For each game `stepped` is the share of the time that passed outside of
 translated code: mostly the last few instructions before an event.
 
-Each game runs four times: in the pure interpreter without block cache and native
+Each game runs four times: in the interpreter without native
 mixer, translated (`normal`), translated without any internal RAM for the code, as on
 the ESP32-P4 board (`psram`), and translated with little internal RAM and a small ROM
 cache (`stress`), so that hot blocks and ROM pages are thrown out often. The random
@@ -69,4 +70,5 @@ reader is still writing. Each made the run fail.
 | `rom_cache_threads.c` | the ROM cache with two threads |
 | `rvsim.c` | the simulator: RV32IMAC and a few system calls |
 | `random.c`, `game.c` | the test programs, run in it |
+| `interpreter.c` | the interpreter, only for the reference |
 | `sys.c`, `include/` | in place of ESP-IDF |

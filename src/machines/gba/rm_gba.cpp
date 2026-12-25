@@ -625,7 +625,6 @@ void bench_run(void) {
 			round, FRAMES, busy / 1000.0 / FRAMES, worst / 1000.0, (g_gba_scanline_us - r0) / 1000.0 / FRAMES,
 			(unsigned long)machine, (unsigned long)fnv1a(2166136261u, gba_frame_exact(), (size_t)GBA_W * GBA_H * 2),
 			(unsigned long)sound);
-#ifdef MGBA_JIT
 		const struct ARMJitStats& j = g_arm_jit_stats;
 		printf(
 			"bench: translated since the start: %lu blocks, %lu KB; %lu again into internal RAM; dropped all %lu times, "
@@ -633,7 +632,6 @@ void bench_run(void) {
 			(unsigned long)j.slowBlocks, (unsigned long)(j.slowBytes >> 10), (unsigned long)j.fastBlocks,
 			(unsigned long)j.flushes, (unsigned long)j.fastFlushes, (unsigned long)j.fastSamples,
 			(unsigned long)j.samples);
-#endif
 		printf("bench: waiting for the other core %.2f ms/frame, it drew %.2f ms/frame\n",
 		       (g_gba_thread_wait_us - wait0) / 1000.0 / FRAMES, (g_gba_thread_busy_us - busy0) / 1000.0 / FRAMES);
 		printf(

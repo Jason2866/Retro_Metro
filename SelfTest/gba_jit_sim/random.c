@@ -811,12 +811,10 @@ int main(int argc, char** argv) {
 	mLogSetDefaultLogger(&logger);
 	setvbuf(stdout, NULL, _IOLBF, 1024);
 	// In the firmware's order: the JIT takes its memory first
-#ifdef MGBA_JIT
 	if (!ARMJitInit()) {
 		puts("no memory for the JIT");
 		return 2;
 	}
-#endif
 	struct mCore* core = GBACoreCreate();
 	mCoreConfigSetDefaultValue(&core->config, "idleOptimization", "detect");
 	core->init(core);

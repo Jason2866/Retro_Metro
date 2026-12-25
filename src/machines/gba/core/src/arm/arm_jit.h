@@ -9,10 +9,6 @@
 #ifndef ARM_JIT_H
 #define ARM_JIT_H
 
-#if defined(__riscv) && !defined(MGBA_DISABLE_BLOCKCACHE)
-#define MGBA_JIT 1
-#endif
-
 #include <stdbool.h>
 #include <stdint.h>
 
@@ -38,7 +34,6 @@ struct ARMJitBlock {
 extern "C" {
 #endif
 
-#ifdef MGBA_JIT
 // Memory for the code, for as long as a game runs: the other consoles need it as
 // well. Call before the ROM cache takes what is free. False if there isn't enough
 // PSRAM; internal RAM for hot code is taken if there is some.
@@ -104,9 +99,6 @@ void ARMBlockCacheSetSlow(uint32_t tag, uint32_t fast, uint32_t slow);
 // one of its loops, so that translated code gets there and back without the run
 // loop. 0 if there is no room; code is dropped then.
 uint32_t ARMJitTranslateMixer(uint32_t tag, unsigned native, const uint16_t* gen, uint16_t genValue);
-#else
-static inline void ARMJitInvalidate(void) {}
-#endif
 
 #ifdef __cplusplus
 }

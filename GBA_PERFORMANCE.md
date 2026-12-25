@@ -423,8 +423,9 @@ larger change.
 [arm_jit.c](src/machines/gba/core/src/arm/arm_jit.c) translates the guest's ARM
 and Thumb blocks to RISC-V. Games always run this way: the block cache has every
 block translated the first time it runs, the BIOS and the ROM's mirrors included, and
-enters it. The interpreter is only built for the test on the computer, as its
-reference. Without 1 MB of PSRAM for the code a game doesn't start.
+enters it. There is no interpreter in the core any more. The one that the JIT is
+checked against is part of the test on the computer
+([interpreter.c](SelfTest/gba_jit_sim/interpreter.c)). Without 1 MB of PSRAM for the code a game doesn't start.
 
 What still goes through the C handlers one by one: the last instructions before an
 event (`bc_step()`), and code at the GPIO port or in video memory (`ARMRun()`). In

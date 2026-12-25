@@ -5,8 +5,6 @@
  */
 #include "arm_blockcache.h"
 
-#ifndef MGBA_DISABLE_BLOCKCACHE
-
 #include "arm_bios.h"
 #include "arm_jit.h"
 #include "arm_mixer.h"
@@ -708,5 +706,3 @@ BC_HOT void ARMBlockCacheRunLoop(struct ARMCore* cpu) {
 	bc_sync_prefetch(cpu);
 	cpu->irqh.processEvents(cpu);
 }
-
-#endif

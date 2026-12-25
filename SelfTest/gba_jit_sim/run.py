@@ -26,8 +26,8 @@ VARIANTS = {
 }
 
 
-# What they have to match: without native mixer and without block cache
-REFERENCE = {"interpreter": ["-DMGBA_DISABLE_BLOCKCACHE", "-DMGBA_NO_NATIVE_MIXER"]}
+# What they have to match: interpreter.c, without the native mixer
+REFERENCE = {"interpreter": ["-DMGBA_NO_NATIVE_MIXER"]}
 
 
 def newest(paths):
@@ -59,6 +59,10 @@ def build(gcc, variant, main, pool):
         flags += ["-I", path]
     flags += {**VARIANTS, **REFERENCE}[variant]
     sources = [CORE + "/rom_cache.c", f"{HERE}/{main}.c", HERE + "/sys.c"]
+    link = ["-nostartfiles", "-Wl,--gc-sections", "-Wl,-Ttext=0x10000000", "-Wl,-e,_start"]
+    if variant in REFERENCE:
+        sources.append(HERE + "/interpreter.c")
+        link.append("-Wl,--wrap=ARMRunLoop")
     for ext in ("c", "S"):
         sources += sorted(glob.glob(f"{CORE}/src/**/*.{ext}", recursive=True))
     headers = newest(
@@ -74,7 +78,6 @@ def build(gcc, variant, main, pool):
     objects = list(pool.map(compile_one, sources))
     elf = os.path.join(out, main + ".elf")
     if not os.path.exists(elf) or os.path.getmtime(elf) < newest(objects):
-        link = ["-nostartfiles", "-Wl,--gc-sections", "-Wl,-Ttext=0x10000000", "-Wl,-e,_start"]
         check(run([gcc, *ARCH, *link, *objects, "-lm", "-o", elf]), "link")
     return elf
 

@@ -27,8 +27,6 @@
  */
 #include "arm_jit.h"
 
-#ifdef MGBA_JIT
-
 #include "arm_blockcache.h"
 #include "arm_mixer.h"
 
@@ -3121,5 +3119,3 @@ void ARMJitDeinit(void) {
 	s.gba = NULL;
 	g_arm_jit_stale = true;
 }
-
-#endif
