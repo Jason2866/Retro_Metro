@@ -223,6 +223,10 @@ Effect, Spyro over 30 s:
     waits 0.00 ms for it.
   - If the buffers or the task cannot be created, the emulator keeps the
     plain software renderer (3de2576).
+  - The task sleeps 2 ms once a second. Without that, drawing that takes
+    longer than a frame for 10 s would keep core 0's idle task from running,
+    and the task watchdog restarts the board. No game is known to do this; a
+    test with drawing slowed by 25 ms a frame did, and now runs on.
 - **Presentation-aligned frame skipping** (earlier work). Only frames that
   will be shown are rasterized (`GBACoreSkipFrameDraw`).
 

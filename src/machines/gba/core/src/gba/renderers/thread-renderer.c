@@ -74,7 +74,11 @@ static void _keepFrame(struct GBAVideoThreadRenderer* r) {
 	__atomic_store_n(&r->latest, i, __ATOMIC_SEQ_CST);
 }
 
+// Rests now and then: where drawing takes longer than a frame there is always more
+// queued, and without a rest this core's idle task never runs and the task watchdog
+// restarts the board after 10 s (as in src/machines/snes/core/snes_draw.c).
 static void _replay(struct GBAVideoThreadRenderer* r) {
+	static TickType_t rested;
 	struct GBAVideoRenderer* b = r->backend;
 	uint32_t* ring = r->ring;
 	uint32_t t = r->tail;
@@ -123,6 +127,12 @@ static void _replay(struct GBAVideoThreadRenderer* r) {
 			default: abort();
 		}
 		_storeRelease(&r->tail, t);
+		if (cmd >> 24 == CMD_FINISH && xTaskGetTickCount() - rested >= pdMS_TO_TICKS(1000)) {
+			int64_t rest = esp_timer_get_time();
+			vTaskDelay(2);
+			rested = xTaskGetTickCount();
+			t0 += esp_timer_get_time() - rest;  // not counted as busy
+		}
 		h = _loadAcquire(&r->published);
 	}
 	g_gba_thread_busy_us += esp_timer_get_time() - t0;
