@@ -550,6 +550,9 @@ void apply_fav_change(const std::string& key, bool on) {
 }
 
 void load_favorites() {
+	// A power cut between the two last steps of save_favorites() leaves only the new file.
+	struct stat st;
+	if (stat(g_fav_file.c_str(), &st) != 0) rename((g_fav_file + ".tmp").c_str(), g_fav_file.c_str());
 	FILE* f = fopen(g_fav_file.c_str(), "r");
 	if (!f) return;
 	char line[600];

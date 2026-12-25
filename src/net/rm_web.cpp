@@ -368,24 +368,33 @@ bool read_request(int sock, Request* r) {
 
 // ---- Paths ----
 
+// Whether a folder or file name is one the Wi-Fi password is kept under. FAT
+// ignores case and dots or spaces at the end, and also finds long names by their
+// short form (WIFITX~1.PAR).
+bool is_wifi_file(std::string name) {
+	while (!name.empty() && (name.back() == '.' || name.back() == ' ')) name.pop_back();
+	std::transform(name.begin(), name.end(), name.begin(), ::tolower);
+	return name == "wifi.tmp" || name.compare(0, 8, "wifi.txt") == 0 || name.compare(0, 7, "wifitx~") == 0;
+}
+
 // A path from the browser, checked: absolute, no "..", no backslashes. The
 // card's file for it in *full. False if it's not allowed.
 bool card_path(const std::string& p, std::string* full) {
 	if (p.empty() || p[0] != '/' || p.size() > 255 || p.find('\\') != std::string::npos) return false;
+	for (unsigned char c : p)
+		if (c < 0x20) return false;  // a NUL would end the name early
 	size_t pos = 0;
 	while (pos < p.size()) {
 		size_t next = p.find('/', pos + 1);
 		std::string part = p.substr(pos + 1, next == std::string::npos ? std::string::npos : next - pos - 1);
 		if (part == "..") return false;
+		// The Wi-Fi password stays on the card, whatever folder it is in.
+		if (is_wifi_file(part)) return false;
 		if (next == std::string::npos) break;
 		pos = next;
 	}
 	std::string clean = p;
 	while (clean.size() > 1 && clean.back() == '/') clean.pop_back();
-	// The Wi-Fi password stays on the card.
-	std::string lower = clean;
-	std::transform(lower.begin(), lower.end(), lower.begin(), ::tolower);
-	if (lower == "/retro_metro/wifi.txt" || lower == "/retro_metro/wifi.txt.part") return false;
 	*full = g_root + (clean == "/" ? "" : clean);
 	return true;
 }
