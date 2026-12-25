@@ -1,6 +1,6 @@
 {
   "name": "Retro Metro",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "A multi-system retro game console with an EmulationStation-style launcher for ESP32-P4.",
   "keywords": "emulator, retro, esp32-p4, lvgl, mipi-dsi",
   "repository": {
