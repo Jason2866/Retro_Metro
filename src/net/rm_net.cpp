@@ -11,6 +11,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <time.h>
 
 #include <chrono>
@@ -29,7 +30,9 @@ const uint32_t JOIN_TIMEOUT_MS = 25000;
 const uint32_t STALE_FAIL_MS = 8000;
 
 std::mutex g_mu;
+std::mutex g_file_mu;  // wifi.txt and wifi.tmp: the worker saves, the UI reads. Taken before g_mu.
 std::string g_file;  // <root>/retro_metro/wifi.txt
+std::string g_tmp;   // wifi.tmp beside it, while saving (rm_web.cpp keeps both private)
 
 // Requests (UI -> worker), under g_mu.
 bool g_want_on = false;
@@ -76,7 +79,11 @@ void set_message(const char* m) {
 	changed();
 }
 
-bool read_saved(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
+// Under g_file_mu.
+bool read_file(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
+	// A power cut between the two last steps of save() leaves only the new file.
+	struct stat st;
+	if (stat(g_file.c_str(), &st) != 0) rename(g_tmp.c_str(), g_file.c_str());
 	FILE* f = fopen(g_file.c_str(), "r");
 	if (!f) return false;
 	if (auth) *auth = HAL_NET_AUTH_UNKNOWN;
@@ -94,13 +101,29 @@ bool read_saved(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
 	return !ssid->empty();
 }
 
+bool read_saved(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
+	std::lock_guard<std::mutex> l(g_file_mu);
+	return read_file(ssid, pass, auth);
+}
+
 void save(const std::string& ssid, const std::string& pass, hal_net_auth_t auth) {
-	FILE* f = fopen(g_file.c_str(), "w");
-	if (!f) return set_message("Joined, but couldn't save the network to the SD card");
+	std::lock_guard<std::mutex> l(g_file_mu);
+	// This runs after every join, so mostly there is nothing new to write.
+	std::string old_ssid, old_pass;
+	hal_net_auth_t old_auth = HAL_NET_AUTH_UNKNOWN;
+	if (read_file(&old_ssid, &old_pass, &old_auth) && old_ssid == ssid && old_pass == pass && old_auth == auth) return;
+	// A new file, then a rename: truncating the old one would make FatFs look for
+	// free space from there on, and the next save would read through the whole FAT
+	// (4 s on a full card).
+	const char* failed = "Joined, but couldn't save the network to the SD card";
+	FILE* f = fopen(g_tmp.c_str(), "w");
+	if (!f) return set_message(failed);
 	fprintf(f,
 	        "# Retro_Metro Wi-Fi: the network it joins (written by Network settings)\nssid=%s\npassword=%s\nauth=%d\n",
 	        ssid.c_str(), pass.c_str(), (int)auth);
-	fclose(f);
+	if (fclose(f) != 0) return set_message(failed);
+	remove(g_file.c_str());  // FAT's rename won't overwrite
+	if (rename(g_tmp.c_str(), g_file.c_str()) != 0) set_message(failed);
 }
 
 const char* why(hal_net_status_t s) {
@@ -134,6 +157,7 @@ void rm_net_set_clock(void (*set)(int64_t when)) {
 
 void rm_net_begin(const char* root) {
 	g_file = std::string(root) + "/retro_metro/wifi.txt";
+	g_tmp = std::string(root) + "/retro_metro/wifi.tmp";
 }
 
 void rm_net_run(void) {

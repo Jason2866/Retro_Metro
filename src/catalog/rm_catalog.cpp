@@ -550,6 +550,9 @@ void apply_fav_change(const std::string& key, bool on) {
 }
 
 void load_favorites() {
+	// A power cut between the two last steps of save_favorites() leaves only the new file.
+	struct stat st;
+	if (stat(g_fav_file.c_str(), &st) != 0) rename((g_fav_file + ".tmp").c_str(), g_fav_file.c_str());
 	FILE* f = fopen(g_fav_file.c_str(), "r");
 	if (!f) return;
 	char line[600];
@@ -566,11 +569,16 @@ void load_favorites() {
 bool save_favorites() {
 	std::string dir = g_fav_file.substr(0, g_fav_file.rfind('/'));
 	mkdir(dir.c_str(), 0777);  // usually there already (settings.json)
-	FILE* f = fopen(g_fav_file.c_str(), "w");
+	// A new file, then a rename: truncating the old one makes the next save on
+	// the card slow (see save() in rm_net.cpp).
+	const std::string tmp = g_fav_file + ".tmp";
+	FILE* f = fopen(tmp.c_str(), "w");
 	if (!f) return false;
 	fputs("# Retro_Metro favorites marked on the board: + a favorite, - not (over gamelist.xml)\n", f);
 	for (const auto& c : g_fav_changes) fprintf(f, "%c%s\n", c.second ? '+' : '-', c.first.c_str());
-	return fclose(f) == 0;
+	if (fclose(f) != 0) return false;
+	remove(g_fav_file.c_str());  // FAT's rename won't overwrite
+	return rename(tmp.c_str(), g_fav_file.c_str()) == 0;
 }
 
 }  // namespace

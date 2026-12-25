@@ -44,7 +44,7 @@ Each change is marked `Retro_Metro` in the source.
   - The emulator waits for its picture at the end of a frame, or with `S9xDrawSetLate` (the setting `game.snes_late`, on by default) for the one before: faster, a frame's delay, no second picture buffer.
   - `snes_ppu.c`, `$213E`: the range/time-over flags are worked out when a game reads them (`S9xSpriteFlags`), for each line from the sprites it was drawn with. Before, a read in a frame that isn't drawn used the next picture's sprites; Axelay reads them all the time.
 - **`snes_memmap.c`:** no `<malloc.h>` (not on macOS).
-- **`snes_snapshot.c`:** `<stdio.h>`/`<string.h>`, which retro-go's headers had supplied. A DSP-1's state (`S9xDSP1State`, `snes_dsp.c`) comes after the rest, for carts that have one. The file is written through a 16 KB buffer. A state file that is too short is refused before anything is changed.
+- **`snes_snapshot.c`:** `<stdio.h>`/`<string.h>`, which retro-go's headers had supplied. A DSP-1's state (`S9xDSP1State`, `snes_dsp.c`) comes after the rest, for carts that have one. The file is written through a 16 KB buffer. A state file that is too short is refused before anything is changed. The sound RAM is read to where it is now; retro-go read it to the address stored in the file, which overwrote 64 KB of other memory once the RAM had moved.
 - **Left out:** pico-snesPlus's `port_glue.cpp` and `port_alloc.cpp`, which are RP2350-specific. `../rm_snes.c` provides the port layer instead.
 
 ## In the glue (`../rm_snes.c`)
