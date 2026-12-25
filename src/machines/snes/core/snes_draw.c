@@ -152,7 +152,16 @@ static uint32_t take_lines(uint32_t arg, uint32_t t) {
 	return t;
 }
 
-static void replay(void) {
+// `task`: on the drawing task, which has to rest now and then. When a scene takes
+// longer to draw than a frame and the emulator doesn't wait for it (S9xDrawSetLate),
+// there is always more to draw, and without a rest core 0's idle task never runs:
+// the task watchdog restarted the board after 10 s (Secret of Mana).
+static void replay(bool task) {
+#ifdef ESP_PLATFORM
+	static TickType_t rested;
+#else
+	(void)task;
+#endif
 	uint32_t t = g_tail, h;
 	while (t != (h = __atomic_load_n(&g_published, __ATOMIC_ACQUIRE))) {
 		while (t != h) {
@@ -172,6 +181,12 @@ static void replay(void) {
 					break;
 			}
 			__atomic_store_n(&g_tail, t, __ATOMIC_RELEASE);
+#ifdef ESP_PLATFORM
+			if (task && cmd >> 24 == CMD_END && xTaskGetTickCount() - rested >= pdMS_TO_TICKS(1000)) {
+				vTaskDelay(2);
+				rested = xTaskGetTickCount();
+			}
+#endif
 		}
 	}
 }
@@ -181,7 +196,7 @@ static void draw_task(void* arg) {
 	(void)arg;
 	for (;;) {
 		__atomic_store_n(&g_sleeping, 0, __ATOMIC_SEQ_CST);
-		replay();
+		replay(true);
 		// Published after this store, the emulator sees it and wakes us;
 		// published before, the check below sees it.
 		__atomic_store_n(&g_sleeping, 1, __ATOMIC_SEQ_CST);
@@ -202,7 +217,7 @@ static void publish(void) {
 		return;
 	}
 #endif
-	replay();
+	replay(false);
 }
 
 static void push(int type, uint32_t arg, const void* data, uint32_t words, const void* data2, uint32_t words2) {
@@ -317,6 +332,7 @@ static void keep_sprites(int32_t from) {
 
 uint8_t S9xSpriteFlags(void) {
 	int32_t lines = CPU.V_Counter - FIRST_VISIBLE_LINE;  // done so far
+	if (lines <= 0) return 0;  // a new frame: what's kept is the last picture's
 	if (lines > PPU.ScreenHeight) lines = PPU.ScreenHeight;
 	else if (!IPPU.RenderThisFrame) keep_sprites(0);  // no blocks: the sprites now
 	return g_sprites.any ? g_sprites.flags | sprite_flags(g_sprites.from, lines) : 0;
@@ -441,6 +457,7 @@ bool S9xDrawOpen(void) {
 	S9xDrawClose();
 	S9xDrawPPU = (SPPU*)port_alloc_sram(sizeof(SPPU));
 	S9xDrawIPPU = (InternalPPU*)port_alloc_sram(sizeof(InternalPPU));
+	if (S9xDrawIPPU) S9xDrawIPPU->ScreenColors = NULL;  // S9xDrawClose frees it
 	S9xDrawMemory.FillRAM = (uint8_t*)port_alloc_psram(0x2140);
 	S9xDrawMemory.VRAM = (uint8_t*)port_alloc_psram(VRAM_SIZE);
 	g_b = (buffers_t*)port_alloc_psram(sizeof(buffers_t));

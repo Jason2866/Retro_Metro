@@ -392,6 +392,11 @@ Real game loop, shown frames per second. Both modes alternated every 2 s in one 
 - The scenes differ between runs: in others the gain was 5–6 (Super Mario Kart), 4
   (Super Mario World) and 1–3 (Kirby).
 - Super Mario World still waits: there drawing alone takes too long for core 0.
+- **The drawing task has to rest.** Where drawing takes longer than a frame, core 0
+  always has more to draw in this mode. Its idle task then never ran, and the task
+  watchdog restarted the board after 10 s (found in Secret of Mana). The task now sleeps
+  2 ms once a second. On the board, with drawing slowed by 25 ms a picture, the old code
+  restarts in the same way and the new one ran the 20 s of the test.
 - The pictures are exactly those of the waiting mode, one drawn frame later, in the same
   comparison of 397 ROMs (but for Derby Jockey 2).
 

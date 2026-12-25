@@ -93,6 +93,17 @@ bool S9xLoadState(const char* filename) {
 		goto fail;
 	}
 
+	/* Retro_Metro: a file that is too short is refused here, while the game can go on. */
+	size_t dsp_size;
+	void* dsp = S9xDSP1State(&dsp_size);
+	size_t size = sizeof(header) + sizeof(CPU) + sizeof(ICPU) + sizeof(PPU) + sizeof(DMA) + VRAM_SIZE + RAM_SIZE +
+	              SRAM_SIZE + FILLRAM_SIZE + sizeof(APU) + sizeof(IAPU) + 0x10000 + sizeof(SoundData) +
+	              (dsp ? dsp_size : 0);
+	if (fseek(fp, 0, SEEK_END) || ftell(fp) < (long)size || fseek(fp, sizeof(header), SEEK_SET)) {
+		printf("State file too short\n");
+		goto fail;
+	}
+
 	// At this point we can't go back and a failure will corrupt the state anyway
 	S9xReset();
 
@@ -110,8 +121,6 @@ bool S9xLoadState(const char* filename) {
 	chunks += read_chunk(&IAPU, sizeof(IAPU), fp);
 	chunks += read_chunk(IAPU.RAM, 0x10000, fp);
 	chunks += read_chunk(&SoundData, sizeof(SoundData), fp);
-	size_t dsp_size;
-	void* dsp = S9xDSP1State(&dsp_size); /* Retro_Metro */
 	if (dsp) chunks += read_chunk(dsp, dsp_size, fp);
 
 	printf("Loaded chunks = %d\n", chunks);
