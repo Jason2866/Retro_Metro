@@ -233,6 +233,15 @@ extern InternalPPU IPPU;
 void JustifierButtons(uint32_t*);
 bool JustifierOffscreen(void);
 
+/* Retro_Metro: the pages of VRAM the drawing side doesn't have yet (snes_draw.c) */
+extern uint8_t S9xVRAMDirty[];
+extern bool S9xVRAMAnyDirty;
+void S9xVRAMAllDirty(void);
+static INLINE void S9xVRAMWritten(uint32_t address) {
+	S9xVRAMDirty[address >> 8] = 1;
+	S9xVRAMAnyDirty = true;
+}
+
 static INLINE void FLUSH_REDRAW(void) {
 	if (IPPU.PreviousLine != IPPU.CurrentLine) S9xUpdateScreen();
 }
@@ -326,9 +335,7 @@ static INLINE void REGISTER_2118(uint8_t Byte) {
 		          0xffff;
 		Memory.VRAM[address] = Byte;
 	} else Memory.VRAM[address = (PPU.VMA.Address << 1) & 0xFFFF] = Byte;
-	IPPU.TileCached[address >> 4] = false;
-	IPPU.TileCached[address >> 5] = false;
-	IPPU.TileCached[address >> 6] = false;
+	S9xVRAMWritten(address);
 	if (!PPU.VMA.High) PPU.VMA.Address += PPU.VMA.Increment;
 }
 
@@ -340,18 +347,14 @@ static INLINE void REGISTER_2118_tile(uint8_t Byte) {
 	     << 1) &
 		0xffff;
 	Memory.VRAM[address] = Byte;
-	IPPU.TileCached[address >> 4] = false;
-	IPPU.TileCached[address >> 5] = false;
-	IPPU.TileCached[address >> 6] = false;
+	S9xVRAMWritten(address);
 	if (!PPU.VMA.High) PPU.VMA.Address += PPU.VMA.Increment;
 }
 
 static INLINE void REGISTER_2118_linear(uint8_t Byte) {
 	uint32_t address = (PPU.VMA.Address << 1) & 0xFFFF;
 	Memory.VRAM[address] = Byte;
-	IPPU.TileCached[address >> 4] = false;
-	IPPU.TileCached[address >> 5] = false;
-	IPPU.TileCached[address >> 6] = false;
+	S9xVRAMWritten(address);
 	if (!PPU.VMA.High) PPU.VMA.Address += PPU.VMA.Increment;
 }
 
@@ -366,9 +369,7 @@ static INLINE void REGISTER_2119(uint8_t Byte) {
 		          0xFFFF;
 		Memory.VRAM[address] = Byte;
 	} else Memory.VRAM[address = ((PPU.VMA.Address << 1) + 1) & 0xFFFF] = Byte;
-	IPPU.TileCached[address >> 4] = false;
-	IPPU.TileCached[address >> 5] = false;
-	IPPU.TileCached[address >> 6] = false;
+	S9xVRAMWritten(address);
 	if (PPU.VMA.High) PPU.VMA.Address += PPU.VMA.Increment;
 }
 
@@ -380,18 +381,14 @@ static INLINE void REGISTER_2119_tile(uint8_t Byte) {
 		 1) &
 		0xFFFF;
 	Memory.VRAM[address] = Byte;
-	IPPU.TileCached[address >> 4] = false;
-	IPPU.TileCached[address >> 5] = false;
-	IPPU.TileCached[address >> 6] = false;
+	S9xVRAMWritten(address);
 	if (PPU.VMA.High) PPU.VMA.Address += PPU.VMA.Increment;
 }
 
 static INLINE void REGISTER_2119_linear(uint8_t Byte) {
 	uint32_t address;
 	Memory.VRAM[address = ((PPU.VMA.Address << 1) + 1) & 0xFFFF] = Byte;
-	IPPU.TileCached[address >> 4] = false;
-	IPPU.TileCached[address >> 5] = false;
-	IPPU.TileCached[address >> 6] = false;
+	S9xVRAMWritten(address);
 	if (PPU.VMA.High) PPU.VMA.Address += PPU.VMA.Increment;
 }
 

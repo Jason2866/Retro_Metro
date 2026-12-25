@@ -11,6 +11,8 @@
 #include "apu.h"
 #include "port_alloc.h"
 #include <stdio.h>
+#define SNES_DRAW_SIDE  /* Retro_Metro: PPU, IPPU and Memory are the drawing side's copies */
+#include "snes_draw.h"
 
 static const uint8_t BitShifts[8][4] = {
 	{2, 2, 2, 2}, /* 0 */
@@ -161,6 +163,7 @@ static uint32_t OBJKeys[129];
 static bool OBJKeysValid;
 
 S9X_COLD_INIT bool S9xInitGFX(void) {
+	if (!S9xDrawOpen()) return false;  /* Retro_Metro */
 	/* Pico port: LocalState is ~22 KB of scanline/sprite scratch
     * (LineData[240] + LineMatrixData[240] + OBJLines[239]). OBJLines is
     * walked per scanline even on frameskipped frames (S9xSetupOBJ /
@@ -225,6 +228,7 @@ S9X_COLD_INIT bool S9xInitGFX(void) {
 }
 
 S9X_COLD_INIT void S9xDeinitGFX(void) {
+	S9xDrawClose();  /* Retro_Metro */
 	/* Free any memory allocated in S9xInitGFX */
 #ifndef NO_ZERO_LUT
 	if (GFX.ZERO) {
@@ -238,12 +242,10 @@ S9X_COLD_INIT void S9xDeinitGFX(void) {
 	}
 }
 
-void S9xStartScreenRefresh(void) {
-	if (IPPU.RenderThisFrame) {
-		IPPU.PreviousLine = IPPU.CurrentLine = 0;
-
+/* Retro_Metro: the emulator's parts of these three are in snes_draw.c. */
+void S9xDrawStart(void) {
+	{
 #if !RENDER_TO_FB
-		if (PPU.BGMode == 5 || PPU.BGMode == 6) IPPU.Interlace = (Memory.FillRAM[0x2133] & 1);
 		if (PPU.BGMode == 5 || PPU.BGMode == 6 || IPPU.Interlace) {
 			IPPU.RenderedScreenWidth = 512;
 			IPPU.DoubleWidthPixels = true;
@@ -285,61 +287,17 @@ void S9xStartScreenRefresh(void) {
 		GFX.DepthDelta = GFX.SubZBuffer - GFX.ZBuffer;
 		GFX.Delta = (GFX.SubScreen - GFX.Screen) >> 1;
 	}
-
-	if (++IPPU.FrameCount == (uint32_t)Memory.ROMFramesPerSecond) IPPU.FrameCount = 0;
 }
 
-void RenderLine(uint8_t C) {
-	if (IPPU.RenderThisFrame) {
-		LineData[C].BG[0].VOffset = PPU.BG[0].VOffset + 1;
-		LineData[C].BG[0].HOffset = PPU.BG[0].HOffset;
-		LineData[C].BG[1].VOffset = PPU.BG[1].VOffset + 1;
-		LineData[C].BG[1].HOffset = PPU.BG[1].HOffset;
-
-		if (PPU.BGMode == 7) {
-			SLineMatrixData* p = &LineMatrixData[C];
-			p->MatrixA = PPU.MatrixA;
-			p->MatrixB = PPU.MatrixB;
-			p->MatrixC = PPU.MatrixC;
-			p->MatrixD = PPU.MatrixD;
-			p->CentreX = PPU.CentreX;
-			p->CentreY = PPU.CentreY;
-		} else {
-			if (Settings.StarfoxHack && PPU.BG[2].VOffset == 0 && PPU.BG[2].HOffset == 0xe000) {
-				LineData[C].BG[2].VOffset = 0xe1;
-				LineData[C].BG[2].HOffset = 0;
-			} else {
-				LineData[C].BG[2].VOffset = PPU.BG[2].VOffset + 1;
-				LineData[C].BG[2].HOffset = PPU.BG[2].HOffset;
-				LineData[C].BG[3].VOffset = PPU.BG[3].VOffset + 1;
-				LineData[C].BG[3].HOffset = PPU.BG[3].HOffset;
-			}
-		}
-		IPPU.CurrentLine = C + 1;
-	} else {
-		/* Retro_Metro: not here. This sorted every sprite onto its lines
-       * again each scanline the sprites changed, only to keep the range/
-       * time-over flags current, and Super Mario Kart changes them every
-       * line: 38% of the CPU in a race (DEVNOTES #67). The flags are
-       * worked out when a game reads them ($213E, snes_ppu.c); a drawn
-       * frame sorts the sprites when it draws them. */
-	}
+/* The scroll values and mode 7 matrices of a block's lines. */
+void S9xDrawLines(uint32_t first, uint32_t n, const SLineData* lines, const SLineMatrixData* matrix) {
+	memcpy(&LineData[first], lines, n * sizeof(*lines));
+	if (matrix) memcpy(&LineMatrixData[first], matrix, n * sizeof(*matrix));
 }
 
-void S9xEndScreenRefresh(void) {
-	if (IPPU.RenderThisFrame) {
-		FLUSH_REDRAW();
-		if (IPPU.ColorsChanged) {
-			uint32_t saved = PPU.CGDATA[0];
-			IPPU.ColorsChanged = false;
-			PPU.CGDATA[0] = saved;
-		}
-
-		GFX.Pitch = GFX.Pitch2 = GFX.RealPitch;
-		GFX.PPL = GFX.PPLx2 >> 1;
-	}
-
-	if (CPU.SRAMModified) CPU.SRAMModified = false;
+void S9xDrawEnd(void) {
+	GFX.Pitch = GFX.Pitch2 = GFX.RealPitch;
+	GFX.PPL = GFX.PPLx2 >> 1;
 }
 
 static INLINE void SelectTileRenderer(bool normal) {
@@ -2214,7 +2172,7 @@ static void RenderScreen(uint8_t* Screen, bool sub, bool force_no_add, uint8_t D
 	}
 }
 
-void S9xUpdateScreen(void) {
+void S9xDrawBlock(void) {
 	int32_t x2 = 1;
 	uint32_t starty, endy, black;
 

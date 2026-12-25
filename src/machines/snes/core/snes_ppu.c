@@ -10,7 +10,7 @@
 #include "apu.h"
 #include "dma.h"
 #include "display.h"
-#include "gfx.h"  /* Retro_Metro: S9xSetupOBJ, GFX.OBJLines for $213E */
+#include "snes_draw.h"  /* Retro_Metro: S9xSpriteFlags for $213E */
 #include "srtc.h"
 #include "fxemu.h"
 #include "sa1.h"
@@ -716,15 +716,9 @@ uint8_t S9xGetPPU(uint16_t Address) {
 				return (PPU.OpenBus2 = byte);
 			case 0x213E: /* PPU time and range over flags */
 				FLUSH_REDRAW();
-				if (!IPPU.RenderThisFrame) {
-					/* Retro_Metro: a frame that isn't drawn doesn't keep these per
-             * line (snes_gfx.c, DEVNOTES #67); a line's flags include
-             * every line above it, so this line's are the frame's so far. */
-					int32_t line = CPU.V_Counter;
-					if (line >= SNES_HEIGHT_EXTENDED) line = SNES_HEIGHT_EXTENDED - 1;
-					if (IPPU.OBJChanged) S9xSetupOBJ();
-					PPU.RangeTimeOver |= GFX.OBJLines[line].RTOFlags;
-				}
+				/* Retro_Metro: worked out here, not when the sprites are drawn
+             * (snes_draw.c); a line's flags include every line above it. */
+				PPU.RangeTimeOver |= S9xSpriteFlags();
 				byte = (PPU.OpenBus1 & 0x10) | PPU.RangeTimeOver | SNES_5C77;
 				return (PPU.OpenBus1 = byte);
 			case 0x213F: /* NTSC/PAL and which field flags */
@@ -1564,6 +1558,7 @@ S9X_COLD_INIT static void CommonPPUReset() {
 	IPPU.RenderThisFrame = true;
 	IPPU.FrameCount = 0;
 	memset(IPPU.TileCached, 0, MAX_2BIT_TILES);
+	S9xVRAMAllDirty();  /* Retro_Metro */
 	IPPU.FirstVRAMRead = false;
 	IPPU.Interlace = false;
 	IPPU.DoubleWidthPixels = false;

@@ -24,6 +24,7 @@
 #include "machines/snes/core/memmap.h"
 #include "machines/snes/core/ppu.h"
 #include "machines/snes/core/soundux.h"
+#include "machines/snes/core/snes_draw.h"
 #include "machines/snes/core/spc7110.h"
 #include "machines/snes/core/snapshot.h"
 
@@ -326,9 +327,10 @@ void rm_snes_run_frame(void) {
 	g_frames++;
 	if (Settings.SPC7110RTC) S9xSPC7110RTCTick((uint64_t)(g_frames * 1000000.0 / RM_SNES_FPS));
 	if (g_skip_video) return;  // g_frame keeps the last picture
+	S9xDrawFinish();
 
   // The picture: 256 or 512 wide, up to 239 lines, doubled when interlaced.
-	int w = IPPU.RenderedScreenWidth, h = IPPU.RenderedScreenHeight;
+	int w = S9xDrawIPPU->RenderedScreenWidth, h = S9xDrawIPPU->RenderedScreenHeight;
 	if (w <= 0 || w > FB_W) w = 256;
 	if (h <= 0 || h > FB_H) h = 224;
 	const uint16_t* src = (const uint16_t*)GFX.Screen;

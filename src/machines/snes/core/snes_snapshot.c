@@ -113,6 +113,7 @@ bool S9xLoadState(const char* filename) {
 	FixROMSpeed();
 	IPPU.ColorsChanged = true;
 	IPPU.OBJChanged = true;
+	S9xVRAMAllDirty();
 	CPU.InDMA = false;
 	S9xFixColourBrightness();
 	S9xAPUUnpackStatus();

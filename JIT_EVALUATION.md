@@ -16,7 +16,8 @@ this order:
 3. Make the SNES sprite sort (`S9xSetupOBJ`) cheaper (done), and move its lists out
    of the slow LP SRAM (done). Measured gain when every frame is drawn: 0.5–12 ms, see
    [The SNES sprite sort](#the-snes-sprite-sort).
-4. Draw snes on the other CPU core.
+4. Draw snes on the other CPU core (prototype works). Measured gain: 3–6 ms per drawn
+   frame, see [Drawing snes on core 0](#drawing-snes-on-core-0).
 
 Steps 1 to 3 are in the firmware. Step 4 has not been tried. The results below
 are from before step 1, unless they say otherwise.
@@ -112,7 +113,7 @@ profile, for the game core's time per drawn frame.
 | 1 | `-mno-save-restore` for snes and md | **measured**, see below | a few lines of CMake | **done** |
 | 2 | md: draw on core 0 | **measured**: 4–6 ms, see below | medium | **done** |
 | 3 | snes: cheaper sprite sort (`S9xSetupOBJ`) | **measured**: 0.5–12 ms, see below | low | **done** |
-| 4 | snes: draw on core 0 | up to 10–16 ms | high | **yes, after md** |
+| 4 | snes: draw on core 0 | **measured**: 3–6 ms, see below; 3–7 ms more without the wait | high | **prototype works** |
 | 5 | arcade: don't draw skipped frames | up to about a third of a skipped frame | low to medium | if needed |
 | 6 | md: YM2612 on core 0 | up to about 3 ms | medium | look at it later |
 | 7 | JIT for the 68000 | about 2–3 ms | very high | no; measure again after 1, 2 and 6 |
@@ -321,6 +322,48 @@ As a test, that task drew the real frames while core 1 waited:
   emulation and drawing on core 1 took about twice as long. Drawing loads the memory
   far less than that, but how much it slows the other core was not measured. The
   heaviest scenes have 2.7 ms to spare, and copying the video memory comes on top.
+
+## Drawing snes on core 0
+
+A prototype, built like md's. Core 1 queues blocks of lines with what changed since
+the last block: registers, sprites, colours, 256-byte pages of VRAM and scroll values.
+It does so whenever a game changes something during the picture, and every 32 lines. A
+task on core 0 draws from its own copies ([snes_draw.c](src/machines/snes/core/snes_draw.c)).
+Core 1 waits for the picture at the end of its frame, so there's no added delay.
+
+Fixed scenes, ms per drawn frame on core 1:
+
+| game | before | drawing on core 0 | of that, waiting |
+| --- | --- | --- | --- |
+| Super Mario Kart | 24.1 | 18.4 | 4.9 |
+| Street Fighter II | 19.3 | 15.3 | 5.4 |
+| Super Mario World | 16.9 | 14.2 | 6.6 |
+| Kirby Super Star (SA-1) | 14.9 | 11.2 | 2.9 |
+
+Real game loop, shown frames per second. The first two columns alternated every 2 s
+in one run, 10 s each:
+
+| game | new code, core 1 draws | core 0 draws | old code, an earlier run |
+| --- | --- | --- | --- |
+| Super Mario Kart | 38.0 | 44.8 | 42.8 |
+| Street Fighter II | 55.2 | 60.4 | 54.8 |
+| Super Mario World | 47.5 | 51.0 | 44.2 |
+| Kirby Super Star (SA-1) | 38.3 | 44.1 | 40.9 |
+
+- The first column includes the queue, which the old code didn't have, so it can make
+  the gain look larger. The last column is the old code, but in other scenes. The gain
+  lies between about 2 and 7 frames per second.
+- **What limits it now is the wait:** 4–8 ms per drawn frame in the game loop. Core 0
+  gets its first lines only once core 1 has emulated them, and drawing takes longer
+  than the emulation. Not waiting, and showing the picture one frame later, would save
+  that, for 17 ms more delay between button and picture. This wasn't tried.
+- **Same output:** on the Mac, twelve games of 3000 frames have the same picture and
+  sound as before. With frames skipped, Axelay differs in three drawn frames, and there
+  the old code was wrong (see `$213E` in [VENDORED.md](src/machines/snes/core/VENDORED.md)).
+  Save states load to the same pictures. AddressSanitizer and ThreadSanitizer found
+  nothing. On the board, the four games end in the same picture.
+- **Cost:** about 340 KB of PSRAM.
+- **Not tested:** save states on the board, and games in the 512-wide or interlaced modes.
 
 ## How well each core would suit a JIT
 
