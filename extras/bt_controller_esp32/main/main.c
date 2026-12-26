@@ -8,7 +8,7 @@
 
 #include "driver/uart.h"
 #include "esp_bt.h"
-#include "esp_log.h"
+#include "esp_err.h"
 #include "hal/uart_ll.h"
 #include "hal/uhci_ll.h"
 #include "nvs_flash.h"
@@ -17,8 +17,6 @@
 #define PIN_RX 18
 #define PIN_RTS 19
 #define PIN_CTS 23
-
-static const char* TAG = "bt_controller";
 
 static void uart_begin(void) {
 	int __DECLARE_RCC_ATOMIC_ENV __attribute__((unused));
@@ -41,6 +39,4 @@ void app_main(void) {
 	esp_bt_controller_config_t cfg = BT_CONTROLLER_INIT_CONFIG_DEFAULT();
 	ESP_ERROR_CHECK(esp_bt_controller_init(&cfg));
 	ESP_ERROR_CHECK(esp_bt_controller_enable(ESP_BT_MODE_CLASSIC_BT));
-	ESP_LOGI(TAG, "ready: TX %d, RX %d, RTS %d, CTS %d, %d baud", PIN_TX, PIN_RX, PIN_RTS, PIN_CTS,
-	         CONFIG_BTDM_CTRL_HCI_UART_BAUDRATE);
 }
