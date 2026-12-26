@@ -25,16 +25,23 @@ for other buttons in the games `--seed`.
 
 | test | compared |
 | --- | --- |
-| `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
-| `jumps`: pieces of code in four ROM pages, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed; then again with other code in some of the RAM, as after loading a state | the same as `cpu` |
+| `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states and flags, N and Z at once included | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
+| `jumps`: pieces of code in ROM pages, the ROM's mirrors, the BIOS, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed, while the RAM code counts as rewritten at every fifth event; then again with other code in some of the RAM, as after loading a state | the same as `cpu` |
 | `mixer`: the three mixer loops with random pitch, volume, addresses and event times, alone and called from translated code | registers, flags, time and RAM, native against interpreted |
 | `gpio`: a loop through the instructions that the GPIO port's registers happen to be, which it changes each time | registers, flags and time at every event, against single steps of the interpreter |
 | ROM cache: a second thread reads pages ahead while others are used, with room for all, some or few of them; on this computer, not in the simulator | the contents of the pages, no access outside of memory |
 | games with random buttons, no BIOS file; states are loaded four times and the game is reset once | save state, picture and all sound, every 10 frames |
 
-Each game runs three times: in the pure interpreter without block cache and native
-mixer, translated (`normal`), and translated with little internal RAM and a small ROM
-cache (`stress`), so that hot blocks and ROM pages are thrown out often.
+Games on the board always run translated. The interpreter is not in the firmware, only
+here, as the reference: `interpreter.c` takes the place of the core's run loop. The random
+tests use the core's `ARMRun()` for that, which does one instruction. For each game `stepped` is the share of the time that passed in the C
+handlers of single instructions: the last few before an event, and those that translated code calls a handler for.
+
+Each game runs four times: in the interpreter without native
+mixer, translated (`normal`), translated without any internal RAM for the code, as on
+the ESP32-P4 board (`psram`), and translated with little internal RAM and a small ROM
+cache (`stress`), so that hot blocks and ROM pages are thrown out often. The random
+tests run as `normal` and as `psram`.
 
 If a random test fails, `--first <its number> --programs 1` repeats it. For a
 game the first frames that differ and the words of the save state are printed.
@@ -44,7 +51,8 @@ instructions and shows where it was.
 To see whether the tests notice anything, five faults were put in on purpose: a
 wrong carry, mixer events that come late, links left pointing to code that is
 gone, blocks kept although a state changed their code, and a ROM page put where the
-reader is still writing. Each made the run fail.
+reader is still writing. Each made the run fail. So did a real one that was in
+the JIT: N was lost where `MSR` set N and Z at once.
 
 ## What it does not check
 
@@ -63,4 +71,5 @@ reader is still writing. Each made the run fail.
 | `rom_cache_threads.c` | the ROM cache with two threads |
 | `rvsim.c` | the simulator: RV32IMAC and a few system calls |
 | `random.c`, `game.c` | the test programs, run in it |
+| `interpreter.c` | the interpreter, for the reference; the launcher preview (`extras/tools/launcher_host`) plays GBA games with it |
 | `sys.c`, `include/` | in place of ESP-IDF |

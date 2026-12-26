@@ -2,10 +2,10 @@
 //
 // SPDX-License-Identifier: MIT
 
-// Interpreter against translated code, on the hottest loop the block profiler
-// found in Spyro: Season of Ice: the sample loop of the MP2K sound mixer. The
-// interpreter is the firmware's own core with its block cache, compiled from
-// src/, and so is the translation (arm_mixer.c). README.md explains the numbers.
+// The JIT's translation against code written by hand, on the hottest loop in
+// Spyro: Season of Ice: the sample loop of the MP2K sound mixer. Both are in the
+// firmware's own core, compiled from src/ (arm_jit.c, arm_mixer.c). README.md
+// explains the numbers.
 
 #include "mixer_bench.h"
 
@@ -29,6 +29,7 @@ extern "C" {
 #include <mgba-util/vfs.h>
 
 #include "arm/arm_blockcache.h"
+#include "arm/arm_jit.h"
 #include "arm/arm_mixer.h"
 }
 
@@ -176,7 +177,7 @@ bool same(const Result &a, const Result &b) {
   bool ok = true;
   for (int i = 0; i < 15; i++) {
     if (a.regs[i] != b.regs[i]) {
-      printf("info    r%d differs: interpreter %08" PRIx32 ", native %08" PRIx32 "\n", i, a.regs[i], b.regs[i]);
+      printf("info    r%d differs: translated %08" PRIx32 ", native %08" PRIx32 "\n", i, a.regs[i], b.regs[i]);
       ok = false;
     }
   }
@@ -204,6 +205,7 @@ bool start_core() {
     x ^= x << 5;
     rom[i] = (uint8_t)x;
   }
+  if (!ARMJitInit()) return false;  // the core only runs translated code
   s_core = GBACoreCreate();
   if (!s_core) return false;
   mCoreConfigSetDefaultValue(&s_core->config, "idleOptimization", "ignore");
@@ -234,7 +236,7 @@ int mixer_bench() {
     printf("FAIL  start the mGBA core\n");
     return 1;
   }
-  printf("info  host cycles per mixed sample:        interpreter   native  factor\n");
+  printf("info  host cycles per mixed sample:        translated    native  factor\n");
   int failed = 0;
   static const int32_t SLICES[] = {1000000, 500, 100};  // guest cycles between events
   static Result a, b;

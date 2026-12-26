@@ -9,12 +9,10 @@
 #include <mgba/internal/arm/isa-inlines.h>
 #include <mgba/internal/arm/isa-thumb.h>
 #include "arm_blockcache.h"
+#include "arm_jit.h"
 
 #ifdef MGBA_STANDALONE
 #include <esp_attr.h>
-#define MGBA_HOT IRAM_ATTR
-#else
-#define MGBA_HOT
 #endif
 
 #ifdef MGBA_ROM_CACHE
@@ -38,7 +36,7 @@ static inline IRAM_ATTR void rom_cache_check_pc(struct ARMCore* cpu) {
 }
 #define MGBA_ROM_CACHE_CHECK_PC(cpu) rom_cache_check_pc(cpu)
 static inline IRAM_ATTR bool rom_cache_validate_captured_instruction(struct ARMCore* cpu, uint32_t width) {
-	if (cpu->memory.activeMask) {
+	if (cpu->memory.activeMask || !g_rom_cache_check_mask) {
 		return true;
 	}
 	// setActiveRegion may leave a deadbeef mapping after a speculative fetch
@@ -160,9 +158,7 @@ void ARMReset(struct ARMCore* cpu) {
 	cpu->halted = 0;
 
 	cpu->irqh.reset(cpu);
-#ifndef MGBA_DISABLE_BLOCKCACHE
 	ARMBlockCacheReset(cpu);
-#endif
 }
 
 void ARMRaiseIRQ(struct ARMCore* cpu) {
@@ -282,93 +278,35 @@ static inline void ThumbStep(struct ARMCore* cpu) {
 	instruction(cpu, opcode);
 }
 
-#ifdef MGBA_ROM_CACHE
-static inline void ARMStepNoCache(struct ARMCore* cpu) {
-	uint32_t opcode = cpu->prefetch[0];
-	cpu->prefetch[0] = cpu->prefetch[1];
-	cpu->gprs[ARM_PC] += WORD_SIZE_ARM;
-	LOAD_32(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
-
-	unsigned condition = opcode >> 28;
-	if (condition != 0xE) {
-		unsigned flags = cpu->cpsr.flags >> 4;
-		bool conditionMet = conditionLut[condition] & (1 << flags);
-		if (!conditionMet) {
-			cpu->cycles += ARM_PREFETCH_CYCLES;
-			return;
-		}
-	}
-	ARMInstruction instruction = _armTable[((opcode >> 16) & 0xFF0) | ((opcode >> 4) & 0x00F)];
-	instruction(cpu, opcode);
-}
-
-static inline void ThumbStepNoCache(struct ARMCore* cpu) {
-	uint32_t opcode = cpu->prefetch[0];
-	cpu->prefetch[0] = cpu->prefetch[1];
-	cpu->gprs[ARM_PC] += WORD_SIZE_THUMB;
-	LOAD_16(cpu->prefetch[1], cpu->gprs[ARM_PC] & cpu->memory.activeMask, cpu->memory.activeRegion);
-	ThumbInstruction instruction = _thumbTable[opcode >> 6];
-	instruction(cpu, opcode);
-}
+// For the simulator, see BC_STEPPED. Here because events reset the cycle count.
+#ifdef MGBA_JIT_SIM
+#define ARM_STEP_BEGINS(CPU) int32_t before = (CPU)->cycles
+#define ARM_STEP_ENDS(CPU) g_arm_jit_stats.stepped += (uint32_t)((CPU)->cycles - before)
+#else
+#define ARM_STEP_BEGINS(CPU) ((void)0)
+#define ARM_STEP_ENDS(CPU) ((void)0)
 #endif
 
-MGBA_HOT void ARMRun(struct ARMCore* cpu) {
+// One instruction: for code that can't be translated (the GPIO port, video memory)
+// and for the debugger
+void ARMRun(struct ARMCore* cpu) {
 	while (cpu->cycles >= cpu->nextEvent) {
 		cpu->irqh.processEvents(cpu);
 	}
-#ifdef MGBA_ROM_CACHE
-	if (__builtin_expect(!g_rom_cache_check_mask, 1)) {
-		if (cpu->executionMode == MODE_THUMB) {
-			ThumbStepNoCache(cpu);
-		} else {
-			ARMStepNoCache(cpu);
-		}
-		while (cpu->cycles >= cpu->nextEvent) {
-			cpu->irqh.processEvents(cpu);
-		}
-		return;
-	}
-#endif
+	ARM_STEP_BEGINS(cpu);
 	if (cpu->executionMode == MODE_THUMB) {
 		ThumbStep(cpu);
 	} else {
 		ARMStep(cpu);
 	}
+	ARM_STEP_ENDS(cpu);
 	while (cpu->cycles >= cpu->nextEvent) {
 		cpu->irqh.processEvents(cpu);
 	}
 }
 
-MGBA_HOT void ARMRunLoop(struct ARMCore* cpu) {
-#ifndef MGBA_DISABLE_BLOCKCACHE
+void ARMRunLoop(struct ARMCore* cpu) {
 	ARMBlockCacheRunLoop(cpu);
-	return;
-#endif
-#ifdef MGBA_ROM_CACHE
-	if (__builtin_expect(!g_rom_cache_check_mask, 1)) {
-		if (cpu->executionMode == MODE_THUMB) {
-			while (cpu->cycles < cpu->nextEvent) {
-				ThumbStepNoCache(cpu);
-			}
-		} else {
-			while (cpu->cycles < cpu->nextEvent) {
-				ARMStepNoCache(cpu);
-			}
-		}
-		cpu->irqh.processEvents(cpu);
-		return;
-	}
-#endif
-	if (cpu->executionMode == MODE_THUMB) {
-		while (cpu->cycles < cpu->nextEvent) {
-			ThumbStep(cpu);
-		}
-	} else {
-		while (cpu->cycles < cpu->nextEvent) {
-			ARMStep(cpu);
-		}
-	}
-	cpu->irqh.processEvents(cpu);
 }
 
 void ARMRunFake(struct ARMCore* cpu, uint32_t opcode) {

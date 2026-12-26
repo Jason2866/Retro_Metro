@@ -71,13 +71,16 @@ mkdir -p "$BUILD/snes"
 # Atari 2600: Stella's core from libretro's stella2014 (src/machines/a2600/core).
 mkdir -p "$BUILD/a2600"
 (cd "$BUILD/a2600" && for f in "$SRC/machines/a2600/core"/*.cpp; do c++ -O2 -g -std=c++11 -w -c "$f"; done && cc -O2 -g -w -c "$SRC/machines/a2600/core/Thumbulator.c" && c++ -O2 -g -std=c++17 -Wall -I"$SRC" -c "$SRC/machines/a2600/rm_a2600.cpp" -o rm_a2600_glue.o)
-# Game Boy Advance: mGBA core plus Retro_Metro's SD-backed ROM cache.
+# Game Boy Advance: mGBA core plus Retro_Metro's SD-backed ROM cache. The JIT makes
+# RISC-V code, so gba_interpreter.c takes the place of it and of the block cache.
 GBA_CORE="$SRC/machines/gba/core"
 GBA_CFLAGS="-O2 -g -std=gnu11 -w -DHAVE_LOCALE=1 -DHAVE_USELOCALE=1 -I$HERE/host_compat -I$GBA_CORE -I$GBA_CORE/include -I$GBA_CORE/include/mgba -I$GBA_CORE/src -include $GBA_CORE/include/mgba/core/flags.h"
 mkdir -p "$BUILD/gba"
+rm -f "$BUILD"/gba/*.o  # all of them are linked, also those of sources that are gone
 export GBA_CORE GBA_CFLAGS BUILD
-(cd "$BUILD/gba" && find "$GBA_CORE" -name '*.c' | sed "s|^$GBA_CORE/||" | \
+(cd "$BUILD/gba" && find "$GBA_CORE" -name '*.c' ! -name arm_jit.c ! -name arm_blockcache.c | sed "s|^$GBA_CORE/||" | \
   xargs -P "$JOBS" -n 1 sh -c 'cc $GBA_CFLAGS -c "$GBA_CORE/$1" -o "$BUILD/gba/$(echo "$1" | tr / _).o"' _)
+cc $GBA_CFLAGS -c "$HERE/gba_interpreter.c" -o "$BUILD/gba/gba_interpreter.o"
 
 # The launcher's font (a TTF as a C array: C, so the arrays keep external linkage).
 cc -O2 -c "$SRC/launcher/fonts/rm_montserrat_medium_ttf.c" -o "$BUILD/rm_montserrat_medium_ttf.o"

@@ -32,7 +32,6 @@
 #include "rom/rm_rom_loader.h"
 #include "settings/rm_settings.h"
 #include "rom_cache.h"
-#include "arm/arm_blockprof.h"
 #include "arm/arm_jit.h"
 
 extern "C" {
@@ -187,11 +186,12 @@ bool gba_start_file(const char* path, uint32_t sample_rate, const char* save_pat
 	bench_prepare(path);
 #endif
 
-#ifdef MGBA_BLOCK_PROFILE
-	ARMBlockProfInit();  // before the ROM cache takes the free PSRAM
-#endif
 	GBACoreReserveMemory();
-	ARMJitInit();  // this too; the game runs without it as well
+	if (!ARMJitInit()) {  // before the ROM cache takes the free PSRAM; games only run translated
+		snprintf(err, cap, "out of memory for the GBA translator");
+		cleanup_resources();
+		return false;
+	}
 
 #ifdef ESP_PLATFORM
 	s_fb = (uint16_t*)heap_caps_aligned_calloc(128, 1, (size_t)GBA_W * GBA_H * 2, MALLOC_CAP_SPIRAM);
@@ -377,9 +377,6 @@ void gba_run_frame(void) {
 	s_perf_frames++;
 	s_perf_us_total += us;
 	if (us > s_perf_us_max) s_perf_us_max = us;
-#endif
-#ifdef MGBA_BLOCK_PROFILE
-	ARMBlockProfFrame();
 #endif
 }
 
@@ -615,9 +612,6 @@ void bench_run(void) {
 			busy += us;
 			if (us > worst) worst = us;
 			sound = fnv1a(sound, s_audio_buf, s_audio_len * sizeof(int16_t));
-#ifdef MGBA_BLOCK_PROFILE
-			ARMBlockProfFrame();
-#endif
 			if (f % 60 == 59) vTaskDelay(2);  // the idle task's watchdog
 		}
 		uint32_t machine = 0;
@@ -631,7 +625,6 @@ void bench_run(void) {
 			round, FRAMES, busy / 1000.0 / FRAMES, worst / 1000.0, (g_gba_scanline_us - r0) / 1000.0 / FRAMES,
 			(unsigned long)machine, (unsigned long)fnv1a(2166136261u, gba_frame_exact(), (size_t)GBA_W * GBA_H * 2),
 			(unsigned long)sound);
-#ifdef MGBA_JIT
 		const struct ARMJitStats& j = g_arm_jit_stats;
 		printf(
 			"bench: translated since the start: %lu blocks, %lu KB; %lu again into internal RAM; dropped all %lu times, "
@@ -639,7 +632,6 @@ void bench_run(void) {
 			(unsigned long)j.slowBlocks, (unsigned long)(j.slowBytes >> 10), (unsigned long)j.fastBlocks,
 			(unsigned long)j.flushes, (unsigned long)j.fastFlushes, (unsigned long)j.fastSamples,
 			(unsigned long)j.samples);
-#endif
 		printf("bench: waiting for the other core %.2f ms/frame, it drew %.2f ms/frame\n",
 		       (g_gba_thread_wait_us - wait0) / 1000.0 / FRAMES, (g_gba_thread_busy_us - busy0) / 1000.0 / FRAMES);
 		printf(

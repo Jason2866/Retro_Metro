@@ -61,7 +61,7 @@ enum {
 extern "C" {
 #endif
 
-// For comparisons: off means the interpreter. Flush the block cache after a change.
+// For comparisons: off means the guest's own code. Flush the block cache after a change.
 extern bool g_arm_mixer_native;
 
 // Is the code at `offset` in IWRAM a loop, entered at one of its two branch targets?
@@ -75,7 +75,7 @@ unsigned ARMMixerEntry(unsigned at);
 unsigned ARMMixerCycles(unsigned at);
 
 // Runs it from there until shortly before the next event or until the loop is
-// left. False if the event is too close to begin: the interpreter has to go on,
+// left. False if the event is too close to begin: the loop's own code has to go on,
 // so that the event comes at the right instruction.
 bool ARMMixerRun(struct ARMCore* cpu, unsigned at);
 

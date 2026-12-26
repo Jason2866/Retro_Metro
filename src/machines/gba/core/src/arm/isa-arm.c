@@ -9,22 +9,8 @@
 #include <mgba/internal/arm/emitter-arm.h>
 #include <mgba/internal/arm/isa-inlines.h>
 
-#include "arm_jit.h"
-
-#ifdef MGBA_STANDALONE
-#include <esp_attr.h>
-// Keep the large ARM opcode handlers in flash so they don't crowd out the
-// ESP-IDF runtime's IRAM on targets with a small internal instruction RAM.
-#define MGBA_HOT
-#ifdef MGBA_JIT
-#define MGBA_HOT_DATA // internal RAM is for the translated code
-#else
-#define MGBA_HOT_DATA DRAM_ATTR
-#endif
-#else
-#define MGBA_HOT
-#define MGBA_HOT_DATA
-#endif
+// Games run translated: most of these functions only see the few instructions that
+// are left to them, and stay in flash. See ARM_HOT_HIGH for the others.
 
 #if defined(__GNUC__) && !defined(__clang__)
 #pragma GCC optimize("O3")
@@ -323,11 +309,11 @@ MGBA_HOT_HIGH ATTRIBUTE_NOINLINE static void _neutralS(struct ARMCore* cpu, int3
 #define ARM_HOT_HIGH_PICK(...) ARM_HOT_HIGH_SECOND(__VA_ARGS__)
 #define ARM_HOT_HIGH(NAME) ARM_HOT_HIGH_PICK(ARM_HOT_HIGH_##NAME, , )
 
-#define DEFINE_INSTRUCTION_ARM(NAME, BODY)                                                                \
-	MGBA_HOT ARM_HOT_HIGH(NAME) static void _ARMInstruction##NAME(struct ARMCore* cpu, uint32_t opcode) { \
-		int currentCycles = ARM_PREFETCH_CYCLES;                                                          \
-		BODY;                                                                                             \
-		cpu->cycles += currentCycles;                                                                     \
+#define DEFINE_INSTRUCTION_ARM(NAME, BODY)                                                       \
+	ARM_HOT_HIGH(NAME) static void _ARMInstruction##NAME(struct ARMCore* cpu, uint32_t opcode) { \
+		int currentCycles = ARM_PREFETCH_CYCLES;                                                 \
+		BODY;                                                                                    \
+		cpu->cycles += currentCycles;                                                            \
 	}
 
 #define DEFINE_ALU_INSTRUCTION_EX_ARM(NAME, S_BODY, SHIFTER, BODY, DO_WRITE)                                     \
@@ -755,4 +741,4 @@ DEFINE_INSTRUCTION_ARM(MSRRI, uint32_t c = opcode & 0x00010000; uint32_t f = opc
 
 DEFINE_INSTRUCTION_ARM(SWI, cpu->irqh.swi32(cpu, opcode & 0xFFFFFF))
 
-MGBA_HOT_DATA const ARMInstruction _armTable[0x1000] = {DECLARE_ARM_EMITTER_BLOCK(_ARMInstruction)};
+const ARMInstruction _armTable[0x1000] = {DECLARE_ARM_EMITTER_BLOCK(_ARMInstruction)};

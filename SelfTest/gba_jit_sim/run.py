@@ -17,12 +17,17 @@ GCC = os.path.expanduser("~/.platformio/packages/toolchain-riscv32-esp/bin/riscv
 ARCH = ["-march=rv32imac_zicsr_zifencei", "-mabi=ilp32"]
 JOBS = max(1, (os.cpu_count() or 2) - 1)
 
-# The second one has little internal RAM for hot code and empties it all the time
-VARIANTS = {"normal": [], "stress": ["-DSIM_INTERNAL=33000", "-DBC_WINDOW=500", "-DROM_CACHE_BYTES=0x180000"]}
+# "stress" has little internal RAM for hot code and empties it all the time. "psram"
+# has none, like the ESP32-P4 board: the stubs are in PSRAM as well then
+VARIANTS = {
+    "normal": [],
+    "psram": ["-DSIM_INTERNAL=0"],
+    "stress": ["-DSIM_INTERNAL=33000", "-DBC_WINDOW=500", "-DROM_CACHE_BYTES=0x180000"],
+}
 
 
-# What they have to match: without native mixer and without block cache
-REFERENCE = {"interpreter": ["-DMGBA_DISABLE_BLOCKCACHE", "-DMGBA_NO_JIT", "-DMGBA_NO_NATIVE_MIXER"]}
+# What they have to match: interpreter.c, without the native mixer
+REFERENCE = {"interpreter": ["-DMGBA_NO_NATIVE_MIXER"]}
 
 
 def newest(paths):
@@ -30,7 +35,12 @@ def newest(paths):
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, capture_output=True, text=True, errors="replace", **kw)
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=600, **kw)
+    except subprocess.TimeoutExpired as e:
+        # What it printed until then, as bytes in spite of text=True
+        out, err = (s.decode(errors="replace") if isinstance(s, bytes) else s or "" for s in (e.stdout, e.stderr))
+        return subprocess.CompletedProcess(cmd, 1, out, err + "no end after ten minutes: " + " ".join(cmd))
 
 
 def check(result, what):
@@ -44,11 +54,15 @@ def build(gcc, variant, main, pool):
     os.makedirs(out, exist_ok=True)
     flags = ARCH + ["-O2", "-g1", "-w", "-fno-strict-aliasing", "-ffunction-sections", "-fdata-sections"]
     flags += ["-D_GNU_SOURCE", "-DHAVE_LOCALE=1", "-DHAVE_STRTOF_L=1", "-DHAVE_USELOCALE=1"]
-    flags += ["-Wno-implicit-function-declaration", "-include", "mgba/core/flags.h"]
+    flags += ["-Wno-implicit-function-declaration", "-DMGBA_JIT_SIM", "-include", "mgba/core/flags.h"]
     for path in (HERE + "/include", CORE, CORE + "/include", CORE + "/include/mgba", CORE + "/src"):
         flags += ["-I", path]
     flags += {**VARIANTS, **REFERENCE}[variant]
     sources = [CORE + "/rom_cache.c", f"{HERE}/{main}.c", HERE + "/sys.c"]
+    link = ["-nostartfiles", "-Wl,--gc-sections", "-Wl,-Ttext=0x10000000", "-Wl,-e,_start"]
+    if variant in REFERENCE:
+        sources.append(HERE + "/interpreter.c")
+        link.append("-Wl,--wrap=ARMRunLoop")
     for ext in ("c", "S"):
         sources += sorted(glob.glob(f"{CORE}/src/**/*.{ext}", recursive=True))
     headers = newest(
@@ -64,7 +78,6 @@ def build(gcc, variant, main, pool):
     objects = list(pool.map(compile_one, sources))
     elf = os.path.join(out, main + ".elf")
     if not os.path.exists(elf) or os.path.getmtime(elf) < newest(objects):
-        link = ["-nostartfiles", "-Wl,--gc-sections", "-Wl,-Ttext=0x10000000", "-Wl,-e,_start"]
         check(run([gcc, *ARCH, *link, *objects, "-lm", "-o", elf]), "link")
     return elf
 
@@ -105,10 +118,14 @@ def differing_words(sim, reference, translated, rom, args, seed, frame):
     states = []
     for elf, translate in ((reference, "0"), (translated, "1")):
         path = os.path.join(BUILD, f"state{translate}-{os.getpid()}-{seed}")
-        run([sim, elf, rom, translate, str(frame + 1), str(seed), str(args.every), str(frame), path])
-        with open(path, "rb") as f:
-            states.append(f.read())
-        os.remove(path)
+        r = run([sim, elf, rom, translate, str(frame + 1), str(seed), str(args.every), str(frame), path])
+        if not r.returncode:
+            with open(path, "rb") as f:
+                states.append(f.read())
+        if os.path.exists(path):
+            os.remove(path)
+        if r.returncode:
+            return [f"    no state to compare, exit code {r.returncode}: " + (r.stderr.strip() or r.stdout.strip()[-500:])]
     a, b = states
     at = [i for i in range(0, len(a), 4) if a[i : i + 4] != b[i : i + 4]]
     lines = [f"    state + {i:#x}: {a[i:i+4][::-1].hex()} {b[i:i+4][::-1].hex()}" for i in at[:12]]
@@ -151,7 +168,7 @@ def main():
 
     failed = 0
     with ThreadPoolExecutor(JOBS) as pool:
-        random_elf = build(args.gcc, "normal", "random", pool)
+        random_elf = {v: build(args.gcc, v, "random", pool) for v in ("normal", "psram")}
         elf = {v: build(args.gcc, v, "game", pool) for v in [*REFERENCE, *VARIANTS]} if roms else {}
         print("built", flush=True)
 
@@ -160,7 +177,8 @@ def main():
             step = max(1, -(-count // JOBS))
             for first in range(args.first, args.first + count, step):
                 n = min(step, args.first + count - first)
-                jobs.append(pool.submit(run, [sim, random_elf, kind, str(first), str(n)]))
+                for elf_file in random_elf.values():
+                    jobs.append(pool.submit(run, [sim, elf_file, kind, str(first), str(n)]))
         jobs.append(pool.submit(run, [threads, os.path.join(BUILD, "threads.bin"), "400", str(args.seed)]))
         games = []
         for i, rom in enumerate(roms):

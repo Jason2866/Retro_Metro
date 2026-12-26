@@ -1,6 +1,6 @@
 /* Copyright (c) 2026
  * Finds the MP2K mixer's sample loops in IWRAM and runs arm_mixer_native.S or
- * arm_mixer_stereo.S in their place. Checked against the interpreter by SelfTest/jit_spike.
+ * arm_mixer_stereo.S in their place. Checked against the interpreter by SelfTest/gba_jit_sim.
  */
 #include "arm_mixer.h"
 

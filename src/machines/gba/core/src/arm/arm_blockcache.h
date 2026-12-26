@@ -1,5 +1,5 @@
 /* Copyright (c) 2026
- * Direct-threaded basic block cache (Stage 1) for mGBA ARM/Thumb core.
+ * The blocks of the guest's code, and the loop that runs them translated.
  */
 #ifndef ARM_BLOCKCACHE_H
 #define ARM_BLOCKCACHE_H
