@@ -819,14 +819,33 @@ static bool on_action(const char* id, void*) {
 		return true;
 	}
 	if (!strcmp(id, "bt.pair")) {
-		if (bt_gamepad_pair())
+		if (bt_gamepad_pair()) {
 			launcher_message("Pair a Bluetooth controller",
 			                 "On the PS5 controller, hold Create and PS until its light flashes quickly.\n\nThe search "
 			                 "takes up to 30 seconds. Its result is in Bluetooth status.");
-		else if (bt_gamepad_state() == BT_GAMEPAD_CONNECTED)
-			launcher_message("Already connected", "Switch the connected controller off first: hold PS for 10 seconds.");
-		else if (bt_gamepad_state() != BT_GAMEPAD_SEARCHING)
-			launcher_message("Bluetooth isn't on", "Switch it on in Controller settings and check Bluetooth status.");
+			return true;
+		}
+		switch (bt_gamepad_state()) {
+			case BT_GAMEPAD_SEARCHING: break;  // already at it
+			case BT_GAMEPAD_CONNECTED:
+				launcher_message("Already connected",
+				                 "Switch the connected controller off first: hold PS for 10 seconds.");
+				break;
+			case BT_GAMEPAD_ON: launcher_message("The search didn't start", "Please try again."); break;
+			case BT_GAMEPAD_BUSY:
+				launcher_message("Please wait", "Bluetooth is being switched on or off.");
+				break;
+			case BT_GAMEPAD_NO_RADIO:
+				launcher_message("The ESP32 doesn't answer",
+				                 "Check its power, wiring and firmware, then switch Bluetooth off and on.");
+				break;
+			case BT_GAMEPAD_FAILED:
+				launcher_message("Bluetooth didn't start", "Switch it off and on in Controller settings.");
+				break;
+			case BT_GAMEPAD_OFF:
+				launcher_message("Bluetooth isn't on", "Switch it on in Controller settings.");
+				break;
+		}
 		return true;
 	}
 	if (!strcmp(id, "sound.test")) {  // the chime, through the amp on D2-D4, at the volume setting
@@ -861,6 +880,7 @@ static bool on_info(const char* id, char* out, size_t cap, void*) {
 		return snprintf(out, cap, "%s%s", s.name, s.supported ? "" : " (not supported)"), true;
 	}
 	if (!strcmp(id, "bt.status")) {
+		if (!BT_GAMEPAD_AVAILABLE) return false;  // the launcher leaves Bluetooth's rows out
 		const char* text = "Off";
 		switch (bt_gamepad_state()) {
 			case BT_GAMEPAD_OFF: break;

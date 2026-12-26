@@ -45,6 +45,7 @@ typedef struct {
 	bool used;
 	bool closing;
 	bool bt;  // the Bluetooth controller's: no USB device behind it
+	uint32_t bt_reports;  // Bluetooth's report count when it connected
 	usb_device_handle_t dev;
 	uint8_t addr;
 	uint8_t iface;
@@ -461,6 +462,7 @@ static void bt_slot_update(void) {
 	portENTER_CRITICAL(&s_lock);
 	p->st = st;
 	p->bt = on;
+	p->bt_reports = bt_gamepad_report_count();
 	portEXIT_CRITICAL(&s_lock);
 	p->used = on;
 }
@@ -493,6 +495,7 @@ static void usb_client_task(void* arg) {
 	(void)arg;
 	for (;;) {
 		usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
+		bt_slot_update();  // first: it may free the slot a new device needs
 		while (s_new_count > 0) {
 			uint8_t a = s_new_addrs[0];
 			for (int i = 1; i < s_new_count; i++) s_new_addrs[i - 1] = s_new_addrs[i];
@@ -506,7 +509,6 @@ static void usb_client_task(void* arg) {
 			begin_close(d);
 		}
 		finish_closes();
-		bt_slot_update();
 		log_device_count();
 	}
 }
@@ -575,10 +577,11 @@ bool hal_gamepad_get(int slot, hal_gamepad_state_t* out) {
 	portENTER_CRITICAL(&s_lock);
 	*out = s_pads[slot].st;
 	bool bt = s_pads[slot].bt;
+	uint32_t bt_reports = s_pads[slot].bt_reports;
 	portEXIT_CRITICAL(&s_lock);
 	if (bt) {
 		out->buttons = bt_gamepad_buttons();
-		out->report_count = bt_gamepad_report_count();
+		out->report_count = bt_gamepad_report_count() - bt_reports;
 	}
 	return out->connected;
 }

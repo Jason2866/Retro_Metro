@@ -497,6 +497,11 @@ bool row_applies(const MenuItem& it) {
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "gb");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.arcade_rotation"))
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "arcade");
+	// Only where the platform has Bluetooth: then it knows the status.
+	if (!strcmp(it.id, "input.bluetooth") || !strncmp(it.id, "bt.", 3)) {
+		char v[96];
+		return ui && ui->platform.info && ui->platform.info("bt.status", v, sizeof(v), ui->platform.ctx);
+	}
 	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.overscan") && ui && cur_sys()) {
 		const rm_video_format_t* f = rm_video_system_format(game_sys()->info->id);
