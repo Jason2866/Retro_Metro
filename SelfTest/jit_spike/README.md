@@ -96,8 +96,8 @@ Host cycles per mixed sample, at pitch 1.00, sample in ROM:
 Run again on 2026-12-23 (chip rev v1.0) with the mixer that ends at exactly the
 same instruction as the interpreter: all checks passed. Without events the factor is
 24.2 (warm). With events it is lower than above: 6.0 at 500 cycles and 1.6 at 100.
-In the console firmware most of these runs start from the JIT's code, which this test
-doesn't use.
+That run was still against the interpreter. In the console firmware most of these runs
+start from the JIT's code.
 
 Registers, flags, guest cycles and mixed samples were identical in all 60 cases:
 three pitches, a sample that ends, samples across a 64 KiB border, in a ROM

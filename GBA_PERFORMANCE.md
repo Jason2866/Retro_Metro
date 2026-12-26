@@ -33,14 +33,19 @@ speed.
 
 | checksum | covers | current value |
 | --- | --- | --- |
-| machine | hash of a save state after 600 frames | `c17121a0` |
-| picture | hash of the last frame | `2c629e6a` |
-| sound | hash of all audio output | `fbe8baec` |
+| machine | hash of a save state after 600 frames | `216ef684` |
+| picture | hash of the last frame | `c05595ec` |
+| sound | hash of all audio output | `7a7fa798` |
 | after 2 resets | picture after two resets (renderer down and up) | `1a87dfb9` |
 
-A speed change must leave all four unchanged. They are the values of the pure
-interpreter, measured when the firmware could still be built with it, which the JIT
-matches exactly.
+A speed change must leave all four unchanged. They belong to the save state of
+2026-12-26, a much lighter scene: round 1 takes 3.66 ms per frame there, round 2
+6.40 ms (chip rev v1.0, PSRAM at 200 MHz).
+
+The state used before was overwritten and is lost. **All other times and checksums of
+*Spyro* on this page are from that one** and can't be compared with new runs. Its last
+values were `c17121a0` (machine), `2c629e6a` (picture) and `fbe8baec` (sound), those of
+the pure interpreter, measured when the firmware could still be built with it.
 Before that they were `41982fc0` (machine) and `5282713e` (sound), and in older
 versions the sound had other values; see [Known deviations](#known-deviations).
 
@@ -428,8 +433,9 @@ checked against is part of the test on the computer
 ([interpreter.c](SelfTest/gba_jit_sim/interpreter.c)). Without 1 MB of PSRAM for the code a game doesn't start.
 
 What still goes through the C handlers one by one: the last instructions before an
-event (`bc_step()`), and code at the GPIO port or in video memory (`ARMRun()`). In
-eight games in the simulator that is less than 0.5 % of the emulated time.
+event (`bc_step()`), code at the GPIO port or in video memory (`ARMRun()`), and rare
+instructions that translated code calls their handler for. In eight games in the
+simulator that is 0.1 to 2.9 % of the emulated time.
 
 **How it works**
 
@@ -686,7 +692,7 @@ and so do eight games in the simulator:
 
 | | machine | picture | sound |
 | --- | --- | --- | --- |
-| Spyro | `c17121a0` | `2c629e6a` | `fbe8baec` |
+| Spyro, the save state used until 2026-12-25 | `c17121a0` | `2c629e6a` | `fbe8baec` |
 | Super Mario Ball, rounds after the first | `9b6b6768` | `6c1c44ae` | `0727632e` |
 
 Older checksums on this page differ for two reasons, both removed:

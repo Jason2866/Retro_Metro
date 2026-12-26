@@ -69,7 +69,7 @@ void ARMJitEmptyFast(void);
 extern struct ARMJitStats {
 	uint32_t stubBytes, slowBlocks, slowBytes, fastBlocks, fastFlushes, flushes;
 	uint32_t samples, fastSamples; // events that came due in translated code
-	uint64_t stepped; // cycles outside of it, only counted in the simulator
+	uint64_t stepped; // cycles in the C handlers, only counted in the simulator
 } g_arm_jit_stats;
 
 // Runs from `code` until C is needed: NULL to go on at gprs[ARM_PC]. a2: for code

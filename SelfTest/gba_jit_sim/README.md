@@ -25,7 +25,7 @@ for other buttons in the games `--seed`.
 
 | test | compared |
 | --- | --- |
-| `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
+| `cpu`: random ARM and Thumb programs in ROM, IWRAM and EWRAM, with random wait states and flags, N and Z at once included | registers, flags and time at every event; IWRAM and the used part of EWRAM at the end |
 | `jumps`: pieces of code in ROM pages, the ROM's mirrors, the BIOS, IWRAM and EWRAM that branch to each other, ARM and Thumb mixed, while the RAM code counts as rewritten at every fifth event; then again with other code in some of the RAM, as after loading a state | the same as `cpu` |
 | `mixer`: the three mixer loops with random pitch, volume, addresses and event times, alone and called from translated code | registers, flags, time and RAM, native against interpreted |
 | `gpio`: a loop through the instructions that the GPIO port's registers happen to be, which it changes each time | registers, flags and time at every event, against single steps of the interpreter |
@@ -34,8 +34,8 @@ for other buttons in the games `--seed`.
 
 Games on the board always run translated. The interpreter is not in the firmware, only
 here, as the reference: `interpreter.c` takes the place of the core's run loop. The random
-tests use the core's `ARMRun()` for that, which does one instruction. For each game `stepped` is the share of the time that passed outside of
-translated code: mostly the last few instructions before an event.
+tests use the core's `ARMRun()` for that, which does one instruction. For each game `stepped` is the share of the time that passed in the C
+handlers of single instructions: the last few before an event, and those that translated code calls a handler for.
 
 Each game runs four times: in the interpreter without native
 mixer, translated (`normal`), translated without any internal RAM for the code, as on
@@ -51,7 +51,8 @@ instructions and shows where it was.
 To see whether the tests notice anything, five faults were put in on purpose: a
 wrong carry, mixer events that come late, links left pointing to code that is
 gone, blocks kept although a state changed their code, and a ROM page put where the
-reader is still writing. Each made the run fail.
+reader is still writing. Each made the run fail. So did a real one that was in
+the JIT: N was lost where `MSR` set N and Z at once.
 
 ## What it does not check
 
