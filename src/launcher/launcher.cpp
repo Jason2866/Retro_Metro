@@ -203,6 +203,9 @@ const std::vector<Menu>& menu_templates() {
 					  {MI::INFO, "", "Player 2", "pad.2", 0, nullptr},
 					  {MI::INFO, "", "Player 3", "pad.3", 0, nullptr},
 					  {MI::INFO, "", "Player 4", "pad.4", 0, nullptr},
+					  {MI::SET, "", "Bluetooth", "input.bluetooth", 0, nullptr},
+					  {MI::INFO, "", "Bluetooth status", "bt.status", 0, nullptr},
+					  {MI::ACTION, "", "Pair a Bluetooth controller", "bt.pair", 0, nullptr},
 					  {MI::SET, "", "Touch input", "input.touch", 0, nullptr},
 					  {MI::SET, "", "Button layout", "input.layout", 0, nullptr},
 					  {MI::SUB, "", "Button mapping", "", M_REMAP_SYS, nullptr},
@@ -412,6 +415,7 @@ struct Ui {
 	lv_timer_t* net_timer = nullptr;
 	uint32_t net_seq = 0, net_scan_seq = 0, scrape_seq = 0;
 	std::string header_text;   // the systems view's top-right, as last set
+	std::string pads_shown;    // the controllers and Bluetooth status, as last seen in their menu
 	std::string clock_text;    // the clock, as last shown (header and menus)
 	lv_timer_t* art_timer;
 
@@ -2582,6 +2586,20 @@ void net_tick(lv_timer_t*) {
 	}
 	if (ui->menu.empty()) return;
 	int top = ui->menu.back().menu;
+	// Controllers come and go, and Bluetooth takes a moment to switch and to search.
+	if (top == M_INPUT && !ui->kb.root) {
+		std::string now;
+		char v[96];
+		for (const char* id : {"pad.1", "pad.2", "pad.3", "pad.4", "bt.status"}) {
+			info_text(id, v, sizeof(v));
+			now += v;
+			now += '\n';
+		}
+		if (now != ui->pads_shown) {
+			ui->pads_shown = now;
+			render_menu();
+		}
+	}
 	if (top != M_NET && top != M_WIFI) return;
 	rm_net_state_t st;
 	rm_net_get(&st);

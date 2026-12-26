@@ -350,6 +350,20 @@ const uint32_t* usb_pad_known_buttons(uint16_t vid, uint16_t pid, unsigned* coun
 	return nullptr;
 }
 
+bool usb_pad_decode_bt(const uint8_t* r, uint16_t len, uint32_t* out) {
+	usb_pad_layout_t L = {};
+	if (!r || len < 10) return false;
+	if (r[0] == 0x01) {  // short report, the default: laid out like a DualShock 4's
+		L.kind = USB_PAD_DUALSHOCK4;
+		return usb_pad_decode(&L, r, len, out);
+	}
+	if (r[0] == 0x31) {  // full report: as over USB, one byte further on
+		L.kind = USB_PAD_DUALSENSE;
+		return usb_pad_decode(&L, r + 1, (uint16_t)(len - 1), out);
+	}
+	return false;
+}
+
 const char* usb_pad_button_name(unsigned i) {
 	static const char* const kNames[USB_PAD_BUTTON_COUNT] = {
 		"UP", "DOWN", "LEFT", "RIGHT",  "SOUTH", "EAST", "WEST", "NORTH", "L1",

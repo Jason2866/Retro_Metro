@@ -109,6 +109,9 @@ void usb_pad_layout_xinput(usb_pad_layout_t* layout);
 // zero-length, as some pads send on unplug), leaving *buttons untouched.
 bool usb_pad_decode(const usb_pad_layout_t* layout, const uint8_t* report, uint16_t len, uint32_t* buttons);
 
+// The same for a DualSense's reports over Bluetooth, which are laid out differently.
+bool usb_pad_decode_bt(const uint8_t* report, uint16_t len, uint32_t* buttons);
+
 const char* usb_pad_button_name(unsigned bit_index);
 
 // The button table of a pad known by VID:PID whose buttons are numbered

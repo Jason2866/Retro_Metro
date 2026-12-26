@@ -42,6 +42,7 @@
 #include "net/rm_web.h"
 #include "net/rm_scrape.h"
 #include "hal/rm_hal_gamepad.h"
+#include "input/bt_gamepad.h"
 #include "input/rm_controls.h"
 #include "launcher/launcher.h"
 #include "launcher/rm_fonts.h"
@@ -817,6 +818,17 @@ static bool on_action(const char* id, void*) {
 		launcher_message("Rescan done", msg);
 		return true;
 	}
+	if (!strcmp(id, "bt.pair")) {
+		if (bt_gamepad_pair())
+			launcher_message("Pair a Bluetooth controller",
+			                 "On the PS5 controller, hold Create and PS until its light flashes quickly.\n\nThe search "
+			                 "takes up to 30 seconds. Its result is in Bluetooth status.");
+		else if (bt_gamepad_state() == BT_GAMEPAD_CONNECTED)
+			launcher_message("Already connected", "Switch the connected controller off first: hold PS for 10 seconds.");
+		else if (bt_gamepad_state() != BT_GAMEPAD_SEARCHING)
+			launcher_message("Bluetooth isn't on", "Switch it on in Controller settings and check Bluetooth status.");
+		return true;
+	}
 	if (!strcmp(id, "sound.test")) {  // the chime, through the amp on D2-D4, at the volume setting
 		rm_audio_ring_set_volume(rm_audio_ring_volume_for_percent(rm_settings_get("sound.volume")));
 		rm_audio_ring_restart();
@@ -848,6 +860,19 @@ static bool on_info(const char* id, char* out, size_t cap, void*) {
 			return snprintf(out, cap, "Not connected"), true;
 		return snprintf(out, cap, "%s%s", s.name, s.supported ? "" : " (not supported)"), true;
 	}
+	if (!strcmp(id, "bt.status")) {
+		const char* text = "Off";
+		switch (bt_gamepad_state()) {
+			case BT_GAMEPAD_OFF: break;
+			case BT_GAMEPAD_BUSY: text = "Please wait..."; break;
+			case BT_GAMEPAD_ON: text = "On, press PS to connect"; break;
+			case BT_GAMEPAD_SEARCHING: text = "Searching..."; break;
+			case BT_GAMEPAD_CONNECTED: text = "Connected"; break;
+			case BT_GAMEPAD_NO_RADIO: text = "The ESP32 doesn't answer"; break;
+			case BT_GAMEPAD_FAILED: text = "Didn't start"; break;
+		}
+		return snprintf(out, cap, "%s", text), true;
+	}
 	if (!strcmp(id, "version")) return snprintf(out, cap, "%s", RETRO_METRO_VERSION), true;
 	if (!strcmp(id, "hardware")) return snprintf(out, cap, "Metro ESP32-P4, %s", hal_display_name()), true;
 	if (!strcmp(id, "storage")) {
@@ -862,6 +887,7 @@ static bool on_info(const char* id, char* out, size_t cap, void*) {
 }
 
 static void on_setting(const char* key, int value, void*) {
+	if (!strcmp(key, "input.bluetooth")) bt_gamepad_set_enabled(value != 0);
 	if (!strcmp(key, "system.brightness")) hal_display_set_backlight((uint8_t)value);
 	// The arcade rotation, changed in the in-game menu (the game is ours), can
 	// call for another bezel (upright or on its side); it shows when it resumes.
@@ -995,6 +1021,7 @@ static void app_setup() {
 	if (g_touch_samples) xQueueReset(g_touch_samples);
 	g_touch_ready.store(true, std::memory_order_release);
 #endif
+	if (rm_settings_get("input.bluetooth")) bt_gamepad_set_enabled(true);
 	printf("ready: free internal %u KB, PSRAM %u KB\n", (unsigned)(heap_caps_get_free_size(MALLOC_CAP_INTERNAL) / 1024),
 	       (unsigned)(heap_caps_get_free_size(MALLOC_CAP_SPIRAM) / 1024));
 }

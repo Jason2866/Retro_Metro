@@ -20,6 +20,7 @@ Supported board:
   - Onboard microSD slot (4-bit SDMMC slot 0, power on GPIO 45)
   - Onboard ESP32-C6-MINI-1 Wi-Fi via ESP-Hosted (SDIO)
   - USB 2.0 High-Speed OTG port for USB gamepads (PS5 DualSense / DualSense Edge, DualShock 4, Xbox / XInput, and generic USB HID pads)
+  - Optional: a board with an original ESP32 on header J1 as the Bluetooth radio, see [extras/bt_controller_esp32](extras/bt_controller_esp32/README.md)
 
 ### Power supply
 
@@ -32,6 +33,7 @@ With its own power supply, the gamepad stays connected. You can still connect a 
 ## Controls
 
 - **USB Gamepads:** PS5 DualSense / DualSense Edge, DualShock 4, Xbox-style (XInput, including 8BitDo 2.4 GHz receivers in X mode), Retro-Bit, and generic USB HID gamepads.
+- **Bluetooth:** a PS5 DualSense, with the optional ESP32 radio. Off by default; switch it on and pair in Controller settings.
 - **Touchscreen (GT911):**
   - **Swipe Left / Right / Up / Down:** Navigate systems, game lists, and menus (natural vertical scrolling)
   - **Tap:** Open / Launch / Select (`A`)

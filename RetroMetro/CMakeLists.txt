@@ -22,5 +22,12 @@ file(GLOB_RECURSE inline_save_sources
 )
 set_source_files_properties(${inline_save_sources} PROPERTIES COMPILE_OPTIONS "-mno-save-restore")
 
+# It uses the power manager of the Bluetooth stack, which has no public header.
+if(NOT CMAKE_BUILD_EARLY_EXPANSION AND CONFIG_BT_ENABLED)
+  idf_component_get_property(bt_lib bt COMPONENT_LIB)
+  set_source_files_properties("${CMAKE_SOURCE_DIR}/src/input/bt_gamepad.c" PROPERTIES
+    INCLUDE_DIRECTORIES "$<TARGET_PROPERTY:${bt_lib},INCLUDE_DIRECTORIES>")
+endif()
+
 # Stops the link if the code in internal RAM reaches the bootloader's code.
 target_linker_script(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/iram_limit.ld")

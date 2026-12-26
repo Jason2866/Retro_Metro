@@ -33,6 +33,11 @@
 #define RM_DSI_LANES EV_P4_DSI_LANES
 #define RM_BOOT_BTN EV_P4_BOOT_BTN
 #define RM_LED EV_P4_LED
+#define RM_BT_UART_PORT 1
+#define RM_BT_UART_TX EV_P4_BT_TX
+#define RM_BT_UART_RX EV_P4_BT_RX
+#define RM_BT_UART_RTS EV_P4_BT_RTS
+#define RM_BT_UART_CTS EV_P4_BT_CTS
 #endif
 
 #endif  // RM_BOARD_CONFIG_H
