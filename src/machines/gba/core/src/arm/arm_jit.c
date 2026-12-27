@@ -599,7 +599,7 @@ static uint32_t _mixer(struct ARMCore* cpu, uint32_t native) {
 #define CPU_GPR(N) ((int32_t)offsetof(struct ARMCore, gprs) + 4 * (N))
 #define CPU_FLAGS ((int32_t)offsetof(struct ARMCore, cpsr) + 3)
 #define CPU_PSR ((int32_t)offsetof(struct ARMCore, cpsr))
-#define CPU_CYCLES ((int32_t)offsetof(struct ARMCore, cycles))
+#define CPU_CYCLE_COUNT ((int32_t)offsetof(struct ARMCore, cycles))
 #define CPU_NEXT ((int32_t)offsetof(struct ARMCore, nextEvent))
 #define CPU_MEM(FIELD) ((int32_t)offsetof(struct ARMCore, memory.FIELD))
 _Static_assert(offsetof(struct ARMCore, memory) + sizeof(struct ARMMemory) < 2048, "offset doesn't fit");
@@ -607,11 +607,11 @@ _Static_assert(offsetof(struct ARMCore, memory) + sizeof(struct ARMMemory) < 204
 static void emitSpillCycles(void) { // uses T1
 	LW(T1, CPU_NEXT, CPU);
 	ADD(T1, T1, CYC);
-	SW(T1, CPU_CYCLES, CPU);
+	SW(T1, CPU_CYCLE_COUNT, CPU);
 }
 
 static void emitFillCycles(void) { // uses T1
-	LW(CYC, CPU_CYCLES, CPU);
+	LW(CYC, CPU_CYCLE_COUNT, CPU);
 	LW(T1, CPU_NEXT, CPU);
 	SUB(CYC, CYC, T1);
 }
@@ -1388,7 +1388,7 @@ static void emitStubs(void) {
 	int32_t stale = la_hi(T0, &g_arm_jit_stale);
 	LBU(T0, stale, T0);
 	insn_t* fine = br(BEQ, T0, X0);
-	LW(T0, CPU_CYCLES, CPU);
+	LW(T0, CPU_CYCLE_COUNT, CPU);
 	SW(T0, CPU_NEXT, CPU);
 	MV(CYC, X0);
 	here(fine);
