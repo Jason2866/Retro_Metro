@@ -45,7 +45,7 @@ typedef struct {
 	bool used;
 	bool closing;
 	bool bt;  // the Bluetooth controller's: no USB device behind it
-	uint32_t bt_reports;  // Bluetooth's report count when it connected
+	uint32_t bt_reports;  // Bluetooth's report count when it got the slot
 	usb_device_handle_t dev;
 	uint8_t addr;
 	uint8_t iface;
@@ -438,33 +438,46 @@ static void finish_closes(void) {
 	}
 }
 
-// Gives the Bluetooth controller the first free slot while it's connected.
-static void bt_slot_update(void) {
-	pad_t* mine = NULL;
-	pad_t* unused = NULL;
-	for (int i = HAL_GAMEPAD_MAX - 1; i >= 0; i--) {
-		if (s_pads[i].used && s_pads[i].bt) mine = &s_pads[i];
-		if (!s_pads[i].used) unused = &s_pads[i];
+static pad_t* bt_slot(void) {
+	for (int i = 0; i < HAL_GAMEPAD_MAX; i++) {
+		if (s_pads[i].used && s_pads[i].bt) return &s_pads[i];
 	}
-	bool on = bt_gamepad_state() == BT_GAMEPAD_CONNECTED;
-	if (on == (mine != NULL)) return;
-	pad_t* p = on ? unused : mine;
-	if (!p) return;  // all slots in use
+	return NULL;
+}
+
+// Frees the Bluetooth controller's slot once it's disconnected.
+static void bt_slot_release(void) {
+	pad_t* p = bt_slot();
+	if (!p || bt_gamepad_state() == BT_GAMEPAD_CONNECTED) return;
+	portENTER_CRITICAL(&s_lock);
+	memset(&p->st, 0, sizeof(p->st));
+	p->bt = false;
+	portEXIT_CRITICAL(&s_lock);
+	p->used = false;
+}
+
+// Gives a connected Bluetooth controller the first free slot. If all are in use
+// it gets one as soon as another controller leaves.
+static void bt_slot_assign(void) {
+	if (bt_gamepad_state() != BT_GAMEPAD_CONNECTED || bt_slot()) return;
+	pad_t* p = NULL;
+	for (int i = 0; i < HAL_GAMEPAD_MAX && !p; i++) {
+		if (!s_pads[i].used) p = &s_pads[i];
+	}
+	if (!p) return;
 	hal_gamepad_state_t st = {};
-	if (on) {
-		st.connected = true;
-		st.supported = true;
-		st.vid = 0x054C;
-		st.pid = 0x0CE6;
-		strncpy(st.name, "DualSense (Bluetooth)", sizeof(st.name) - 1);
-		st.kind = "DualSense";
-	}
+	st.connected = true;
+	st.supported = true;
+	st.vid = 0x054C;
+	st.pid = 0x0CE6;
+	strncpy(st.name, "DualSense (Bluetooth)", sizeof(st.name) - 1);
+	st.kind = "DualSense";
 	portENTER_CRITICAL(&s_lock);
 	p->st = st;
-	p->bt = on;
+	p->bt = true;
 	p->bt_reports = bt_gamepad_report_count();
 	portEXIT_CRITICAL(&s_lock);
-	p->used = on;
+	p->used = true;
 }
 
 static void log_device_count(void) {
@@ -495,7 +508,7 @@ static void usb_client_task(void* arg) {
 	(void)arg;
 	for (;;) {
 		usb_host_client_handle_events(s_client, pdMS_TO_TICKS(10));
-		bt_slot_update();  // first: it may free the slot a new device needs
+		bt_slot_release();  // first: a new USB device may need the slot
 		while (s_new_count > 0) {
 			uint8_t a = s_new_addrs[0];
 			for (int i = 1; i < s_new_count; i++) s_new_addrs[i - 1] = s_new_addrs[i];
@@ -509,6 +522,7 @@ static void usb_client_task(void* arg) {
 			begin_close(d);
 		}
 		finish_closes();
+		bt_slot_assign();  // last: a USB device without a slot is lost until it's replugged
 		log_device_count();
 	}
 }
