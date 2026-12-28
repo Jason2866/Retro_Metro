@@ -20,7 +20,7 @@ A multi-system retro game console with an EmulationStation-style launcher, for t
 
 Games come from a microSD card laid out like RetroPie's, with box art, screenshots and game details, which the console can also scrape over Wi-Fi. USB gamepads plug into the USB-A port. The launcher has themes, favorites, sorting, folders, save states, bezels around the game, and a web page for copying files to the card from a computer.
 
-**Systems:** NES, Super Nintendo, Game Boy, Game Boy Color, Game Boy Advance, Sega Genesis / Mega Drive, Master System, Game Gear, PC Engine / TurboGrafx-16, Atari 2600, and six arcade games (Pac-Man, Ms. Pac-Man, Galaga, Donkey Kong, BurgerTime, Space Invaders) from MAME ROM sets.
+**Systems:** NES, Super Nintendo, Game Boy, Game Boy Color, Game Boy Advance, Sega Genesis / Mega Drive, Master System, Game Gear, PC Engine / TurboGrafx-16, Atari 2600, Sinclair ZX Spectrum (48K and 128K; needs its [system ROMs](extras/SD_CARD_LAYOUT.md#zx-spectrum)), and six arcade games (Pac-Man, Ms. Pac-Man, Galaga, Donkey Kong, BurgerTime, Space Invaders) from MAME ROM sets.
 
 ## Hardware
 
@@ -43,6 +43,7 @@ With its own power supply, the gamepad stays connected. You can still connect a 
 ## Controls
 
 - **USB Gamepads:** PS5 DualSense / DualSense Edge, DualShock 4, Xbox-style (XInput, including 8BitDo 2.4 GHz receivers in X mode), Retro-Bit, and generic USB HID gamepads.
+- **USB Keyboards:** for the menus and games, and as the ZX Spectrum's keyboard. Plug it in directly: keyboards, like all controllers that aren't high-speed devices, don't work through a USB 2.0 hub.
 - **Touchscreen (GT911):**
   - **Swipe Left / Right / Up / Down:** Navigate systems, game lists, and menus (natural vertical scrolling)
   - **Tap:** Open / Launch / Select (`A`)
@@ -110,7 +111,7 @@ extras/themes/                 themes to copy to the card
 
 The library's own code is MIT. Licensing is per file, recorded with [REUSE](https://reuse.software) in [`REUSE.toml`](REUSE.toml) and file headers, with the license texts in [`LICENSES/`](LICENSES). The exceptions:
 
-- **The emulators keep their own licenses.** NES (nofrendo), Game Boy (gnuboy), PC Engine (PCE-GO) and Atari 2600 (Stella): GPL-2.0-only. Game Boy Advance (mGBA): MPL-2.0 (see [`src/machines/gba/core/LICENSE`](src/machines/gba/core/LICENSE)). Master System / Game Gear (SMS Plus): GPL-2.0-or-later, with an MIT Z80. Genesis (GwENESIS): GPL-3.0-or-later, with the Musashi 68000 and Marat Fayzullin's Z80 under **non-commercial** terms. SNES (snes9x): the **non-commercial** Snes9x license. Each core's `VENDORED.md` says where it came from and what was changed. Because of the non-commercial parts, don't sell anything with this firmware on it.
+- **The emulators keep their own licenses.** NES (nofrendo), Game Boy (gnuboy), PC Engine (PCE-GO) and Atari 2600 (Stella): GPL-2.0-only. Game Boy Advance (mGBA): MPL-2.0 (see [`src/machines/gba/core/LICENSE`](src/machines/gba/core/LICENSE)). Master System / Game Gear (SMS Plus): GPL-2.0-or-later, with an MIT Z80. Genesis (GwENESIS): GPL-3.0-or-later, with the Musashi 68000 and Marat Fayzullin's Z80 under **non-commercial** terms. ZX Spectrum (ESPectrum): GPL-3.0-or-later. SNES (snes9x): the **non-commercial** Snes9x license. Each core's `VENDORED.md` says where it came from and what was changed. Because of the non-commercial parts, don't sell anything with this firmware on it.
 - `src/boards/metro_p4/pi_display2/pi_display2_init_tables.h` is GPL-2.0-only: panel register values from the Raspberry Pi Linux driver.
 - The launcher's fonts are OFL-1.1 and Bitstream-Vera.
 

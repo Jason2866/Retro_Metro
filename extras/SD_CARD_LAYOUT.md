@@ -47,12 +47,29 @@ Folder names are matched case-insensitively. The aliases are other frontends' na
 | `gamegear` | Sega Game Gear | `gg` | .gg |
 | `pcengine` | PC Engine / TurboGrafx-16 | `tg16` | .pce |
 | `atari2600` | Atari 2600 | | .a26 .bin |
+| `zxspectrum` | Sinclair ZX Spectrum (see below) | `spectrum` `zx` | .tap .tzx .z80 .sna |
 | `arcade` | Arcade (MAME ROM sets; see below) | `mame` `mame-libretro` `fbneo` | .zip |
 | `atarilynx` | Atari Lynx | | .lnx |
 | `coleco` | ColecoVision | `colecovision` | .col .rom |
 | `ports/doom` | Doom (shareware or your own WADs) | `doom` | .wad |
 
 Every system except Doom and Arcade also takes a `.zip` holding one ROM. `.7z` is not supported (too slow to unpack on the board), so unpack 7z sets on a computer first. Files with other extensions are skipped, and the scanner reports how many were skipped per system. The list lives in `src/catalog/rm_systems.cpp`.
+
+## ZX Spectrum
+
+The Spectrum's system ROMs are not included. Put them on the card:
+
+```
+/bios/spectrum48.rom     16 KB, the 48K Spectrum
+/bios/spectrum128.rom    32 KB, the Spectrum 128, only for 128K games
+```
+
+- **Tapes** (`.tap`, `.tzx`) load by themselves: no `LOAD ""` to type and no Play or Stop. Blocks in the ROM's own format load at once, a game's own loader as fast as the board can (about 4.5 times the real speed), without sound and with a stuttering picture.
+- **48K or 128K:** a tape runs on the 48K, or on the 128K if its file name (or the zip's) has `128` in it or the tape itself is made for both; `48K` in the name keeps it on the 48K. A snapshot (`.z80`, `.sna`) says which it is of. Snapshots of a +2A, +3 or Pentagon don't work.
+- **Two sides:** a zip with `... Side A.tzx` and `... Side B.tzx` plays as one tape.
+- **Controller:** the D-pad and A are a Kempston joystick; choose "Kempston" in the game's menu. B is Space, Start is Enter, Y, L, R and X are 0, 1, 2 and 3. Hold Select for all the digits: up, right, down, left are 1 to 4, A 5, B 6, X 7, Y 8, L 9, R 0.
+- **Keyboard:** a USB keyboard is the Spectrum's. Shift is Caps Shift, Ctrl is Symbol Shift, Esc is Break, the arrows and Alt are the joystick and its button, and F1 or Home opens the in-game menu. Some games need one: they ask for keys the controller doesn't have.
+- Saving to tape is not emulated. Use save states.
 
 ## Arcade
 

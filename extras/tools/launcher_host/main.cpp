@@ -13,7 +13,11 @@
 //         Q / W        L / R  (page up / down; also Page Up / Page Down)
 //         S / A        X / Y  (in games: the SNES pad's top row)
 //         Space / M    Start (main menu)      Tab  Select
-//         H / Home     Home (back to the systems view; in a game, the menu)
+//         H / Home / F1  Home (back to the systems view; in a game, the menu)
+//       In a ZX Spectrum game the keyboard is the Spectrum's instead: letters,
+//       digits, Enter and Space as they are, Shift = Caps Shift, Ctrl =
+//       Symbol Shift, Esc = Break, the arrows and Alt = the Kempston joystick
+//       and its button; F1 or Home opens the in-game menu.
 //       A gamepad works too (anything SDL knows: Xbox, PlayStation, Switch
 //       Pro, 8BitDo, ...; plug in any time). Its buttons go through the same
 //       path as a USB pad on the board: by position, then the Button layout
@@ -78,6 +82,7 @@
 #include "audio/rm_audio_tone.h"
 #include "game/rm_game.h"
 #include "game/rm_game_runner.h"
+#include "input/rm_keyboard.h"
 #include "launcher/rm_fonts.h"
 #include "input/rm_controls.h"
 #include "input/usb_gamepad_decode.h"
@@ -441,23 +446,17 @@ static const launcher_platform_t g_platform = {on_play, on_action, on_info, on_s
 
 // ---- Interactive -------------------------------------------------------------
 
+// The keyboard as a USB one reports it (SDL's scancodes are the USB usage
+// codes), through the board's own code (src/input/rm_keyboard).
 static uint32_t keys_held() {
   const Uint8 *k = SDL_GetKeyboardState(nullptr);
-  uint32_t m = 0;
-  if (k[SDL_SCANCODE_UP]) m |= LAUNCHER_UP;
-  if (k[SDL_SCANCODE_DOWN]) m |= LAUNCHER_DOWN;
-  if (k[SDL_SCANCODE_LEFT]) m |= LAUNCHER_LEFT;
-  if (k[SDL_SCANCODE_RIGHT]) m |= LAUNCHER_RIGHT;
-  if (k[SDL_SCANCODE_RETURN] || k[SDL_SCANCODE_KP_ENTER] || k[SDL_SCANCODE_Z]) m |= LAUNCHER_A;
-  if (k[SDL_SCANCODE_ESCAPE] || k[SDL_SCANCODE_X] || k[SDL_SCANCODE_BACKSPACE]) m |= LAUNCHER_B;
-  if (k[SDL_SCANCODE_S]) m |= LAUNCHER_X;  // beside Z (A) and X (B), as a SNES pad's top row
-  if (k[SDL_SCANCODE_A]) m |= LAUNCHER_Y;
-  if (k[SDL_SCANCODE_Q] || k[SDL_SCANCODE_PAGEUP]) m |= LAUNCHER_L;
-  if (k[SDL_SCANCODE_W] || k[SDL_SCANCODE_PAGEDOWN]) m |= LAUNCHER_R;
-  if (k[SDL_SCANCODE_SPACE] || k[SDL_SCANCODE_M]) m |= LAUNCHER_START;
-  if (k[SDL_SCANCODE_TAB]) m |= LAUNCHER_SELECT;
-  if (k[SDL_SCANCODE_H] || k[SDL_SCANCODE_HOME]) m |= LAUNCHER_HOME;
-  return m;
+  rm_keyboard_t keys = {};
+  for (int i = 0; i < 8; i++)
+    if (k[SDL_SCANCODE_LCTRL + i]) keys.modifiers |= 1 << i;
+  int n = 0;
+  for (int c = SDL_SCANCODE_A; c < SDL_SCANCODE_LCTRL && n < 6; c++)
+    if (k[c]) keys.usages[n++] = (uint8_t)c;
+  return rm_keyboard_update(&keys, g_s.on && rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum"));
 }
 
 // ---- Gamepads ----------------------------------------------------------------

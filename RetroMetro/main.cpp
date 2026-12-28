@@ -234,16 +234,24 @@ static void screen_begin() {
 #endif
 }
 
-// ---- Input: every USB pad, by position, through the Button layout ----------------
+// ---- Input: every USB pad, by position, through the Button layout, and keyboards ----------------
 
 static uint32_t pads_held() {
 	uint32_t m = 0;
+	rm_keyboard_t keys = {};
+	size_t n = 0;
 	int layout = rm_settings_get("input.layout");
 	for (int i = 0; i < HAL_GAMEPAD_MAX; i++) {
 		hal_gamepad_state_t s;
-		if (hal_gamepad_get(i, &s) && s.supported) m |= rm_controls_from_pad(s.buttons, layout);
+		if (!hal_gamepad_get(i, &s)) continue;
+		if (s.supported) m |= rm_controls_from_pad(s.buttons, layout);
+		if (!s.keyboard) continue;
+		keys.modifiers |= s.keys.modifiers;  // of two keyboards, the keys of both
+		for (uint8_t u : s.keys.usages)
+			if (u && n < sizeof(keys.usages)) keys.usages[n++] = u;
 	}
-	return m;
+	const bool spectrum = rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum");
+	return m | rm_keyboard_update(&keys, spectrum);
 }
 
 #ifdef RM_BOARD_ESP32_P4_EV
@@ -846,7 +854,7 @@ static bool on_info(const char* id, char* out, size_t cap, void*) {
 		int slot = atoi(id + 4) - 1;
 		if (slot < 0 || slot >= HAL_GAMEPAD_MAX || !hal_gamepad_get(slot, &s))
 			return snprintf(out, cap, "Not connected"), true;
-		return snprintf(out, cap, "%s%s", s.name, s.supported ? "" : " (not supported)"), true;
+		return snprintf(out, cap, "%s%s", s.name, s.supported || s.keyboard ? "" : " (not supported)"), true;
 	}
 	if (!strcmp(id, "version")) return snprintf(out, cap, "%s", RETRO_METRO_VERSION), true;
 	if (!strcmp(id, "hardware")) return snprintf(out, cap, "Metro ESP32-P4, %s", hal_display_name()), true;

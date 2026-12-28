@@ -71,6 +71,11 @@ mkdir -p "$BUILD/snes"
 # Atari 2600: Stella's core from libretro's stella2014 (src/machines/a2600/core).
 mkdir -p "$BUILD/a2600"
 (cd "$BUILD/a2600" && for f in "$SRC/machines/a2600/core"/*.cpp; do c++ -O2 -g -std=c++11 -w -c "$f"; done && cc -O2 -g -w -c "$SRC/machines/a2600/core/Thumbulator.c" && c++ -O2 -g -std=c++17 -Wall -I"$SRC" -c "$SRC/machines/a2600/rm_a2600.cpp" -o rm_a2600_glue.o)
+# ZX Spectrum: ESPectrum's core (src/machines/zx/core).
+mkdir -p "$BUILD/zx"
+rm -f "$BUILD"/zx/*.o
+(cd "$BUILD/zx" && for f in "$SRC/machines/zx/core"/*.cpp "$SRC/machines/zx/rm_zx.cpp"; do c++ -O2 -g -std=c++17 -Wall -I"$SRC" -I"$MINIZ" -c "$f"; done)
+
 # Game Boy Advance: mGBA core plus Retro_Metro's SD-backed ROM cache. The JIT makes
 # RISC-V code, so gba_interpreter.c takes the place of it and of the block cache.
 GBA_CORE="$SRC/machines/gba/core"
@@ -103,7 +108,7 @@ c++ -O1 -g -std=c++17 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-ini
     "$SRC/net/rm_web.cpp" \
     "$SRC/net/rm_http.cpp" \
     "$SRC/net/rm_scrape.cpp" \
-    "$SRC/input/rm_controls.cpp" "$SRC/input/usb_gamepad_decode.cpp" \
+    "$SRC/input/rm_controls.cpp" "$SRC/input/rm_keyboard.cpp" "$SRC/input/usb_gamepad_decode.cpp" \
     "$SRC/theme/rm_theme.cpp" \
     "$SRC/video/rm_video_scale.cpp" "$SRC/video/rm_bezel.cpp" "$SRC/video/rm_fps_overlay.cpp" \
     "$SRC/audio/rm_audio_ring.cpp" "$SRC/audio/rm_audio_tone.cpp" "$SRC/audio/rm_audio_ui.cpp" "$SRC/net/rm_net.cpp" "$HERE/fake_net.cpp" \
@@ -114,7 +119,7 @@ c++ -O1 -g -std=c++17 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-ini
     "$SRC/machines/gb/rm_gb.cpp" \
     "$SRC/machines/gba/rm_gba.cpp" \
     "$HERE/main.cpp" \
-    "$BUILD/miniz.o" "$BUILD"/nes/*.o "$BUILD"/gb/*.o "$BUILD"/sms/*.o "$BUILD"/pce/*.o "$BUILD"/md/*.o "$BUILD"/snes/*.o "$BUILD"/a2600/*.o "$BUILD"/gba/*.o "$LIB" $SDL_LIBS \
+    "$BUILD/miniz.o" "$BUILD"/nes/*.o "$BUILD"/gb/*.o "$BUILD"/sms/*.o "$BUILD"/pce/*.o "$BUILD"/md/*.o "$BUILD"/snes/*.o "$BUILD"/a2600/*.o "$BUILD"/zx/*.o "$BUILD"/gba/*.o "$LIB" $SDL_LIBS \
     "$BUILD/libarcade.a" $SYS_LIBS -o "$OUT"
 
 echo "built: $OUT"

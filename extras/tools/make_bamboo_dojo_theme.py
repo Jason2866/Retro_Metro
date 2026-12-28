@@ -30,8 +30,8 @@ LABELS = {
     "nes": "NES", "snes": "Super NES", "gb": "Game Boy", "gbc": "Game Boy Color",
     "gba": "Game Boy Advance", "megadrive": "Genesis", "mastersystem": "Master System",
     "gamegear": "Game Gear", "pcengine": "PC Engine", "atari2600": "Atari 2600",
-    "arcade": "Arcade", "atarilynx": "Lynx", "coleco": "ColecoVision", "doom": "Doom",
-    "favorites": "Favorites",
+    "zxspectrum": "ZX Spectrum", "arcade": "Arcade", "atarilynx": "Lynx",
+    "coleco": "ColecoVision", "doom": "Doom", "favorites": "Favorites",
 }
 
 THEME_XML = """<?xml version="1.0" encoding="UTF-8"?>
