@@ -694,7 +694,12 @@ std::vector<std::pair<lv_obj_t*, ArtMem*>> g_art_user;          // widget -> wha
 std::vector<std::pair<lv_obj_t*, std::string>> g_art_reload;  // a game took the memory: show these again after
 std::vector<lv_obj_t*> g_art_watched;                          // widgets with art_widget_gone() on their deletion
 uint32_t g_art_clock = 0;
-const size_t ART_MEM_IDLE_MAX = 12 * 1024 * 1024;
+const size_t ART_MEM_IDLE_MAX = 8 * 1024 * 1024;
+// LVGL's own image cache, for pictures shown from their files (screenshots),
+// once the splash is over. With LV_CACHE_DEF_SIZE (16 MB) the two together
+// filled PSRAM, and what a game then got back was in pieces: a GBA game found
+// no block for its ROM.
+const uint32_t LV_CACHE_MAX = 4 * 1024 * 1024;
 bool g_art_mem_off = false;  // between launcher_release_memory() and launcher_restore_memory()
 
 template <typename T>
@@ -2445,6 +2450,12 @@ const rm_entry_t* saver_pick(const rm_system_t** sys_out) {
 	return nullptr;
 }
 
+// The slideshow keeps no pictures: it hardly ever shows one twice.
+void saver_forget() {
+	lv_image_cache_drop(nullptr);
+	art_mem_trim(0);
+}
+
 // The next slide: the screenshot large on one side (sides swap each time,
 // so nothing stays put on the screen), the box art, name, system and year on
 // the other. Without a screenshot the box art takes the big space.
@@ -2464,6 +2475,7 @@ void saver_slide(lv_timer_t* = nullptr) {
 		               (int32_t)lv_rand(40, LAUNCHER_HEIGHT - 80));
 		return;
 	}
+	saver_forget();
 	ui->saver_left = !ui->saver_left;
 	const int BIG_W = 860, BIG_H = 640, COL_W = 300, M = 40;
 	int big_x = ui->saver_left ? M : LAUNCHER_WIDTH - M - BIG_W;
@@ -2520,6 +2532,9 @@ void saver_start() {
 	lv_obj_set_style_bg_opa(ui->saver, LV_OPA_COVER, 0);
 	lv_obj_set_scrollable(ui->saver, false);
 	if (style == SAVER_SLIDES) {
+		// LVGL doesn't show a picture that is larger than its cache, and a
+		// 1920x1080 screenshot takes 8 MB. Only one is there at a time.
+		lv_image_cache_resize(LV_CACHE_DEF_SIZE, false);
 		ui->saver_shot = lv_image_create(ui->saver);
 		lv_image_set_inner_align(ui->saver_shot, LV_IMAGE_ALIGN_CENTER);
 		lv_image_set_antialias(ui->saver_shot, false);  // pixels stay sharp, and it's quicker
@@ -2541,6 +2556,10 @@ void saver_stop() {
 	ui->saver_timer = nullptr;
 	if (ui->saver_prev) lv_screen_load(ui->saver_prev);
 	lv_obj_delete(ui->saver);
+	if (ui->saver_style == SAVER_SLIDES) {
+		saver_forget();
+		lv_image_cache_resize(LV_CACHE_MAX, true);
+	}
 	ui->saver = ui->saver_prev = ui->saver_shot = ui->saver_cover = ui->saver_name = ui->saver_info = nullptr;
 	ui->saver_style = -1;
 }
@@ -3468,6 +3487,7 @@ void launcher_create(const char* art_prefix, const launcher_platform_t* platform
 	// the panorama's layers then failed to decode on every other frame: the
 	// launcher flickered.
 	lv_image_cache_drop(nullptr);
+	lv_image_cache_resize(LV_CACHE_MAX, true);
 	build_all();
 }
 
