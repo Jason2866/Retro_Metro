@@ -560,6 +560,11 @@ def main():
     ap.add_argument("themes", help="folder to write the theme's folder into")
     ap.add_argument("--font", default=FONT)
     a = ap.parse_args()
+    # Before touching an existing theme: a missing tool must not leave it half built.
+    if not shutil.which("magick"):
+        ap.error("ImageMagick 7 (magick) is required: brew install imagemagick")
+    if not os.path.isfile(a.font):
+        ap.error(f"no font file at {a.font}: name one with --font")
     theme = os.path.join(a.themes, NAME)
     for d in ("mascot", "splash", "panorama"):     # no stale frames
         shutil.rmtree(os.path.join(theme, d), ignore_errors=True)
