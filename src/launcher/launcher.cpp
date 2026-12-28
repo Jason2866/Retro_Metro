@@ -694,7 +694,7 @@ std::vector<std::pair<lv_obj_t*, ArtMem*>> g_art_user;          // widget -> wha
 std::vector<std::pair<lv_obj_t*, std::string>> g_art_reload;  // a game took the memory: show these again after
 std::vector<lv_obj_t*> g_art_watched;                          // widgets with art_widget_gone() on their deletion
 uint32_t g_art_clock = 0;
-const size_t ART_MEM_IDLE_MAX = 4 * 1024 * 1024;
+const size_t ART_MEM_IDLE_MAX = 12 * 1024 * 1024;
 bool g_art_mem_off = false;  // between launcher_release_memory() and launcher_restore_memory()
 
 template <typename T>
@@ -865,7 +865,15 @@ void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
 	// A new picture during a game: the one shown before it isn't to come back after.
 	auto r = art_find(g_art_reload, img);
 	if (r != g_art_reload.end()) g_art_reload.erase(r);
-	std::string cached = file_exists(path) ? art_cache_path(path, v) : std::string();
+	// The cache first: it mostly answers from its index, while each look for a
+	// file searches its folder on the card, slow with thousands of games in it.
+	std::string cached = art_cache_path(path, v);
+	size_t n = cached.size();
+	ArtMem* m = n > 4 && !strcmp(cached.c_str() + n - 4, ".bin") ? art_mem_get(cached) : nullptr;
+	if (!m) {  // not prepared, or not to be kept in memory; or gone from the card since the index was made
+		if (cached != path && !file_exists(cached.c_str())) cached = path;
+		if (cached == path && !file_exists(path)) cached.clear();
+	}
 	if (cached.empty() ||
 	    (!g_jpeg && is_jpeg(cached))) {  // none, or not converted and this host can't decode it every frame
 		lv_obj_set_hidden(img, true);
@@ -876,8 +884,6 @@ void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
 		}
 		return;
 	}
-	size_t n = cached.size();
-	ArtMem* m = n > 4 && !strcmp(cached.c_str() + n - 4, ".bin") ? art_mem_get(cached) : nullptr;
 	if (m) {
 		art_show(img, m);
 	} else {
@@ -1545,15 +1551,8 @@ void cover_stand_in(bool show) {
 	lv_obj_set_hidden(ui->cover_ph_label, !show || console);
 }
 
-void show_art_now() {
-	if (ui->view != View::GAMES) return;
-	const rm_entry_t* e = selected();
-	if (!e) return;
-	set_art(ui->cover, e->is_folder ? "" : cover_of(e), ArtVariant::COVER);
-	if (!e->is_folder) cover_stand_in(lv_obj_is_hidden(ui->cover));  // its picture wasn't there after all
-	set_art(ui->logo, e->is_folder ? "" : e->marquee, ArtVariant::MARQUEE);
-	// With a logo shown, the title moves below it; without, it takes its place.
-	bool logo = !lv_obj_is_hidden(ui->logo);
+// The title and the lines under it: below the logo, or without one in its place.
+void place_details(bool logo) {
 	int y0 = logo ? LIST_Y + 112 : LIST_Y;
 	lv_obj_set_y(ui->d_title, y0);
 	lv_obj_update_layout(ui->d_title);
@@ -1563,6 +1562,16 @@ void show_art_now() {
 	lv_obj_set_y(ui->d_line2, y + 26);
 	lv_obj_set_y(ui->d_line3, y + 52);
 	for (int i = 0; i < 5; i++) lv_obj_set_y(ui->rating[i], y + 86);
+}
+
+void show_art_now() {
+	if (ui->view != View::GAMES) return;
+	const rm_entry_t* e = selected();
+	if (!e) return;
+	set_art(ui->cover, e->is_folder ? "" : cover_of(e), ArtVariant::COVER);
+	if (!e->is_folder) cover_stand_in(lv_obj_is_hidden(ui->cover));  // its picture wasn't there after all
+	set_art(ui->logo, e->is_folder ? "" : e->marquee, ArtVariant::MARQUEE);
+	place_details(!lv_obj_is_hidden(ui->logo));
 }
 
 void update_games_view() {
@@ -1705,7 +1714,7 @@ void update_games_view() {
 			lv_obj_set_style_bg_color(ui->rating[i], hex(i < filled ? acc : COL_TRACK), 0);
 		}
 	}
-	show_art_now();  // positions the text for "no logo"; art itself is deferred
+	place_details(!e->is_folder && *e->marquee);  // the art itself is deferred: reading it here held up scrolling
 	lv_obj_set_hidden(ui->cover, true);
 	lv_obj_set_hidden(ui->logo, true);
 	lv_timer_reset(ui->art_timer);
@@ -3315,7 +3324,8 @@ bool launcher_art_step(void) {
 		if (ready > before) g_art_built += (size_t)(ready - before);
 		if (g_art_next < g_art_jobs.size()) return true;
 	}
-	art_cache_index_end();
+	// The index stays, for set_art(). A rescan, which also follows a scrape or
+	// a web upload, makes a new one.
 	return false;
 }
 

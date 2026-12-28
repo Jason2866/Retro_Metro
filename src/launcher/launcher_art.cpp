@@ -522,6 +522,15 @@ void art_cache_index_begin(const std::vector<std::string>& dirs) {
 			g_index.sources.push_back({path_crc(path), source_key_of(path, &st)});
 		});
 	std::sort(g_index.sources.begin(), g_index.sources.end());
+	// Two paths with the same CRC would show each other's picture: both are
+	// left out, and looked up on the card instead.
+	std::vector<std::pair<uint32_t, uint32_t>>& src = g_index.sources;
+	size_t kept = 0;
+	for (size_t i = 0, next; i < src.size(); i = next) {
+		for (next = i + 1; next < src.size() && src[next].first == src[i].first;) next++;
+		if (next == i + 1) src[kept++] = src[i];
+	}
+	src.resize(kept);
 
 	const ArtVariant kinds[3] = {ArtVariant::COVER, ArtVariant::THUMB, ArtVariant::MARQUEE};
 	for (int i = 0; i < 3; i++) {
