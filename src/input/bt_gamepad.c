@@ -212,7 +212,9 @@ static bool wait_hid_event(void) {
 	return xSemaphoreTake(s_hid_event, pdMS_TO_TICKS(EVENT_TIMEOUT_MS)) == pdTRUE;
 }
 
-static void stop(void) {
+// Also finishes an earlier stop() that failed; does nothing if all is off. False: Bluedroid
+// still runs, and the UART stays open for it. Closed, neither could be started again.
+static bool stop(void) {
 	if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_ENABLED) {
 		esp_bt_gap_cancel_discovery();
 		xSemaphoreTake(s_hid_event, 0);
@@ -223,15 +225,24 @@ static void stop(void) {
 		if (esp_bt_hid_host_deinit() == ESP_OK) {
 			wait_hid_event();
 		}
-		esp_bluedroid_disable();
+		esp_err_t err = esp_bluedroid_disable();
+		if (err != ESP_OK) {
+			ESP_LOGE(TAG, "Bluedroid not disabled: %s", esp_err_to_name(err));
+			return false;
+		}
 	}
 	bt_hci_uart_stop();
 	if (esp_bluedroid_get_status() == ESP_BLUEDROID_STATUS_INITIALIZED) {
-		esp_bluedroid_deinit();
+		esp_err_t err = esp_bluedroid_deinit();
+		if (err != ESP_OK) {
+			ESP_LOGE(TAG, "Bluedroid not deinitialized: %s", esp_err_to_name(err));
+			return false;
+		}
 	}
 	bt_hci_uart_close();
 	atomic_store(&s_connected, false);
 	atomic_store(&s_buttons, 0);
+	return true;
 }
 
 #define RETURN_ON_ERROR(call)                                      \
@@ -273,6 +284,9 @@ static bool start(void) {
 }
 
 static bt_gamepad_state_t switch_on(void) {
+	if (!stop()) {  // left over from a stop() that failed
+		return BT_GAMEPAD_FAILED;
+	}
 	esp_err_t err = bt_hci_uart_open();
 	if (err != ESP_OK) {
 		return err == ESP_ERR_NOT_FOUND ? BT_GAMEPAD_NO_RADIO : BT_GAMEPAD_FAILED;
@@ -295,8 +309,7 @@ static void switch_task(void* arg) {
 			set_connectable(true);
 		}
 	} else {
-		stop();
-		atomic_store(&s_state, BT_GAMEPAD_OFF);
+		atomic_store(&s_state, stop() ? BT_GAMEPAD_OFF : BT_GAMEPAD_FAILED);
 	}
 	if (atomic_load(&s_want) != on) {
 		begin_switch();  // it was changed again meanwhile
@@ -311,11 +324,7 @@ static void begin_switch(void) {
 		return;  // the running switch looks at s_want when it's done
 	}
 	bool failed = state == BT_GAMEPAD_FAILED || state == BT_GAMEPAD_NO_RADIO;
-	if (!on && failed) {
-		set_state_from(state, BT_GAMEPAD_OFF);
-		return;
-	}
-	if (on != (failed || state == BT_GAMEPAD_OFF)) {
+	if (on ? !failed && state != BT_GAMEPAD_OFF : state == BT_GAMEPAD_OFF) {
 		return;  // already so
 	}
 	if (!set_state_from(state, BT_GAMEPAD_BUSY)) {

@@ -32,7 +32,7 @@ typedef enum {
 	BT_GAMEPAD_SEARCHING,  // looking for a controller in pairing mode (Create + PS)
 	BT_GAMEPAD_CONNECTED,
 	BT_GAMEPAD_NO_RADIO,   // the ESP32 doesn't answer
-	BT_GAMEPAD_FAILED,     // could not be switched on
+	BT_GAMEPAD_FAILED,     // could not be switched on, or off: switching again retries
 } bt_gamepad_state_t;
 
 bt_gamepad_state_t bt_gamepad_state(void);

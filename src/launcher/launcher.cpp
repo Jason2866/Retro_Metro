@@ -415,7 +415,6 @@ struct Ui {
 	lv_timer_t* net_timer = nullptr;
 	uint32_t net_seq = 0, net_scan_seq = 0, scrape_seq = 0;
 	std::string header_text;   // the systems view's top-right, as last set
-	std::string pads_shown;    // the controllers and Bluetooth status, as last seen in their menu
 	std::string clock_text;    // the clock, as last shown (header and menus)
 	lv_timer_t* art_timer;
 
@@ -2593,16 +2592,14 @@ void net_tick(lv_timer_t*) {
 	int top = ui->menu.back().menu;
 	// Controllers come and go, and Bluetooth takes a moment to switch and to search.
 	if (top == M_INPUT && !ui->kb.root) {
-		std::string now;
-		char v[96];
-		for (const char* id : {"pad.1", "pad.2", "pad.3", "pad.4", "bt.status"}) {
-			info_text(id, v, sizeof(v));
-			now += v;
-			now += '\n';
-		}
-		if (now != ui->pads_shown) {
-			ui->pads_shown = now;
-			render_menu();
+		const MenuLevel& lv = ui->menu.back();
+		const auto& items = menus()[top].items;
+		for (int r = 0; r < MENU_ROWS && lv.top + r < (int)items.size(); r++) {
+			const MenuItem& it = items[lv.top + r];
+			if (it.type != MI::INFO) continue;
+			char v[96];
+			info_text(it.id, v, sizeof(v));
+			m_text(ui->menu_rows[r].value, v);  // redraws only what differs
 		}
 	}
 	if (top != M_NET && top != M_WIFI) return;

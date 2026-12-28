@@ -840,7 +840,7 @@ static bool on_action(const char* id, void*) {
 				                 "Check its power, wiring and firmware, then switch Bluetooth off and on.");
 				break;
 			case BT_GAMEPAD_FAILED:
-				launcher_message("Bluetooth didn't start", "Switch it off and on in Controller settings.");
+				launcher_message("Bluetooth isn't working", "Switch it off and on in Controller settings.");
 				break;
 			case BT_GAMEPAD_OFF:
 				launcher_message("Bluetooth isn't on", "Switch it on in Controller settings.");
@@ -889,7 +889,9 @@ static bool on_info(const char* id, char* out, size_t cap, void*) {
 			case BT_GAMEPAD_SEARCHING: text = "Searching..."; break;
 			case BT_GAMEPAD_CONNECTED: text = "Connected"; break;
 			case BT_GAMEPAD_NO_RADIO: text = "The ESP32 doesn't answer"; break;
-			case BT_GAMEPAD_FAILED: text = "Didn't start"; break;
+			case BT_GAMEPAD_FAILED:
+				text = rm_settings_get("input.bluetooth") ? "Didn't start" : "Didn't switch off";
+				break;
 		}
 		return snprintf(out, cap, "%s", text), true;
 	}
