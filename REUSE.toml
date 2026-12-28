@@ -171,9 +171,10 @@ path = "src/cpu/m6502/LICENSE"
 SPDX-FileCopyrightText = "2018 Nicolas Allemand"
 SPDX-License-Identifier = "MIT"
 
-# The Bamboo Dojo theme, drawn by extras/tools/make_bamboo_dojo_theme.py.
+# The Bamboo Dojo theme, drawn by extras/tools/make_bamboo_dojo_theme.py, and
+# the README's pictures of it.
 [[annotations]]
-path = ["extras/themes/Bamboo Dojo/**"]
+path = ["extras/themes/Bamboo Dojo/**", "docs/images/bamboo-dojo*"]
 SPDX-FileCopyrightText = "2026 Retro_Metro contributors"
 SPDX-License-Identifier = "MIT"
 

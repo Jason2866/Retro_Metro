@@ -3,7 +3,18 @@ SPDX-FileCopyrightText: 2026 John Park for Adafruit Industries
 SPDX-License-Identifier: MIT
 -->
 
+<p align="center">
+  <img src="docs/images/bamboo-dojo.gif" width="800" alt="The Retro_Metro launcher with the Bamboo Dojo theme: Mochi the panda runs through a bamboo forest at night and opens a system with a flying kick">
+</p>
+
 # Retro_Metro fork for the Espressif ESP32-P4-Function-EV-Board
+
+<p align="center">
+  <img src="docs/images/bamboo-dojo-splash.png" width="32%" alt="Startup splash: Mochi practicing in front of the full moon">
+  <img src="docs/images/bamboo-dojo-dojo.png" width="32%" alt="Systems view: Mochi at the training hut">
+  <img src="docs/images/bamboo-dojo-kick.png" width="32%" alt="Mochi's flying kick when a system opens">
+</p>
+<p align="center"><em>The bundled <a href="#themes">Bamboo Dojo</a> theme, starring Mochi the kung fu panda (launcher preview on a computer)</em></p>
 
 A multi-system retro game console with an EmulationStation-style launcher, for the Espressif ESP32-P4-Function-EV-Board.
 
