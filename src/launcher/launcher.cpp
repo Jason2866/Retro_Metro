@@ -2532,6 +2532,9 @@ void saver_start() {
 	lv_obj_set_style_bg_opa(ui->saver, LV_OPA_COVER, 0);
 	lv_obj_set_scrollable(ui->saver, false);
 	if (style == SAVER_SLIDES) {
+		// LVGL doesn't show a picture that is larger than its cache, and a
+		// 1920x1080 screenshot takes 8 MB. Only one is there at a time.
+		lv_image_cache_resize(LV_CACHE_DEF_SIZE, false);
 		ui->saver_shot = lv_image_create(ui->saver);
 		lv_image_set_inner_align(ui->saver_shot, LV_IMAGE_ALIGN_CENTER);
 		lv_image_set_antialias(ui->saver_shot, false);  // pixels stay sharp, and it's quicker
@@ -2553,7 +2556,10 @@ void saver_stop() {
 	ui->saver_timer = nullptr;
 	if (ui->saver_prev) lv_screen_load(ui->saver_prev);
 	lv_obj_delete(ui->saver);
-	if (ui->saver_style == SAVER_SLIDES) saver_forget();
+	if (ui->saver_style == SAVER_SLIDES) {
+		saver_forget();
+		lv_image_cache_resize(LV_CACHE_MAX, true);
+	}
 	ui->saver = ui->saver_prev = ui->saver_shot = ui->saver_cover = ui->saver_name = ui->saver_info = nullptr;
 	ui->saver_style = -1;
 }
