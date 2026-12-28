@@ -71,6 +71,7 @@ extras/tools/launcher_host/launcher_host /Volumes/<card> --prepare
 The launcher has a built-in look. More themes go in `/themes` on the card; pick one under START > User interface settings > Theme.
 
 - **Desk of Ladyada** is included, in [`extras/themes/`](extras/themes). Copy its folder to `/themes/` on the card. It has an animated splash, a panning city and a mascot.
+- **Bamboo Dojo** is included too: Mochi, a kung fu panda, in a bamboo forest at night. Same features, copied the same way; `extras/tools/make_bamboo_dojo_theme.py` draws it.
 - **EmulationStation and Batocera themes** (Carbon, Pixel, Art Book Next, ...) convert with `extras/tools/theme_convert.py`. See [Themes](extras/SD_CARD_LAYOUT.md#themes) in `SD_CARD_LAYOUT.md`.
 - **Making your own:** [`extras/THEMES.md`](extras/THEMES.md) covers every file and setting, and how to keep a theme fast on the board.
 

@@ -171,6 +171,12 @@ path = "src/cpu/m6502/LICENSE"
 SPDX-FileCopyrightText = "2018 Nicolas Allemand"
 SPDX-License-Identifier = "MIT"
 
+# The Bamboo Dojo theme, drawn by extras/tools/make_bamboo_dojo_theme.py.
+[[annotations]]
+path = ["extras/themes/Bamboo Dojo/**"]
+SPDX-FileCopyrightText = "2026 Retro_Metro contributors"
+SPDX-License-Identifier = "MIT"
+
 # The Desk of Ladyada theme, built (extras/tools/make_dola_theme.py) from
 # Adafruit's From the Desk of Ladyada artwork.
 [[annotations]]

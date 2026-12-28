@@ -1,0 +1,4 @@
+Bamboo Dojo theme for Retro_Metro
+
+Artwork: original pixel art, drawn by extras/tools/make_bamboo_dojo_theme.py.
+License: MIT. The full text is in LICENSES/MIT.txt in the Retro_Metro library.
