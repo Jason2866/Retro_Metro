@@ -478,10 +478,11 @@ void st_joystick(uint8_t bits) {
 	to_st(bits);
 }
 
-void st_mouse(int dx, int dy, bool left, bool right) {
+bool st_mouse(int dx, int dy, bool left, bool right) {
 	const uint8_t buttons = (uint8_t)((left ? 2 : 0) | (right ? 1 : 0));
 	const uint8_t changed = buttons ^ g.mouse_buttons;
-	if (!g.mouse_on || g.paused || (!dx && !dy && !changed) || !out_room(8)) return;
+	if (!g.mouse_on || g.paused || (!dx && !dy && !changed)) return true;
+	if (!out_room(8)) return false;
 	g.mouse_buttons = buttons;
 	if (g.mouse_absolute) {
 		const int x = g.mouse_x + dx, y = g.mouse_y + (g.mouse_y_up ? -dy : dy);
@@ -493,12 +494,13 @@ void st_mouse(int dx, int dy, bool left, bool right) {
 	if (g.mouse_action & 4) {  // the buttons are keys
 		if (changed & 2) st_key(0x74, left);
 		if (changed & 1) st_key(0x75, right);
-		if (!dx && !dy) return;
+		if (!dx && !dy) return true;
 	}
-	if (g.mouse_absolute) return;
+	if (g.mouse_absolute) return true;
 	to_st((uint8_t)(0xf8 | (g.mouse_action & 4 ? 0 : buttons)));
 	to_st((uint8_t)(int8_t)dx);
 	to_st((uint8_t)(int8_t)(g.mouse_y_up ? -dy : dy));
+	return true;
 }
 
 // ---- Floppy ---------------------------------------------------------------------------

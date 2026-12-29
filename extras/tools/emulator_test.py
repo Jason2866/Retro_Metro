@@ -30,13 +30,16 @@ Needs:
 Each --rom gets an emulator and a new card image of its own; SYSTEM is the
 folder name in /roms (extras/SD_CARD_LAYOUT.md). ROM files are only read.
 Connected to the chip are the display, the GT911 touch controller, the
-registers of the ES8311 audio codec, and a USB keyboard.
+registers of the ES8311 audio codec, and a USB keyboard and mouse in one
+device, as a wireless set's receiver is.
 
 --steps replaces what is done after the launcher is ready. Each step is
 SECONDS:WHAT, in emulated seconds since then:
 
     5:key:28          press a key (USB HID usage in hex) for 120 ms;
     5:key:4f:1500     or for that many ms
+    5:move:40:-10     move the USB mouse by 40 to the right and 10 up;
+    5:click:1         press its left button for 120 ms (2: the right one)
     5:tap:512,300     touch the panel (1024x600)
     5:shot:NAME       save the display as NAME.png
 
@@ -86,6 +89,10 @@ def parse_steps(text):
 				args = (int(args[0], 16), int(args[1]) if len(args) == 2 else 120)
 				if not 0 < args[0] < 256:
 					raise ValueError
+			elif what == "move" and len(args) == 2:
+				args = (int(args[0]), int(args[1]))
+			elif what == "click" and args in (["1"], ["2"]):
+				args = (int(args[0]),)
 			elif what == "tap" and len(args) == 1:
 				x, y = args[0].split(",")
 				args = (int(x), int(y))
@@ -139,7 +146,7 @@ def board(repo, port, out, steps):
 	from cosim_tcp import wire
 	from cosim_tcp.device import Device, Session
 	from cosim_tcp.devices.dsi_view import DsiView
-	from cosim_tcp.devices.usb_device import HidKeyboard, UsbDevice
+	from cosim_tcp.devices.usb_device import INTERRUPT, HidKeyboard, UsbDevice, configuration, endpoint, interface
 	from cosim_tcp.picture import png
 
 	class Panel(DsiView):
@@ -150,13 +157,25 @@ def board(repo, port, out, steps):
 			pass
 
 	class Keyboard(HidKeyboard):
+		"""And a boot mouse, as the second interface."""
+
 		kind = "retro-metro-keyboard"
+
+		def __init__(self, dev):
+			super().__init__(dev)
+			self.mouse = []
+
+		def config(self, high_speed):
+			hid = struct.pack("<BBHBBBH", 9, 0x21, 0x0111, 0, 1, 0x22, 52)
+			return configuration(super().config(high_speed)[9:], interface(1, 1, 3, 1, 2), hid,
+			                     endpoint(0x82, INTERRUPT, 8, 10), interfaces=2)
 
 		def configured(self):
 			pass
 
 		def poll_in(self, ep, length):
-			return self.reports.pop(0) if ep == 0x81 and self.reports else None
+			reports = {0x81: self.reports, 0x82: self.mouse}.get(ep)
+			return reports.pop(0) if reports else None
 
 		def done(self):
 			return False
@@ -191,6 +210,15 @@ def board(repo, port, out, steps):
 			keyboard.gadget.reports.append(bytes([0, 0, code, 0, 0, 0, 0, 0]))
 			keyboard.serve()
 
+		def mouse(self, buttons, dx=0, dy=0):
+			while True:
+				x, y = max(-127, min(127, dx)), max(-127, min(127, dy))
+				keyboard.gadget.mouse.append(struct.pack("<Bbb", buttons, x, y))
+				dx, dy = dx - x, dy - y
+				if not dx and not dy:
+					break
+			keyboard.serve()
+
 		def touch(self, point):
 			touch.values[0x814E] = 0x81 if point else 0x80
 			if point:
@@ -212,6 +240,11 @@ def board(repo, port, out, steps):
 				if what == "key":
 					self.keys(args[0])
 					self.later.append((now + args[1] / 1000, lambda: self.keys(0)))
+				elif what == "move":
+					self.mouse(0, *args)
+				elif what == "click":
+					self.mouse(args[0])
+					self.later.append((now + 0.12, lambda: self.mouse(0)))
 				elif what == "tap":
 					self.touch(args)
 					self.later.append((now + 0.12, lambda: self.touch(None)))

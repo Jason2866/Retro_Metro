@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // hal_gamepad_* for ESP32-P4: HID gamepads (DualSense / Edge, DualShock 4,
-// generic), wired Xbox 360 (XInput) and keyboards (boot protocol), on the
+// generic), wired Xbox 360 (XInput), keyboards and mice (boot protocol), on the
 // high-speed OTG host port, directly or through hubs, using ESP-IDF's USB
 // host library. Hub support is enabled in the project sdkconfig. The port runs
 // at full speed at most: the library has no transaction translator, so behind a
@@ -71,6 +71,26 @@ typedef struct {
 	usb_pad_layout_t layout;
 	hal_gamepad_state_t st;  // guarded by s_lock
 } pad_t;
+
+// A mouse. Its device may be a keyboard's too (pad_t with the same `dev`).
+typedef struct {
+	bool used;
+	bool closing;
+	usb_device_handle_t dev;
+	uint8_t iface;
+	uint8_t ep_in;
+	uint16_t mps;
+	usb_transfer_t* xfer_in;
+	usb_transfer_t* xfer_ctrl;
+	volatile bool in_busy;
+	volatile bool ctrl_busy;
+	uint32_t close_start_ms;
+	uint8_t buttons;  // held; guarded by s_lock
+} mouse_t;
+
+static mouse_t s_mice[2];
+static int s_mouse_dx, s_mouse_dy;  // of all mice since hal_mouse_take(); guarded by s_lock
+static uint8_t s_mouse_pressed;     // the same
 
 static pad_t s_pads[HAL_GAMEPAD_MAX];
 static portMUX_TYPE s_lock = portMUX_INITIALIZER_UNLOCKED;
@@ -195,6 +215,49 @@ static void keyboard_ready_cb(usb_transfer_t* x) {
 	start_in(p);
 }
 
+static void mouse_in_done_cb(usb_transfer_t* x) {
+	mouse_t* m = (mouse_t*)x->context;
+	if (x != m->xfer_in) return;  // as in in_done_cb()
+	m->in_busy = false;
+	if (x->status == USB_TRANSFER_STATUS_COMPLETED) {
+		if (x->actual_num_bytes >= 3) {  // buttons, x, y; then perhaps a wheel
+			const uint8_t* r = x->data_buffer;
+			portENTER_CRITICAL(&s_lock);
+			m->buttons = r[0] & 7;
+			s_mouse_pressed |= m->buttons;
+			s_mouse_dx += (int8_t)r[1];
+			s_mouse_dy += (int8_t)r[2];
+			portEXIT_CRITICAL(&s_lock);
+		}
+	} else if (x->status == USB_TRANSFER_STATUS_NO_DEVICE || x->status == USB_TRANSFER_STATUS_CANCELED) {
+		return;
+	} else {
+		logf_("[usb] mouse: IN transfer status %d", (int)x->status);
+		if (x->status == USB_TRANSFER_STATUS_STALL) return;  // as in in_done_cb()
+	}
+	if (!m->closing && m->dev && usb_host_transfer_submit(x) == ESP_OK) m->in_busy = true;
+}
+
+static void mouse_start_in(mouse_t* m) {
+	m->xfer_in->device_handle = m->dev;
+	m->xfer_in->bEndpointAddress = m->ep_in;
+	m->xfer_in->num_bytes = m->mps;
+	m->xfer_in->callback = mouse_in_done_cb;
+	m->xfer_in->context = m;
+	if (usb_host_transfer_submit(m->xfer_in) == ESP_OK) m->in_busy = true;
+	else logf_("[usb] mouse: could not start IN transfers");
+}
+
+static void mouse_ready_cb(usb_transfer_t* x) {
+	mouse_t* m = (mouse_t*)x->context;
+	if (x != m->xfer_ctrl) return;
+	m->ctrl_busy = false;
+	if (m->closing) return;
+	if (x->status != USB_TRANSFER_STATUS_COMPLETED)
+		logf_("[usb] mouse: refused the boot protocol (status %d)", (int)x->status);
+	mouse_start_in(m);
+}
+
 static void ctrl_done_cb(usb_transfer_t* x) {
 	pad_t* p = (pad_t*)x->context;
 	if (x != p->xfer_ctrl) return;
@@ -237,34 +300,29 @@ static void start_in(pad_t* p) {
 
 // ---- setup / teardown (task loop) ---------------------------------------------
 
-static void open_device(uint8_t addr) {
-	usb_device_handle_t dev;
-	if (usb_host_device_open(s_client, addr, &dev) != ESP_OK) {
-		logf_("[usb] addr %u: open failed", addr);
-		return;
-	}
-	const usb_device_desc_t* dd = NULL;
-	const usb_config_desc_t* cd = NULL;
-	usb_device_info_t info = {};
-	if (usb_host_get_device_descriptor(dev, &dd) != ESP_OK || !dd ||
-	    usb_host_get_active_config_descriptor(dev, &cd) != ESP_OK || !cd) {
-		logf_("[usb] addr %u: descriptor read failed", addr);
-		usb_host_device_close(s_client, dev);
-		return;
-	}
-	usb_host_device_info(dev, &info);
-	char product[40], maker[40];
-	ascii_from_usb_str(info.str_desc_product, product, sizeof(product));
-	ascii_from_usb_str(info.str_desc_manufacturer, maker, sizeof(maker));
-	logf_("[usb] addr %u: %04X:%04X class %02X, %s speed, \"%s\" \"%s\"", addr, dd->idVendor, dd->idProduct,
-	      dd->bDeviceClass, speed_name(info.speed), maker, product);
+// Makes a SET_PROTOCOL request, for the reports that every keyboard and mouse has.
+static void boot_protocol(usb_device_handle_t dev, usb_transfer_t* x, int iface, usb_transfer_cb_t done, void* arg) {
+	usb_setup_packet_t* sp = (usb_setup_packet_t*)x->data_buffer;
+	sp->bmRequestType = 0x21;  // host-to-device, class, interface
+	sp->bRequest = 0x0B;       // SET_PROTOCOL
+	sp->wValue = 0;            // boot
+	sp->wIndex = (uint16_t)iface;
+	sp->wLength = 0;
+	x->device_handle = dev;
+	x->bEndpointAddress = 0;
+	x->num_bytes = USB_SETUP_PACKET_SIZE;
+	x->callback = done;
+	x->context = arg;
+}
 
+// The controller or keyboard in a device. False: there is none, or it can't be used.
+static bool open_pad(usb_device_handle_t dev, uint8_t addr, const usb_device_desc_t* dd, const usb_config_desc_t* cd,
+                     const char* product) {
 	// First HID interface (alt 0) with an interrupt IN endpoint, or an
 	// XInput one (Xbox 360 wired: vendor class 0xFF, subclass 0x5D, protocol
 	// 0x01; its other interfaces, headset and security, are skipped). A boot
-	// keyboard says so in its interface (subclass 1, protocol 1); a boot
-	// mouse (protocol 2) is passed over, for the keyboard beside it in a
-	// wireless set's receiver.
+	// keyboard says so in its interface (subclass 1, protocol 1). A boot
+	// mouse (protocol 2) is for open_mouse().
 	int off = 0;
 	const usb_standard_desc_t* d = (const usb_standard_desc_t*)cd;
 	int iface = -1, ep_in = -1, ep_out = 0, mps = 0, rlen = 0, cur_iface = -1;
@@ -298,9 +356,8 @@ static void open_device(uint8_t addr) {
 		}
 	}
 	if (iface < 0 || mps <= 0) {
-		logf_("[usb] addr %u: no HID or XInput interface with an interrupt IN endpoint; ignoring", addr);
-		usb_host_device_close(s_client, dev);
-		return;
+		logf_("[usb] addr %u: no controller or keyboard", addr);
+		return false;
 	}
 
 	pad_t* p = NULL;
@@ -312,8 +369,7 @@ static void open_device(uint8_t addr) {
 	}
 	if (!p) {
 		logf_("[usb] addr %u: all %d player slots in use; ignoring", addr, HAL_GAMEPAD_MAX);
-		usb_host_device_close(s_client, dev);
-		return;
+		return false;
 	}
 	if (rlen <= 0 || rlen > MAX_REPORT_DESC) rlen = MAX_REPORT_DESC;
 
@@ -327,8 +383,7 @@ static void open_device(uint8_t addr) {
 		usb_host_transfer_free(xfer_in);
 		usb_host_transfer_free(xfer_out);
 		usb_host_transfer_free(xfer_ctrl);
-		usb_host_device_close(s_client, dev);
-		return;
+		return false;
 	}
 
 	if (usb_host_interface_claim(s_client, dev, (uint8_t)iface, 0) != ESP_OK) {
@@ -336,8 +391,7 @@ static void open_device(uint8_t addr) {
 		usb_host_transfer_free(xfer_in);
 		usb_host_transfer_free(xfer_out);
 		usb_host_transfer_free(xfer_ctrl);
-		usb_host_device_close(s_client, dev);
-		return;
+		return false;
 	}
 
 	int slot = (int)(p - s_pads);
@@ -379,7 +433,7 @@ static void open_device(uint8_t addr) {
 		portEXIT_CRITICAL(&s_lock);
 		xinput_set_led(p, slot);
 		start_in(p);
-		return;
+		return true;
 	}
 
 	if (keyboard) {  // the boot protocol: 8 bytes, the same for every keyboard
@@ -387,20 +441,10 @@ static void open_device(uint8_t addr) {
 		p->st.keyboard = true;
 		p->st.kind = "keyboard";
 		portEXIT_CRITICAL(&s_lock);
-		usb_setup_packet_t* kp = (usb_setup_packet_t*)p->xfer_ctrl->data_buffer;
-		kp->bmRequestType = 0x21;  // host-to-device, class, interface
-		kp->bRequest = 0x0B;       // SET_PROTOCOL
-		kp->wValue = 0;            // boot
-		kp->wIndex = (uint16_t)iface;
-		kp->wLength = 0;
-		p->xfer_ctrl->device_handle = dev;
-		p->xfer_ctrl->bEndpointAddress = 0;
-		p->xfer_ctrl->num_bytes = USB_SETUP_PACKET_SIZE;
-		p->xfer_ctrl->callback = keyboard_ready_cb;
-		p->xfer_ctrl->context = p;
+		boot_protocol(dev, p->xfer_ctrl, iface, keyboard_ready_cb, p);
 		if (usb_host_transfer_submit_control(s_client, p->xfer_ctrl) == ESP_OK) p->ctrl_busy = true;
 		else start_in(p);
-		return;
+		return true;
 	}
 
 	// GET_DESCRIPTOR(HID report), standard request to the interface.
@@ -417,6 +461,84 @@ static void open_device(uint8_t addr) {
 	p->xfer_ctrl->context = p;
 	if (usb_host_transfer_submit_control(s_client, p->xfer_ctrl) == ESP_OK) p->ctrl_busy = true;
 	else ctrl_done_cb(p->xfer_ctrl);  // treat as "no descriptor": VID/PID table only
+	return true;
+}
+
+// The boot mouse in a device, which may be beside a keyboard, as in a wireless
+// set's receiver. It takes no player slot. False: there is none, or it can't be used.
+static bool open_mouse(usb_device_handle_t dev, uint8_t addr, const usb_config_desc_t* cd) {
+	int off = 0, iface = -1, ep_in = 0, mps = 0, cur_iface = -1;
+	const usb_standard_desc_t* d = (const usb_standard_desc_t*)cd;
+	while (iface < 0 && (d = usb_parse_next_descriptor(d, cd->wTotalLength, &off)) != NULL) {
+		const uint8_t* b = (const uint8_t*)d;
+		if (d->bDescriptorType == USB_B_DESCRIPTOR_TYPE_INTERFACE) {
+			cur_iface = b[5] == USB_CLASS_HID && b[3] == 0 && b[6] == 1 && b[7] == 2 ? b[2] : -1;
+		} else if (cur_iface >= 0 && d->bDescriptorType == USB_B_DESCRIPTOR_TYPE_ENDPOINT) {
+			const usb_ep_desc_t* ep = (const usb_ep_desc_t*)d;
+			if ((ep->bmAttributes & 0x03) != 0x03 || !(ep->bEndpointAddress & 0x80)) continue;
+			iface = cur_iface;
+			ep_in = ep->bEndpointAddress;
+			mps = ep->wMaxPacketSize & 0x7FF;
+		}
+	}
+	if (iface < 0 || mps < 3) return false;
+	mouse_t* m = NULL;
+	for (mouse_t& each : s_mice)
+		if (!each.used && !m) m = &each;
+	if (!m) {
+		logf_("[usb] addr %u: enough mice already; ignoring this one", addr);
+		return false;
+	}
+	usb_transfer_t* xfer_in = NULL;
+	usb_transfer_t* xfer_ctrl = NULL;
+	if (usb_host_transfer_alloc(mps, 0, &xfer_in) != ESP_OK ||
+	    usb_host_transfer_alloc(USB_SETUP_PACKET_SIZE, 0, &xfer_ctrl) != ESP_OK ||
+	    usb_host_interface_claim(s_client, dev, (uint8_t)iface, 0) != ESP_OK) {
+		logf_("[usb] addr %u: could not use the mouse, interface %d", addr, iface);
+		usb_host_transfer_free(xfer_in);
+		usb_host_transfer_free(xfer_ctrl);
+		return false;
+	}
+	*m = {};
+	m->used = true;
+	m->dev = dev;
+	m->iface = (uint8_t)iface;
+	m->ep_in = (uint8_t)ep_in;
+	m->mps = (uint16_t)mps;
+	m->xfer_in = xfer_in;
+	m->xfer_ctrl = xfer_ctrl;
+	logf_("[usb] addr %u: mouse, interface %d, EP 0x%02X, %d-byte packets", addr, iface, ep_in, mps);
+	boot_protocol(dev, xfer_ctrl, iface, mouse_ready_cb, m);
+	if (usb_host_transfer_submit_control(s_client, xfer_ctrl) == ESP_OK) m->ctrl_busy = true;
+	else mouse_start_in(m);
+	return true;
+}
+
+static void open_device(uint8_t addr) {
+	usb_device_handle_t dev;
+	if (usb_host_device_open(s_client, addr, &dev) != ESP_OK) {
+		logf_("[usb] addr %u: open failed", addr);
+		return;
+	}
+	const usb_device_desc_t* dd = NULL;
+	const usb_config_desc_t* cd = NULL;
+	usb_device_info_t info = {};
+	if (usb_host_get_device_descriptor(dev, &dd) != ESP_OK || !dd ||
+	    usb_host_get_active_config_descriptor(dev, &cd) != ESP_OK || !cd) {
+		logf_("[usb] addr %u: descriptor read failed", addr);
+		usb_host_device_close(s_client, dev);
+		return;
+	}
+	usb_host_device_info(dev, &info);
+	char product[40], maker[40];
+	ascii_from_usb_str(info.str_desc_product, product, sizeof(product));
+	ascii_from_usb_str(info.str_desc_manufacturer, maker, sizeof(maker));
+	logf_("[usb] addr %u: %04X:%04X class %02X, %s speed, \"%s\" \"%s\"", addr, dd->idVendor, dd->idProduct,
+	      dd->bDeviceClass, speed_name(info.speed), maker, product);
+
+	const bool pad = open_pad(dev, addr, dd, cd, product);
+	const bool mouse = open_mouse(dev, addr, cd);
+	if (!pad && !mouse) usb_host_device_close(s_client, dev);
 }
 
 // Teardown. ESP-IDF only frees a gone device -- and only then lets its port
@@ -426,7 +548,27 @@ static void open_device(uint8_t addr) {
 // we stop waiting after CLOSE_TIMEOUT_MS and close anyway.
 #define CLOSE_TIMEOUT_MS 500
 
+// Whether a pad, a keyboard or a mouse of this device is still open.
+static bool device_in_use(usb_device_handle_t dev) {
+	for (const pad_t& p : s_pads)
+		if (p.used && p.dev == dev) return true;
+	for (const mouse_t& m : s_mice)
+		if (m.used && m.dev == dev) return true;
+	return false;
+}
+
 static void begin_close(usb_device_handle_t dev) {
+	for (mouse_t& m : s_mice) {
+		if (!m.used || m.dev != dev || m.closing) continue;
+		m.closing = true;
+		m.close_start_ms = gp_millis();
+		portENTER_CRITICAL(&s_lock);
+		m.buttons = 0;
+		portEXIT_CRITICAL(&s_lock);
+		esp_err_t h = usb_host_endpoint_halt(dev, m.ep_in);
+		esp_err_t f = usb_host_endpoint_flush(dev, m.ep_in);
+		logf_("[usb] mouse unplugged (halt %s, flush %s)", esp_err_to_name(h), esp_err_to_name(f));
+	}
 	for (int i = 0; i < HAL_GAMEPAD_MAX; i++) {
 		pad_t* p = &s_pads[i];
 		if (!p->used || p->dev != dev || p->closing) continue;
@@ -447,11 +589,21 @@ static void begin_close(usb_device_handle_t dev) {
 		      esp_err_to_name(f), p->in_busy, p->ctrl_busy);
 		return;
 	}
+	if (device_in_use(dev)) return;
 	esp_err_t c = usb_host_device_close(s_client, dev);  // opened but not kept
 	logf_("[usb] non-gamepad device gone, close %s", esp_err_to_name(c));
 }
 
 static void finish_closes(void) {
+	for (mouse_t& m : s_mice) {
+		if (!m.used || !m.closing) continue;
+		if ((m.in_busy || m.ctrl_busy) && gp_millis() - m.close_start_ms < CLOSE_TIMEOUT_MS) continue;
+		usb_device_handle_t dev = m.dev;
+		esp_err_t r = usb_host_interface_release(s_client, dev, m.iface);
+		m = {};  // the transfers aren't freed: see below
+		esp_err_t c = device_in_use(dev) ? ESP_OK : usb_host_device_close(s_client, dev);
+		logf_("[usb] mouse closed: release %s, close %s", esp_err_to_name(r), esp_err_to_name(c));
+	}
 	for (int i = 0; i < HAL_GAMEPAD_MAX; i++) {
 		pad_t* p = &s_pads[i];
 		if (!p->used || !p->closing) continue;
@@ -463,7 +615,9 @@ static void finish_closes(void) {
 			      p->ctrl_busy);
 		}
 		esp_err_t r = usb_host_interface_release(s_client, p->dev, p->iface);
-		esp_err_t c = usb_host_device_close(s_client, p->dev);
+		usb_device_handle_t dev = p->dev;
+		p->dev = NULL;
+		esp_err_t c = device_in_use(dev) ? ESP_OK : usb_host_device_close(s_client, dev);  // or its mouse does it
 		logf_("[usb] slot %d closed: release %s, close %s", i, esp_err_to_name(r), esp_err_to_name(c));
 		// Never free a transfer: the HCD can still hold it in its pending-EP
 		// queue and fire the done callback after device_close/flush returned,
@@ -477,7 +631,6 @@ static void finish_closes(void) {
 		p->xfer_in = NULL;
 		p->xfer_ctrl = NULL;
 		p->xfer_out = NULL;
-		p->dev = NULL;
 		portENTER_CRITICAL(&s_lock);
 		memset(&p->st, 0, sizeof(p->st));
 		portEXIT_CRITICAL(&s_lock);
@@ -670,4 +823,22 @@ bool hal_gamepad_get(int slot, hal_gamepad_state_t* out) {
 		out->report_count = bt_gamepad_report_count() - bt_reports;
 	}
 	return out->connected;
+}
+
+bool hal_mouse_take(hal_mouse_t* out) {
+	bool connected = false;
+	*out = {};
+	portENTER_CRITICAL(&s_lock);
+	for (const mouse_t& m : s_mice) {
+		if (!m.used || m.closing) continue;
+		connected = true;
+		out->buttons |= m.buttons;
+	}
+	out->buttons |= s_mouse_pressed;
+	out->dx = s_mouse_dx;
+	out->dy = s_mouse_dy;
+	s_mouse_dx = s_mouse_dy = 0;
+	s_mouse_pressed = 0;
+	portEXIT_CRITICAL(&s_lock);
+	return connected;
 }

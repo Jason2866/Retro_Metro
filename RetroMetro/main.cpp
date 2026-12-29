@@ -48,6 +48,7 @@
 #include "input/rm_controls.h"
 #include "launcher/launcher.h"
 #include "launcher/rm_fonts.h"
+#include "machines/st/rm_st.h"
 #include "machines/rm_machine.h"
 #include "boards/rm_psram_clock.h"
 #include "machines/gba/rm_gba.h"  // gba_perf_stats() for the game log
@@ -275,6 +276,10 @@ static uint32_t pads_held() {
 	                                : !strcmp(playing, "atarist") ? RM_KEYBOARD_ATARI_ST
 	                                : launcher_keyboard_open() ? RM_KEYBOARD_TEXT
 	                                                           : RM_KEYBOARD_PAD;
+	hal_mouse_t mouse;
+	hal_mouse_take(&mouse);
+	if (mode != RM_KEYBOARD_ATARI_ST) mouse = {};  // nothing else uses it
+	rm_st_mouse(mouse.dx, mouse.dy, mouse.buttons);
 	return m | rm_keyboard_update(&keys, mode, rm_settings_get("input.keyboard"), launcher_type);
 }
 

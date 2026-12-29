@@ -10,7 +10,7 @@
 // snapshot and is safe to call from any task.
 //
 // A keyboard takes a slot too, with `keyboard` set and its keys in `keys`
-// instead of `buttons` (src/input/rm_keyboard.h).
+// instead of `buttons` (src/input/rm_keyboard.h). A mouse doesn't.
 
 #ifndef RM_HAL_GAMEPAD_H
 #define RM_HAL_GAMEPAD_H
@@ -47,6 +47,14 @@ typedef void (*hal_gamepad_log_fn)(const char* line);
 bool hal_gamepad_init(hal_gamepad_log_fn log);  // log may be NULL
 const char* hal_gamepad_last_error(void);
 bool hal_gamepad_get(int slot, hal_gamepad_state_t* out);
+
+typedef struct {
+	int dx, dy;       // moved since the last call, right and down
+	uint8_t buttons;  // held now, or pressed since then: 1 left, 2 right, 4 middle
+} hal_mouse_t;
+
+// USB mice, all as one. False, and all zero, without any.
+bool hal_mouse_take(hal_mouse_t* out);
 
 #ifdef __cplusplus
 }

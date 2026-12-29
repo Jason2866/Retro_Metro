@@ -43,6 +43,11 @@ struct Disk {
 std::vector<Disk> g_disks;
 uint32_t g_in, g_in_b;  // the ones in drives A and B; g_in_b is NO_DISK if there is only one
 const uint32_t NO_DISK = 0xffffffff;
+// The USB mouse's: moved and not yet taken over, held, and pressed since then
+std::atomic<int> g_usb_dx, g_usb_dy;
+std::atomic<uint8_t> g_usb_held, g_usb_pressed;
+int g_usb_x, g_usb_y;  // moved and not yet told to the ST, in 1/8 of its pixels
+int g_usb_speed = 2;   // 1/8 of its pixels for each step of the mouse ("input.mouse")
 std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one whole report
 int g_layout;                 // the USB keyboard's ("input.keyboard")
 uint8_t g_keys[16];           // held, a bit for each scancode
@@ -364,6 +369,8 @@ bool read_tos(size_t i, rm_rom_t* tos) {
 
 void restart_controls() {
 	g_joystick = g_by_hand = false;
+	g_usb_x = g_usb_y = g_usb_dx = g_usb_dy = 0;
+	g_usb_held = g_usb_pressed = 0;
 	g_disagree = 0;
 	g_notice = 0;
 	memset(g_keys, 0, sizeof(g_keys));  // the computer has forgotten them, too
@@ -372,6 +379,8 @@ void restart_controls() {
 // After the menu: starts the computer again if another TOS or monitor was chosen there.
 void configure(const char*) {
 	g_layout = rm_settings_get("input.keyboard");
+	static const int SPEEDS[] = {1, 2, 4};
+	g_usb_speed = SPEEDS[rm_settings_get("input.mouse")];
 	if (!g_running) return;
 	const size_t want = (size_t)rm_settings_get(TOS_SETTING);
 	const bool mono = rm_settings_get(MONITOR_SETTING) != 0;
@@ -539,6 +548,21 @@ void draw_notice() {
 	}
 }
 
+// The mouse, from the controller's step and buttons and from a USB mouse
+void move_mouse(int dx, int dy, bool left, bool right) {
+	const int speed = g_usb_speed * (g_mono ? 2 : 1), most = 2 * 127 * 8;  // no more, or it would lag behind
+	g_usb_x = std::clamp(g_usb_x + g_usb_dx.exchange(0) * speed, -most, most);
+	g_usb_y = std::clamp(g_usb_y + g_usb_dy.exchange(0) * speed, -most, most);
+	const uint8_t pressed = g_usb_pressed.exchange(0), buttons = g_usb_held | pressed;
+	const int x = std::clamp(g_usb_x / 8, -100, 100), y = std::clamp(g_usb_y / 8, -100, 100);
+	if (st_mouse(x + dx, y + dy, left || buttons & 1, right || buttons & 2)) {
+		g_usb_x -= x * 8;
+		g_usb_y -= y * 8;
+	} else {
+		g_usb_pressed |= pressed;
+	}
+}
+
 void controls() {
 	uint32_t b = g_buttons;
 	uint8_t want[16] = {};
@@ -584,11 +608,12 @@ void controls() {
 		if (b & RM_BTN_RIGHT) j |= ST_JOY_RIGHT;
 		if (b & RM_BTN_A) j |= ST_JOY_FIRE;
 		st_joystick(j);
+		move_mouse(0, 0, false, false);
 	} else {
 		const int x = !!(b & RM_BTN_RIGHT) - !!(b & RM_BTN_LEFT), y = !!(b & RM_BTN_DOWN) - !!(b & RM_BTN_UP);
 		g_speed = x || y ? g_speed + 1 : 0;  // faster the longer it is held
 		const int step = (g_speed < 8 ? 1 : g_speed < 20 ? 2 : 4) * (g_mono ? 2 : 1);  // the same way on the screen
-		st_mouse(x * step, y * step, b & RM_BTN_A, b & RM_BTN_B);
+		move_mouse(x * step, y * step, b & RM_BTN_A, b & RM_BTN_B);
 	}
 	static const struct {
 		uint32_t button;
@@ -794,4 +819,11 @@ void rm_st_keyboard(uint8_t modifiers, const uint8_t u[6]) {
 	uint64_t k = (uint64_t)modifiers << 48;
 	for (int i = 0; i < 6; i++) k |= (uint64_t)u[i] << (8 * i);
 	g_kbd = k;
+}
+
+void rm_st_mouse(int dx, int dy, uint8_t buttons) {
+	g_usb_dx += dx;
+	g_usb_dy += dy;
+	g_usb_held = buttons;
+	g_usb_pressed |= buttons;
 }

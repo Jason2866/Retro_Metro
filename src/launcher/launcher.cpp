@@ -311,6 +311,7 @@ const std::vector<Menu>& menu_templates() {
 			{MI::SET, "", "Faster, 1 frame delay", "game.snes_late", 0, nullptr},
 			{MI::SUB, "", "TOS version", "game.st_tos", M_TOS, nullptr},
 			{MI::SET, "", "Monitor (restarts the ST)", "game.st_monitor", 0, nullptr},
+			{MI::SET, "", "USB mouse speed", "input.mouse", 0, nullptr},
 			{MI::SUB, "", "Buttons", "this", M_REMAP, nullptr},
 			{MI::ACTION, LV_SYMBOL_CLOSE, "Quit game", "game.quit", 0, nullptr},
 		}};
@@ -513,7 +514,7 @@ bool row_applies(const MenuItem& it) {
 		char v[96];
 		return ui && ui->platform.info && ui->platform.info("bt.status", v, sizeof(v), ui->platform.ctx);
 	}
-	if (!strcmp(it.id, "game.st_tos") || !strcmp(it.id, "game.st_monitor"))
+	if (!strcmp(it.id, "game.st_tos") || !strcmp(it.id, "game.st_monitor") || !strcmp(it.id, "input.mouse"))
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "atarist");
 	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.overscan") && ui && cur_sys()) {

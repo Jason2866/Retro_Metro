@@ -22,6 +22,7 @@ const char* const ASPECT[] = {"Original", "Pixel perfect", "Stretch", nullptr};
 const char* const LAYOUT[] = {"Nintendo (A right)", "Xbox (A bottom)", nullptr};
 // A USB keyboard's layout (src/input/rm_keyboard.h).
 const char* const KEYBOARD[] = {"American", "German", nullptr};
+const char* const MOUSE[] = {"Slow", "Normal", "Fast", nullptr};
 // The in-game menu: both buttons together, or a long press of Select (a tap
 // still reaches the game).
 const char* const HOTKEY[] = {"Select + Start", "Hold Select", nullptr};
@@ -75,6 +76,7 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"input.layout", RM_SET_CHOICE, 0, 0, 0, 0, LAYOUT, nullptr},
 	{"input.hotkey", RM_SET_CHOICE, 0, 0, 0, 0, HOTKEY, nullptr},
 	{"input.keyboard", RM_SET_CHOICE, 0, 0, 0, 0, KEYBOARD, nullptr},
+	{"input.mouse", RM_SET_CHOICE, 1, 0, 0, 0, MOUSE, nullptr},  // how fast it is, in the Atari ST
 	// User interface
 	{"ui.theme", RM_SET_CHOICE, 0, 0, 0, 0, THEMES_BUILTIN, nullptr},
 	{"ui.screensaver", RM_SET_CHOICE, 2, 0, 0, 0, SAVER, nullptr},

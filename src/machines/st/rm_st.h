@@ -23,6 +23,8 @@
 // so does Print Screen on a USB keyboard. With Select held
 // the buttons are the digits, as for the Spectrum: 1 2 3 4 around the D-pad from
 // the top, A 5, B 6, X 7, Y 8, L 9, R 0.
+//
+// A USB mouse is the mouse at any time, also while the controller is the joystick.
 
 #ifndef RM_ST_H
 #define RM_ST_H
@@ -38,6 +40,10 @@ const rm_machine_t* rm_st_machine(void);
 // The keys held on a USB keyboard, as in its boot report: the modifier byte and
 // up to six usage codes (0: none). From any thread; it stays until the next call.
 void rm_st_keyboard(uint8_t modifiers, const uint8_t usages[6]);
+
+// A USB mouse: how far it has moved since the last call, and its buttons: 1 left,
+// 2 right. From any thread; the buttons stay until the next call.
+void rm_st_mouse(int dx, int dy, uint8_t buttons);
 
 #ifdef __cplusplus
 }
