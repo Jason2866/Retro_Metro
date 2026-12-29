@@ -30,13 +30,6 @@ const uint8_t HOME = 0x4a, F1 = 0x3a;
 
 }  // namespace
 
-bool rm_keyboard_decode(const uint8_t* r, uint16_t len, rm_keyboard_t* keys) {
-	if (len < 8 || r[2] == 0x01) return false;
-	keys->modifiers = r[0];
-	for (int i = 0; i < 6; i++) keys->usages[i] = r[2 + i] > 0x03 ? r[2 + i] : 0;  // 1-3: errors
-	return true;
-}
-
 uint32_t rm_keyboard_update(const rm_keyboard_t* keys, bool spectrum) {
 	static const rm_keyboard_t NONE = {};
 	static bool was_spectrum, wait_release;
