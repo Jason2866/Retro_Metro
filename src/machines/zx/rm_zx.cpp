@@ -97,6 +97,13 @@ void press_buttons(uint8_t* rows, uint8_t* stick, uint32_t b) {
 			if (b & ORDER[i]) press(rows, DIGITS[i]);
 		return;
 	}
+	if ((b & RM_BTN_L) && (b & RM_BTN_R)) {  // the letters that menus ask for most, and Q A O P
+		static const uint8_t LETTER[] = {K_Q, K_P, K_A, K_O, K_Y, K_N, K_J, K_K};  // in ORDER
+		for (int i = 0; i < 8; i++)
+			if (b & ORDER[i]) press(rows, LETTER[i]);
+		if (b & RM_BTN_START) press(rows, K_S);
+		return;
+	}
 	if (b & RM_BTN_RIGHT) *stick |= 0x01;
 	if (b & RM_BTN_LEFT) *stick |= 0x02;
 	if (b & RM_BTN_DOWN) *stick |= 0x04;

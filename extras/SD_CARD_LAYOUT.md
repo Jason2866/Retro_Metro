@@ -67,7 +67,7 @@ The Spectrum's system ROMs are not included. Put them on the card:
 - **Tapes** (`.tap`, `.tzx`) load by themselves: no `LOAD ""` to type and no Play or Stop. Blocks in the ROM's own format load at once, a game's own loader as fast as the board can (about 4.5 times the real speed), without sound and with a stuttering picture.
 - **48K or 128K:** a tape runs on the 48K, or on the 128K if its file name (or the zip's) has `128` in it or the tape itself is made for both; `48K` in the name keeps it on the 48K. A snapshot (`.z80`, `.sna`) says which it is of. Snapshots of a +2A, +3 or Pentagon don't work.
 - **Two sides:** a zip with `... Side A.tzx` and `... Side B.tzx` plays as one tape.
-- **Controller:** the D-pad and A are a Kempston joystick; choose "Kempston" in the game's menu. B is Space, Start is Enter, Y, L, R and X are 0, 1, 2 and 3. Hold Select for all the digits: up, right, down, left are 1 to 4, A 5, B 6, X 7, Y 8, L 9, R 0.
+- **Controller:** the D-pad and A are a Kempston joystick; choose "Kempston" in the game's menu. B is Space, Start is Enter, Y, L, R and X are 0, 1, 2 and 3. Hold Select for all the digits: up, right, down, left are 1 to 4, A 5, B 6, X 7, Y 8, L 9, R 0. Hold L and R together for letters: up Q, down A, left O, right P, A is Y, B is N, X is J, Y is K, Start is S. (Buttons as on a Nintendo controller; on a PlayStation one, A is circle, B cross, X triangle and Y square.)
 - **Keyboard:** a USB keyboard is the Spectrum's. Shift is Caps Shift, Ctrl is Symbol Shift, Esc is Break, the arrows and Alt are the joystick and its button, and F1 or Home opens the in-game menu. Some games need one: they ask for keys the controller doesn't have.
 - Saving to tape is not emulated. Use save states.
 
