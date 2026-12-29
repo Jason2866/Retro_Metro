@@ -45,7 +45,7 @@ With its own power supply, the gamepad stays connected. You can still connect a 
 
 - **USB Gamepads:** PS5 DualSense / DualSense Edge, DualShock 4, Xbox-style (XInput, including 8BitDo 2.4 GHz receivers in X mode), Retro-Bit, and generic USB HID gamepads.
 - **Bluetooth:** a PS5 DualSense, with the optional ESP32 radio. Off by default; switch it on and pair in Controller settings.
-- **ZX Spectrum games:** the controller also has the number keys and some letters. See [the buttons and how to start a game](extras/SD_CARD_LAYOUT.md#zx-spectrum-controller). It also [starts as a computer](extras/SD_CARD_LAYOUT.md#zx-spectrum-as-a-computer), to write and keep your own BASIC programs.
+- **ZX Spectrum games:** a USB or Bluetooth controller is the Kempston joystick, with nothing to set up. Most games ask how you want to play: choose Kempston there, or the D-pad does nothing. The controller also has the number keys and some letters. See [the buttons and how to start a game](extras/SD_CARD_LAYOUT.md#zx-spectrum-controller). It also [starts as a computer](extras/SD_CARD_LAYOUT.md#zx-spectrum-as-a-computer), to write and keep your own BASIC programs.
 - **USB Keyboards:** for the menus and games, and as the ZX Spectrum's keyboard. It works through a USB hub too, together with a controller.
 - **Touchscreen (GT911):**
   - **Swipe Left / Right / Up / Down:** Navigate systems, game lists, and menus (natural vertical scrolling)
