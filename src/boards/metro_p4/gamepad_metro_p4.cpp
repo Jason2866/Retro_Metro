@@ -5,9 +5,10 @@
 // hal_gamepad_* for ESP32-P4: HID gamepads (DualSense / Edge, DualShock 4,
 // generic), wired Xbox 360 (XInput) and keyboards (boot protocol), on the
 // high-speed OTG host port, directly or through hubs, using ESP-IDF's USB
-// host library. Hub support is enabled in the project sdkconfig; the library
-// has no transaction translator, so a full- or low-speed device behind a
-// high-speed hub is refused.
+// host library. Hub support is enabled in the project sdkconfig. The port runs
+// at full speed at most: the library has no transaction translator, so behind a
+// high-speed hub it refuses the slower devices, which most keyboards and
+// controllers are. See full_speed_only().
 //
 // Two FreeRTOS tasks:
 //   usb_lib     runs usb_host_lib_handle_events() -- enumeration, hubs
@@ -33,6 +34,8 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hal/usb_dwc_ll.h"
+#include "soc/usb_utmi_struct.h"
 #include "usb/usb_host.h"
 #include "usb/usb_helpers.h"
 
@@ -582,6 +585,30 @@ static bool enum_filter_accept_all(const usb_device_desc_t* dev_desc, uint8_t* b
 	return true;
 }
 #endif
+
+// ---- Full speed only ----------------------------------------------------------
+
+// Two settings of the high-speed port that ESP-IDF 6.1.1 doesn't make:
+// - The controller doesn't offer high speed, so a USB 2.0 hub runs at full
+//   speed and passes on slower devices by itself. (usb_host_config_t.fsls_only
+//   does this, but needs a newer ESP-IDF.)
+// - The PHY sends the preamble that a low-speed device behind a full-speed hub
+//   needs (https://github.com/espressif/esp-usb/issues/689).
+//
+// The first is lost whenever the driver resets the controller, and must be there
+// when the port is reset, which is a command to the port. RetroMetro/CMakeLists.txt
+// has the linker send those through here.
+static void full_speed_only(void) {
+	usb_dwc_ll_hcfg_set_fsls_supp_only(&USB_DWC_HS);
+	USB_UTMI.fc_06.pre_hphy_lsie = 1;
+}
+
+// hcd_port_command() of the USB host library (private_include/hcd.h)
+extern "C" esp_err_t __real_hcd_port_command(void* port, int command);
+extern "C" esp_err_t __wrap_hcd_port_command(void* port, int command) {
+	full_speed_only();
+	return __real_hcd_port_command(port, command);
+}
 
 // ---- HAL ----------------------------------------------------------------------
 

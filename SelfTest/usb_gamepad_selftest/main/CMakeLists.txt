@@ -9,3 +9,7 @@ idf_component_register(
   INCLUDE_DIRS
     "${REPO_ROOT}/src"
 )
+
+# The USB port at full speed, for slower devices behind a hub: full_speed_only()
+# in src/boards/metro_p4/gamepad_metro_p4.cpp.
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=hcd_port_command")
