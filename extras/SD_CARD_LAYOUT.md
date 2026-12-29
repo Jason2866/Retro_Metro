@@ -68,7 +68,8 @@ The Spectrum's system ROMs are not included. Put them on the card:
 - **48K or 128K:** a tape runs on the 48K, or on the 128K if its file name (or the zip's) has `128` in it or the tape itself is made for both; `48K` in the name keeps it on the 48K. A snapshot (`.z80`, `.sna`) says which it is of. Snapshots of a +2A, +3 or Pentagon don't work.
 - **Two sides:** a zip with `... Side A.tzx` and `... Side B.tzx` plays as one tape.
 - **Controller:** a Kempston joystick, plus the keys that games ask for most. See [the buttons](#zx-spectrum-controller) and [how to start a game](#zx-spectrum-starting-a-game) below.
-- **Keyboard:** a USB keyboard is the Spectrum's. Shift is Caps Shift, Ctrl is Symbol Shift, Esc is Break, the arrows and Alt are the joystick and its button, and F1 or Home opens the in-game menu. Not yet tried with a real keyboard. Plug it in directly, not through a USB 2.0 hub.
+- **Keyboard:** a USB keyboard is the Spectrum's. Shift is Caps Shift, Ctrl is Symbol Shift, Esc is Break, the arrows and Alt are the joystick and its button, and F1 or Home opens the in-game menu. Plug it in directly, not through a USB 2.0 hub. For a German keyboard, set Settings > Controller > USB keyboard to German.
+- **Without a game:** see [the Spectrum as a computer](#zx-spectrum-as-a-computer).
 - Saving to tape is not emulated. Use save states.
 
 ### ZX Spectrum: controller
@@ -119,6 +120,18 @@ Most games first ask how you want to play. Choose **Kempston**, or the D-pad doe
 4. Hold L1 and R1 and press Options (S). The game starts.
 
 After a long load, save a state from the in-game menu (Create and Options together). Next time, load it instead of waiting for the tape.
+
+### ZX Spectrum: as a computer
+
+The list of games also has **48K BASIC** and **128K BASIC**, each if its system ROM is on the card. They start the computer without a tape, to write your own programs. You need a USB keyboard.
+
+- **48K BASIC:** at the start of a line, one key types a whole command: P is `PRINT`, G is `GO TO`, R is `RUN`, J is `LOAD`.
+- **128K BASIC:** choose "128 BASIC" in the menu, then type commands letter by letter.
+- **Keys:** they type what is printed on them, symbols included, in the layout chosen under Settings > Controller > USB keyboard. The arrows move the cursor, Esc is Break, and F1 or Home opens the in-game menu.
+
+**To keep a program,** choose **Save as program** in the in-game menu, type a name and press Enter. The whole computer is saved as it is at that moment, as `/roms/zxspectrum/My programs/<name>.z80`. After you quit, it is in the list under **My programs**, and starts exactly where you left it. Save it again to replace it (you are asked first) or to keep another version under a new name. The files are ordinary `.z80` snapshots.
+
+`SAVE` in BASIC writes to a tape that isn't there, so nothing is kept. `LOAD` waits for one; Esc stops it.
 
 ## Arcade
 

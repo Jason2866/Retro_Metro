@@ -64,7 +64,7 @@ rm -f "$OBJ"/zx/*.o
 "$HERE/../host_common/build_arcade.sh" "$OBJ"
 c++ $FLAGS -std=c++17 -Wall -Wextra -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I"$SRC" -I"$MINIZ" \
     "$SRC/machines/rm_machine.cpp" "$SRC/machines/nes/rm_nes.cpp" "$SRC/machines/gb/rm_gb.cpp" \
-    "$SRC/rom/rm_rom_loader.cpp" "$SRC/settings/rm_settings.cpp" "$SRC/input/rm_controls.cpp" "$SRC/catalog/rm_systems.cpp" "$SRC/video/rm_video_scale.cpp" "$HERE/main.cpp" \
+    "$SRC/rom/rm_rom_loader.cpp" "$SRC/settings/rm_settings.cpp" "$SRC/input/rm_controls.cpp" "$SRC/input/rm_keyboard.cpp" "$SRC/catalog/rm_systems.cpp" "$SRC/video/rm_video_scale.cpp" "$HERE/main.cpp" \
     "$OBJ"/nes/*.o "$OBJ"/gb/*.o "$OBJ"/sms/*.o "$OBJ/rm_sms.o" "$OBJ"/pce/*.o "$OBJ/rm_pce.o" "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ"/zx/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$OBJ/libarcade.a" -o "$HERE/game_host"
 
 echo "built: $HERE/game_host"

@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
+#include <algorithm>
 #include <string>
 
 #include "catalog/rm_systems.h"
@@ -25,6 +26,9 @@ const int MAX_CATCH_UP = 6;  // frames; further behind (a stall), skip ahead ins
 struct Game {
 	bool active = false, paused = false;
 	bool hold_release = false;    // just resumed: buttons still held don't reach the game
+	std::string path;            // the game file
+	std::string program;         // the name of the player's program
+	bool program_saved = false;  // one was kept: see rm_game_take_program_saved()
 	uint32_t select_since = 0;    // "Hold Select" hotkey
 	rm_game_platform_t p{};
 	const rm_machine_t* m = nullptr;
@@ -76,6 +80,20 @@ uint64_t frames_due() {
 	return (uint64_t)((uint32_t)(now() - g.start_ms) * g.m->fps / 1000.0);
 }
 
+// The file for a program of this name: in the player's folder, with the
+// characters that a FAT card doesn't take replaced.
+std::string program_path(const char* name) {
+	std::string n = name;
+	for (char& c : n)
+		if ((unsigned char)c < 0x20 || strchr("\\/:*?\"<>|", c)) c = '-';
+	n.erase(0, n.find_first_not_of(" ."));
+	n.erase(n.find_last_not_of(" .") + 1);
+	if (n.empty()) return "";
+	std::string dir = g.path.substr(0, g.path.rfind('/'));
+	if (!rm_is_own_program(g.path.c_str())) dir += "/" RM_PROGRAMS_FOLDER;
+	return dir + "/" + n + g.m->program_ext;
+}
+
 void restart_pacing() {
 	g.start_ms = now() - (uint32_t)(g.frames * 1000.0 / g.m->fps);
 }
@@ -95,6 +113,12 @@ bool rm_game_start(const rm_game_platform_t* platform, const char* system_id, co
 	g.m = m;
 	g.sys = system_id;
 	g.stem = saves_stem ? saves_stem : "";
+	g.path = rom_path;
+	g.program.clear();
+	if (rm_is_own_program(rom_path)) {
+		g.program = g.path.substr(g.path.rfind('/') + 1);
+		g.program.resize(std::min(g.program.size(), g.program.rfind('.')));
+	}
 	g.title = title ? title : g.rom.name;
 	std::string sav = g.stem.empty() ? "" : g.stem + ".sav";
 	bool ok =
@@ -246,6 +270,23 @@ rm_game_action_t rm_game_action(const char* id, char* note, size_t cap) {
 		snprintf(note, cap, "Reset");
 		return RM_GAME_ACTION_DONE;
 	}
+	if (!strncmp(id, "game.program:", 13) && g.m->program_save) {
+		const std::string path = program_path(id + 13);
+		bool ok = !path.empty();
+		if (ok) {
+			mkdir(path.substr(0, path.rfind('/')).c_str(), 0777);
+			ok = g.m->program_save(path.c_str());
+		}
+		if (ok) {
+			g.program = path.substr(path.rfind('/') + 1);
+			g.program.resize(g.program.size() - strlen(g.m->program_ext));
+			g.program_saved = true;
+			snprintf(note, cap, "Saved as \"%s\"", g.program.c_str());
+		} else {
+			snprintf(note, cap, "Couldn't save the program");
+		}
+		return RM_GAME_ACTION_DONE;
+	}
 	if (!strcmp(id, "game.quit")) return RM_GAME_ACTION_QUIT;
 	return RM_GAME_ACTION_UNKNOWN;
 }
@@ -296,4 +337,23 @@ void rm_game_frame_stats(uint64_t* catchup, uint64_t* skipped) {
 		*skipped = s_skipped_frames;
 		s_skipped_frames = 0;
 	}
+}
+
+bool rm_game_program_name(char* out, size_t cap) {
+	if (!g.active || !g.m->program_save || !(rm_is_basic(g.path.c_str()) || rm_is_own_program(g.path.c_str())))
+		return false;
+	snprintf(out, cap, "%s", g.program.c_str());
+	return true;
+}
+
+bool rm_game_program_exists(const char* name) {
+	if (!g.active || !g.m->program_save) return false;
+	const std::string path = program_path(name);
+	return !path.empty() && exists(path);
+}
+
+bool rm_game_take_program_saved(void) {
+	const bool was = g.program_saved;
+	g.program_saved = false;
+	return was;
 }

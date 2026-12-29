@@ -17,8 +17,10 @@
 #include <vector>
 
 #include "catalog/rm_systems.h"
+#include "input/rm_keyboard.h"
 #include "machines/zx/core/zx_core.h"
 #include "rom/rm_rom_loader.h"
+#include "settings/rm_settings.h"
 
 extern rm_machine_t g_zx_machine;
 
@@ -33,6 +35,8 @@ const size_t MAX_FILE = 8 * 1024 * 1024;
 const int TURBO = 10;
 
 bool g_running;
+bool g_computer;  // for typing on: BASIC, or a program of the player's
+int g_layout;     // the USB keyboard's ("input.keyboard")
 rm_rom_t g_file;  // the tape or snapshot; the core reads the tape in place
 Snapshot::Kind g_snap;
 uint32_t g_rate;
@@ -65,27 +69,71 @@ void press(uint8_t* rows, uint8_t key) {
 	if (key != K_NONE) rows[key >> 3] &= (uint8_t) ~(1u << (key & 7));
 }
 
-// One USB HID keyboard usage: a Spectrum key, some with a shift.
-void press_usage(uint8_t* rows, uint8_t u) {
-	if (u >= 0x04 && u <= 0x1d) return press(rows, LETTERS[u - 0x04]);
-	if (u >= 0x1e && u <= 0x27) return press(rows, DIGITS[u - 0x1e]);
-	if (u >= 0x59 && u <= 0x62) return press(rows, DIGITS[u - 0x59]);  // keypad
-	static const struct {
-		uint8_t usage, shift, key;
-	} OTHER[] = {
-		{0x28, K_NONE, K_ENTER}, {0x58, K_NONE, K_ENTER}, {0x2c, K_NONE, K_SPACE},
-		{0x29, K_CAPS, K_SPACE},  // Esc: BREAK
-		{0x2a, K_CAPS, K_0},      // Backspace: DELETE
-		{0x2b, K_CAPS, K_SYM},    // Tab: extended mode
-		{0x39, K_CAPS, K_2},      // Caps Lock
-		{0x2d, K_SYM, K_J},      {0x2e, K_SYM, K_L},      {0x33, K_SYM, K_O},      {0x34, K_SYM, K_7},   // - = ; '
-		{0x36, K_SYM, K_N},      {0x37, K_SYM, K_M},      {0x38, K_SYM, K_V},                            // , . /
-	};
-	for (const auto& o : OTHER)
-		if (o.usage == u) {
-			press(rows, o.shift);
-			press(rows, o.key);
+// The USB keyboard's keys: the Spectrum's, by what is printed on them.
+// Letters and digits are keys, with Shift and Ctrl as Caps and Symbol Shift.
+// Other characters are typed for the player, with the shift they need. In a
+// game Shift and a digit stay the Spectrum's keys, and the arrows and Alt
+// are the joystick; on the computer they type and move the cursor.
+void press_keyboard(uint8_t* rows, uint8_t* stick, uint8_t mods, const uint8_t usages[6]) {
+	bool caps = mods & 0x22, sym = mods & 0x11;
+	for (int i = 0; i < 6; i++) {
+		const uint8_t u = usages[i];
+		if (!u) continue;
+		static const struct {
+			uint8_t usage, shift, key;
+		} OTHER[] = {
+			{0x28, K_NONE, K_ENTER}, {0x58, K_NONE, K_ENTER}, {0x2c, K_NONE, K_SPACE},
+			{0x29, K_CAPS, K_SPACE},  // Esc: BREAK
+			{0x2a, K_CAPS, K_0},      // Backspace: DELETE
+			{0x2b, K_CAPS, K_SYM},    // Tab: extended mode
+			{0x39, K_CAPS, K_2},      // Caps Lock
+		};
+		bool done = false;
+		for (const auto& o : OTHER)
+			if (o.usage == u) {
+				press(rows, o.shift);
+				press(rows, o.key);
+				done = true;
+			}
+		if (u >= 0x4f && u <= 0x52) {  // right, left, down, up
+			static const uint8_t CURSOR[] = {K_8, K_5, K_6, K_7};
+			if (g_computer) {
+				press(rows, K_CAPS);
+				press(rows, CURSOR[u - 0x4f]);
+			} else {
+				*stick |= 1u << (u - 0x4f);
+			}
+			done = true;
 		}
+		if (done) continue;
+		const char plain = rm_keyboard_char(u, 0, g_layout);
+		if (plain >= 'a' && plain <= 'z' && !(g_layout == 1 && (mods & 0x40))) {
+			press(rows, LETTERS[plain - 'a']);
+			continue;
+		}
+		if (plain >= '0' && plain <= '9' && (sym || !(mods & 0x62) || (!g_computer && !(mods & 0x40)))) {
+			press(rows, DIGITS[(plain + 9 - '0') % 10]);
+			continue;
+		}
+		static const struct {
+			char c;
+			uint8_t key;
+		} SYMBOLS[] = {
+			{'!', K_1}, {'@', K_2}, {'#', K_3}, {'$', K_4}, {'%', K_5}, {'&', K_6}, {'\'', K_7}, {'(', K_8},
+			{')', K_9}, {'_', K_0}, {'<', K_R}, {'>', K_T}, {';', K_O}, {'"', K_P}, {'-', K_J},  {'+', K_K},
+			{'=', K_L}, {':', K_Z}, {'?', K_C}, {'/', K_V}, {'*', K_B}, {',', K_N}, {'.', K_M},  {'^', K_H},
+		};
+		const char c = rm_keyboard_char(u, mods, g_layout);
+		for (const auto& s : SYMBOLS)
+			if (c && s.c == c) {
+				press(rows, s.key);
+				sym = true;
+				caps = false;  // the PC's Shift, not the Spectrum's
+			}
+	}
+	if (caps) press(rows, K_CAPS);
+	if (sym) press(rows, K_SYM);
+	if ((mods & 0x44) && !g_computer) *stick |= 0x10;  // Alt: the joystick's button
 }
 
 void press_buttons(uint8_t* rows, uint8_t* stick, uint32_t b) {
@@ -155,15 +203,9 @@ void set_keys() {
 	} else {
 		press_buttons(rows, &stick, g_buttons);
 		const uint32_t lo = g_kbd_lo.load(), hi = g_kbd_hi.load();
-		for (int i = 0; i < 6; i++) {
-			const uint8_t u = (uint8_t)(i < 4 ? lo >> (8 * i) : hi >> (8 * (i - 4)));
-			if (u >= 0x4f && u <= 0x52) stick |= 1u << (u - 0x4f);  // arrows: right, left, down, up
-			else press_usage(rows, u);
-		}
-		const uint8_t mod = (uint8_t)(hi >> 16);
-		if (mod & 0x22) press(rows, K_CAPS);  // Shift
-		if (mod & 0x11) press(rows, K_SYM);   // Ctrl
-		if (mod & 0x44) stick |= 0x10;        // Alt: the joystick's button
+		uint8_t usages[6];
+		for (int i = 0; i < 6; i++) usages[i] = (uint8_t)(i < 4 ? lo >> (8 * i) : hi >> (8 * (i - 4)));
+		press_keyboard(rows, &stick, (uint8_t)(hi >> 16), usages);
 	}
 	memcpy(Ports::port, rows, sizeof(rows));
 	Ports::kempston = stick;
@@ -260,6 +302,7 @@ bool power_on() {
 	Tape::Eject();
 	g_type = -1;
 	if (g_snap != Snapshot::NONE) return Snapshot::Load(g_snap, g_file.data, g_file.size);
+	if (!g_file.data) return true;  // BASIC
 	g_type = 0;
 	return Tape::Open(g_file.data, g_file.size);
 }
@@ -275,8 +318,17 @@ void stop() {
 
 bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t cap) {
 	if (g_running) stop();
-	const rm_rom_status_t st = rm_rom_load(path, rm_system_by_id("zxspectrum"), MAX_FILE, &g_file);
-	if (st != RM_ROM_OK) return snprintf(err, cap, "%s", rm_rom_status_str(st)), false;
+	const char* slash = strrchr(path, '/');
+	const char* file = slash ? slash + 1 : path;
+	const bool basic = rm_is_basic(path);
+	g_computer = basic || rm_is_own_program(path);
+	if (basic) {
+		g_file = {};
+		snprintf(g_file.name, sizeof(g_file.name), "%s", file);
+	} else {
+		const rm_rom_status_t st = rm_rom_load(path, rm_system_by_id("zxspectrum"), MAX_FILE, &g_file);
+		if (st != RM_ROM_OK) return snprintf(err, cap, "%s", rm_rom_status_str(st)), false;
+	}
 
 	if (g_file.from_zip) join_sides(path);
 
@@ -289,14 +341,13 @@ bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t 
 		rm_rom_free(&g_file);
 		return false;
 	}
-	const char* slash = strrchr(path, '/');
-	const auto named = [&](const char* s) { return strstr(g_file.name, s) || strstr(slash ? slash : path, s); };
+	const auto named = [&](const char* s) { return strstr(g_file.name, s) || strstr(file, s); };
 	bool is128, either = false;  // either: 128K if its ROM is there
 	if (g_snap != Snapshot::NONE)
 		is128 = g_snap == Snapshot::SNA128 || g_snap == Snapshot::Z80_128;
 	else {
 		is128 = named("128");
-		if (!is128 && !named("48K")) is128 = either = Tape::For128(g_file.data, g_file.size);
+		if (!is128 && !basic && !named("48K")) is128 = either = Tape::For128(g_file.data, g_file.size);
 	}
 	VIDEO::frame = (uint16_t*)calloc(ZX_FRAME_W * ZX_FRAME_H, sizeof(uint16_t));
 	if (!VIDEO::frame || !MemESP::Init()) {
@@ -304,13 +355,11 @@ bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t 
 		stop();
 		return false;
 	}
-	static const char* const ROM48[] = {"spectrum48.rom", "spec48.rom", "48.rom", nullptr};
-	static const char* const ROM128[] = {"spectrum128.rom", "spec128uk.rom", "128.rom", nullptr};
 	const std::string bios = bios_dir(path);
-	bool rom = is128 && read_rom(bios, ROM128, 2 * MEM_PG_SZ);
+	bool rom = is128 && read_rom(bios, rm_spectrum_rom_names(true), 2 * MEM_PG_SZ);
 	if (!rom && (!is128 || either)) {
 		is128 = false;
-		rom = read_rom(bios, ROM48, MEM_PG_SZ);
+		rom = read_rom(bios, rm_spectrum_rom_names(false), MEM_PG_SZ);
 	}
 	if (!rom) {
 		snprintf(err, cap, is128 ? "Needs the Spectrum 128 ROM on the card: /bios/spectrum128.rom (32 KB)"
@@ -370,14 +419,8 @@ uint32_t audio(int16_t* out, uint32_t cap) {
 	return n;
 }
 
-bool state_save(const char* path) {
-	if (!g_running || !path) return false;
-	std::vector<uint8_t> s;
-	s.reserve(9 * MEM_PG_SZ);
-	StateIO::Save(s);
-	const uint8_t* t = (const uint8_t*)&g_type;
-	s.insert(s.end(), t, t + sizeof(g_type));
-
+// All of the file, or none of it: the old one stays if this fails.
+bool write_file(const char* path, const std::vector<uint8_t>& s) {
 	mkdirs_for(path);
 	const std::string tmp = std::string(path) + ".tmp";
 	FILE* f = fopen(tmp.c_str(), "wb");
@@ -390,6 +433,24 @@ bool state_save(const char* path) {
 	}
 	remove(path);  // FAT's rename won't overwrite
 	return rename(tmp.c_str(), path) == 0;
+}
+
+bool state_save(const char* path) {
+	if (!g_running || !path) return false;
+	std::vector<uint8_t> s;
+	s.reserve(9 * MEM_PG_SZ);
+	StateIO::Save(s);
+	const uint8_t* t = (const uint8_t*)&g_type;
+	s.insert(s.end(), t, t + sizeof(g_type));
+	return write_file(path, s);
+}
+
+bool program_save(const char* path) {
+	if (!g_running || !path) return false;
+	std::vector<uint8_t> s;
+	s.reserve(9 * MEM_PG_SZ);
+	Snapshot::Save(s);
+	return write_file(path, s);
 }
 
 bool state_load(const char* path) {
@@ -423,6 +484,8 @@ const char* info() {
 	static char s[64];
 	if (Tape::tapeNumBlocks)
 		snprintf(s, sizeof(s), "%s, tape of %d blocks", Z80Ops::is128 ? "128K" : "48K", Tape::tapeNumBlocks);
+	else if (!g_file.data)
+		snprintf(s, sizeof(s), "%s BASIC", Z80Ops::is128 ? "128K" : "48K");
 	else
 		snprintf(s, sizeof(s), "%s, snapshot", Z80Ops::is128 ? "128K" : "48K");
 	return s;
@@ -449,11 +512,13 @@ rm_machine_t g_zx_machine = {
 		if (g_running) power_on();
 	},
 	info,
-	[](const char*) {},
+	[](const char*) { g_layout = rm_settings_get("input.keyboard"); },
 	nullptr,  // video_format
 	start_file,
 	[](bool skip) { g_skip_video = skip; },
 	[]() { return g_state_error; },
+	program_save,
+	".z80",
 };
 
 const rm_machine_t* rm_zx_machine(void) {

@@ -44,7 +44,8 @@
 //   launcher_host <card root> [--settings <file>] [--record out.mp4] --script "right,a,down,shot:out.png"
 //       Headless (no window): runs the steps on a simulated clock and
 //       writes PNG screenshots. Steps: up down left right a b l r start
-//       select home, hold:<button>:<ms>, wait:<ms>, splash:<file.png> (first
+//       select home, hold:<button>:<ms>, wait:<ms>, type:<text> and
+//       key:<usage>[:<modifiers>] (hex) on a USB keyboard, splash:<file.png> (first
 //       steps only: the startup splash), shot:<file.png> (after
 //       animations settle), snap:<file.png> (right now, mid-animation),
 //       sleep:<ms> (real time, for the pretend Wi-Fi's scan and join).
@@ -144,6 +145,8 @@ static bool on_action(const char *id, void *) {
 
 static bool on_info(const char *id, char *out, size_t cap, void *) {
   if (!strcmp(id, "game.slot.info")) return game_slot_info(out, cap);
+  if (!strcmp(id, "game.program")) return rm_game_program_name(out, cap);
+  if (!strncmp(id, "game.program.exists:", 20)) return rm_game_program_exists(id + 20);
   if (!strcmp(id, "pad.1")) return snprintf(out, cap, "Keyboard"), true;
   if (!strncmp(id, "pad.", 4)) return snprintf(out, cap, "Not connected"), true;
   if (!strcmp(id, "version")) return snprintf(out, cap, "0.4.1 (computer preview)"), true;
@@ -359,7 +362,7 @@ static bool game_slot_info(char *out, size_t cap) {
 }
 
 static bool game_action(const char *id) {
-  char note[64];
+  char note[160];
   switch (rm_game_action(id, note, sizeof(note))) {
     case RM_GAME_ACTION_DONE:
       launcher_game_menu_close();  // back to the game, which resumes
@@ -369,6 +372,7 @@ static bool game_action(const char *id) {
     case RM_GAME_ACTION_QUIT:
       launcher_game_menu_close();
       game_stop();
+      if (rm_game_take_program_saved()) launcher_system_changed("zxspectrum", "Adding your programs...");
       return true;
     default:
       return false;  // DECLINED: the menu explains (nothing saved in this slot)
@@ -446,6 +450,12 @@ static const launcher_platform_t g_platform = {on_play, on_action, on_info, on_s
 
 // ---- Interactive -------------------------------------------------------------
 
+static uint32_t keyboard_buttons(const rm_keyboard_t *keys) {
+  const bool spectrum = g_s.on && rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum");
+  const rm_keyboard_mode_t mode = spectrum ? RM_KEYBOARD_SPECTRUM : launcher_keyboard_open() ? RM_KEYBOARD_TEXT : RM_KEYBOARD_PAD;
+  return rm_keyboard_update(keys, mode, rm_settings_get("input.keyboard"), launcher_type);
+}
+
 // The keyboard as a USB one reports it (SDL's scancodes are the USB usage
 // codes), through the board's own code (src/input/rm_keyboard).
 static uint32_t keys_held() {
@@ -456,7 +466,7 @@ static uint32_t keys_held() {
   int n = 0;
   for (int c = SDL_SCANCODE_A; c < SDL_SCANCODE_LCTRL && n < 6; c++)
     if (k[c]) keys.usages[n++] = (uint8_t)c;
-  return rm_keyboard_update(&keys, g_s.on && rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum"));
+  return keyboard_buttons(&keys);
 }
 
 // ---- Gamepads ----------------------------------------------------------------
@@ -760,10 +770,12 @@ static void record_frame() {
   }
 }
 
+static rm_keyboard_t g_script_keys;  // the "type:" and "key:" steps
+
 static void advance(uint32_t ms, uint32_t held) {
   for (uint32_t t = 0; t < ms; t += 10) {
     g_sim_ms += 10;
-    drive(held, g_sim_ms);
+    drive(held | keyboard_buttons(&g_script_keys), g_sim_ms);
     lv_timer_handler();
     record_frame();
     // Silence wherever no game made sound, so audio and video stay in step.
@@ -849,6 +861,24 @@ static int run_script(const char *script) {
       uint32_t ms = c2 == std::string::npos ? 1000 : (uint32_t)atoi(step.c_str() + c2 + 1);
       advance(ms, b);
       advance(100, 0);
+    } else if (step.rfind("type:", 0) == 0) {  // on the USB keyboard, with its layout
+      for (char c : step.substr(5))
+        for (int k = 0; k < 3 * 256; k++) {
+          const uint8_t mods[] = {0, 0x02, 0x40}, m = mods[k / 256];
+          if (rm_keyboard_char((uint8_t)k, m, rm_settings_get("input.keyboard")) != c) continue;
+          g_script_keys = {m, {(uint8_t)k}};
+          advance(120, 0);
+          g_script_keys = {};
+          advance(120, 0);
+          break;
+        }
+    } else if (step.rfind("key:", 0) == 0) {  // key:<usage>[:<modifiers>], hex
+      size_t c2 = step.find(':', 4);
+      g_script_keys = {(uint8_t)(c2 == std::string::npos ? 0 : strtol(step.c_str() + c2 + 1, nullptr, 16)),
+                       {(uint8_t)strtol(step.c_str() + 4, nullptr, 16)}};
+      advance(120, 0);
+      g_script_keys = {};
+      advance(120, 0);
     } else if (uint32_t b = button(step)) {
       advance(30, b);
       advance(150, 0);
