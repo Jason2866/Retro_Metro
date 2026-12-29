@@ -414,6 +414,16 @@ static std::atomic<uint32_t> g_gt_skips{0};     // frames dropped because the pr
 static std::atomic<uint32_t> g_gt_run_us{0}, g_gt_delay_us{0};
 static bool g_wait_release;  // after the hotkey or quitting: ignore buttons until all are up
 
+// The PPA scales in steps of 1/16, rounded down, so a picture can be smaller than
+// its block, at the block's start. Moves the start to have it in the middle. The
+// block still ends where it did, and is still large enough for the same step.
+static void center_in_block(uint16_t* pos, uint16_t* size, uint16_t src) {
+	uint32_t picture = (src * ((uint32_t)*size * 16 / src) + 15) / 16;
+	uint16_t shift = (uint16_t)((*size - picture) / 2);
+	*pos += shift;
+	*size -= shift;
+}
+
 // A frame onto the screen: scaled (and turned, on the Pi display) onto the
 // back buffer, then swapped in at the panel's next frame.
 static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* r, bool refit) {
@@ -421,14 +431,22 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 	uint16_t* fb = hal_display_back_buffer();
 	if (refit) g_s.clear = 2;  // both framebuffers
 	if (g_s.clear) {  // the borders: the bezel, or black
+		// The bezel goes where the launcher's picture does, which can leave an edge.
+		if (!g_s.has_bezel || g_panel_scaled) hal_blit_fill(fb, 0, 0, g_disp_w, g_disp_h, 0);
 		if (g_s.has_bezel)
-			hal_blit_rgb565(g_s.screen, RM_SCREEN_W, RM_SCREEN_H, 0, 0, RM_SCREEN_W, RM_SCREEN_H, fb, 0, 0, g_disp_w,
-			                g_disp_h);
-		else hal_blit_fill(fb, 0, 0, g_disp_w, g_disp_h, 0);
+			hal_blit_rgb565(g_s.screen, RM_SCREEN_W, RM_SCREEN_H, 0, 0, RM_SCREEN_W, RM_SCREEN_H, fb, g_ui_dx, g_ui_dy,
+			                g_ui_dw, g_ui_dh);
 		g_s.clear--;
 	}
 	uint16_t dst_x = r->dst_x, dst_y = r->dst_y, dst_w = r->dst_w, dst_h = r->dst_h;
-	if (g_panel_scaled) {
+	if (g_panel_scaled && g_s.has_bezel) {  // into the bezel's window
+		dst_x = (uint16_t)(g_ui_dx + (uint32_t)dst_x * g_ui_dw / RM_SCREEN_W);
+		dst_y = (uint16_t)(g_ui_dy + (uint32_t)dst_y * g_ui_dh / RM_SCREEN_H);
+		dst_w = (uint16_t)((uint32_t)dst_w * g_ui_dw / RM_SCREEN_W);
+		dst_h = (uint16_t)((uint32_t)dst_h * g_ui_dh / RM_SCREEN_H);
+		center_in_block(&dst_x, &dst_w, r->src_w);
+		center_in_block(&dst_y, &dst_h, r->src_h);
+	} else if (g_panel_scaled) {
 		dst_x = (uint16_t)((uint32_t)dst_x * g_disp_w / RM_SCREEN_W);
 		dst_y = (uint16_t)((uint32_t)dst_y * g_disp_h / RM_SCREEN_H);
 		dst_w = (uint16_t)((uint32_t)dst_w * g_disp_w / RM_SCREEN_W);
