@@ -18,6 +18,7 @@
 #include <freertos/semphr.h>
 #include <freertos/task.h>
 #include <nvs_flash.h>
+#include <algorithm>
 #include <atomic>
 #if __has_include("freertos/idf_additions.h")
 #include "freertos/idf_additions.h"
@@ -459,11 +460,14 @@ static void panel_rect(const rm_video_rect_t* r, bool bits, uint16_t* x, uint16_
 		dst_y = (uint16_t)((uint32_t)dst_y * g_disp_h / RM_SCREEN_H);
 		dst_w = (uint16_t)((uint32_t)dst_w * g_disp_w / RM_SCREEN_W);
 		dst_h = (uint16_t)((uint32_t)dst_h * g_disp_h / RM_SCREEN_H);
-		// A large picture at 1x ("Pixel perfect") would lose pixels here, though
-		// the panel has room for all of them.
-		if (dst_w < r->src_w && dst_h < r->src_h && r->src_w <= g_disp_w && r->src_h <= g_disp_h) {
-			dst_w = r->src_w;
-			dst_h = r->src_h;
+		// "Pixel perfect" isn't after that: the largest whole multiple for this
+		// panel instead. Pixels of half the usual width (640x200, 512x224) get
+		// twice as many rows, or the picture would be flat.
+		const uint16_t rows = r->src_w >= 2 * r->src_h ? 2 : 1;
+		const uint16_t k = std::min(g_disp_w / r->src_w, g_disp_h / (r->src_h * rows));
+		if (r->whole && k) {
+			dst_w = (uint16_t)(r->src_w * k);
+			dst_h = (uint16_t)(r->src_h * rows * k);
 			dst_x = (uint16_t)((g_disp_w - dst_w) / 2);
 			dst_y = (uint16_t)((g_disp_h - dst_h) / 2);
 		}
@@ -561,12 +565,13 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 // frames were shown. Now the game copies its frame into a staging buffer
 // (~0.3 ms) and hands it to this task on core 0, which blits and swaps
 // while the game emulates the next frame. A frame that comes while the last
-// one is still being blitted goes to a second buffer and is presented right
-// after it; a newer one takes its place there. (Skipped instead, this task
-// would then idle until the next frame, and a system faster than the panel, the
-// monochrome Atari ST with 71 frames/s, showed only every other one.) The game
-// waits for g_pmutex at most, which is never held during a blit. Without memory
-// for the second buffer, such frames are skipped.
+// one is still being blitted is skipped; the game never waits.
+//
+// Not so for the Atari ST: this task would idle until the next frame, and in
+// monochrome, faster than the panel with 71 frames/s, only every other one was
+// shown. There such a frame goes to a second buffer and is presented right after
+// the last one; a newer one takes its place there. The game waits for g_pmutex at
+// most, which is never held during a blit.
 static uint16_t* g_stage;          // the frame being presented
 static uint16_t* g_stage_next;     // the frame waiting, if g_pwaiting
 static bool g_pwaiting;            // g_pmutex guards it, g_pbusy, g_job_next and the buffers' swap
@@ -629,19 +634,24 @@ static void present_idle() {
 static void hand_over(const uint16_t* frame, size_t bytes, const rm_video_format_t* fmt, const rm_video_rect_t* r,
                       bool refit, bool bits) {
 	if (refit) g_pending_refit = true;
-	xSemaphoreTake(g_pmutex, portMAX_DELAY);
-	if (g_pbusy) {  // still on the last one: this frame is next, or skipped
-		if (g_pwaiting || !g_stage_next) g_gt_skips.fetch_add(1, std::memory_order_relaxed);
-		if (g_stage_next) {
+	if (g_pbusy && !g_stage_next) {  // still on the last one: skip this frame
+		g_gt_skips.fetch_add(1, std::memory_order_relaxed);
+		return;
+	}
+	if (g_stage_next) {
+		xSemaphoreTake(g_pmutex, portMAX_DELAY);
+		const bool busy = g_pbusy;
+		if (busy) {  // this frame is next
+			if (g_pwaiting) g_gt_skips.fetch_add(1, std::memory_order_relaxed);
 			memcpy(g_stage_next, frame, bytes);
 			g_job_next = {*fmt, *r, g_pending_refit || (g_pwaiting && g_job_next.refit), bits};
 			g_pending_refit = false;
 			g_pwaiting = true;
 		}
 		xSemaphoreGive(g_pmutex);
-		return;
+		if (busy) return;
 	}
-	xSemaphoreGive(g_pmutex);  // the presenter is idle until g_psem
+	// The presenter is idle until g_psem
 	memcpy(g_stage, frame, bytes);
 	g_job.fmt = *fmt;
 	g_job.rect = *r;
@@ -831,9 +841,10 @@ static bool game_start_now(const rm_system_t* sys, const rm_entry_t* entry, char
 	g_stage = (uint16_t*)rm_arena_alloc(STAGE_CAP);
 	g_stage_arena = g_stage;
 	if (!g_stage) g_stage = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
-	g_stage_next = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
-	if (rm_game_machine()->frame_1bit)
+	if (rm_game_machine()->frame_1bit) {  // only there: the GBA needs all its time and gains nothing from it
+		g_stage_next = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
 		for (Shown1bit& s : g_shown_1bit) s.bits = (uint16_t*)heap_caps_malloc(STAGE_CAP / 16, MALLOC_CAP_SPIRAM);
+	}
 	g_pwaiting = false;
 	g_pbusy = false;
 	g_pending_refit = false;

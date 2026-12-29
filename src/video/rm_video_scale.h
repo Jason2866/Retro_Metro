@@ -46,6 +46,7 @@ typedef struct {
 typedef struct {
 	uint16_t src_x, src_y, src_w, src_h;  // part of the frame shown
 	uint16_t dst_x, dst_y, dst_w, dst_h;  // where it lands on the screen
+	uint8_t whole;                        // RM_ASPECT_PIXEL_PERFECT: for a panel of another size than the screen
 } rm_video_rect_t;
 
 // Fits `fmt` into a screen of `screen_w` x `screen_h`.

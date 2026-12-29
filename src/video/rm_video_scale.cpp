@@ -57,6 +57,7 @@ void rm_video_fit(const rm_video_format_t* fmt, rm_aspect_mode_t mode, bool crop
 	out->src_y = (uint16_t)ct;
 	out->src_w = (uint16_t)sw;
 	out->src_h = (uint16_t)sh;
+	out->whole = mode == RM_ASPECT_PIXEL_PERFECT;
 
 	int32_t dw, dh;
 	switch (mode) {
