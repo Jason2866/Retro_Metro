@@ -22,11 +22,18 @@
 
 #define FIRST_LINE 63  // of the picture
 #define PICTURE_LINES 200
+#define FRAME_SIZE (640 * 400 * sizeof(uint16_t))
 #define LEFT 56           // cycle in the line where the picture begins, and where it ends
 #define RIGHT 376
 #define TIMER_B_AFTER 24  // cycles after the end of the line's picture that timer B counts it
 #define KEYBOARD_BYTE 10240  // cycles to send one, at 7812.5 baud
 #define NEVER INT64_MAX
+
+// The monochrome monitor's picture, 640x400
+#define MONO_FIRST_LINE 34
+#define MONO_PICTURE_LINES 400
+#define MONO_PICTURE_CYCLES 160  // of a line, from its beginning
+#define MONO_LINE_BYTES 80
 
 enum {  // MFP interrupt channels
 	MFP_ACIA = 6,
@@ -88,14 +95,14 @@ typedef struct {
 	uint32_t dma_at;
 	uint8_t dma_fifo[16], dma_fill;
 	uint16_t dma_bytes;  // of the current 512
-	uint8_t fdc_cmd, fdc_status, fdc_track, fdc_sector, fdc_data, head_track;
+	uint8_t fdc_cmd, fdc_status, fdc_track, fdc_sector, fdc_data, head_track;  // the head of drive A
 	bool fdc_irq, fdc_type1, dma_error;
 	int64_t fdc_next, motor_off;
 	int fdc_step;       // what the command does next
 	int fdc_found;      // the sector it reads, in the track's list
 	int fdc_at;         // how much of it has been read
 	int8_t fdc_dir;
-	int64_t disk_from;  // when the disk last put in is there
+	int64_t disk_from;  // when the disk last put in is there: drive A
 	uint32_t random;
 
 	// YM2149
@@ -111,7 +118,8 @@ typedef struct {
 } st_t;
 
 static st_t g;
-static st_disk_t* g_disk;
+static st_more_t g_more;  // the rest of the state, which older save states lack
+static st_disk_t* g_disk[2];  // in drives A and B
 static uint32_t g_rate;
 static uint16_t* g_frame;
 static uint16_t g_w = 320;
@@ -163,7 +171,7 @@ static bool acia_irq(void) {
 }
 
 static uint8_t gpip(void) {
-	uint8_t in = 0xff;  // bit 7: a color monitor
+	uint8_t in = g_more.mono ? 0x7f : 0xff;  // bit 7: a color monitor
 	if (g.fdc_irq) in &= (uint8_t)~0x20;
 	if (acia_irq()) in &= (uint8_t)~0x10;
 	in &= (uint8_t)~0x01;  // printer: not busy
@@ -498,16 +506,33 @@ void st_mouse(int dx, int dy, bool left, bool right) {
 #define MS (ST_CLOCK / 1000)
 #define FAST_SECTOR 20000  // plain images don't turn: reading them takes a tenth of the time
 
-static bool drive_a(void) {
-	return !(g.psg[14] & 2) && g_disk && g.now >= g.disk_from;
+static bool selected(void) {
+	return (g.psg[14] & 6) != 6;
+}
+
+// The drive that is selected: 0 is A, also if none is, 1 is B
+static int drive(void) {
+	return (g.psg[14] & 6) == 2;
+}
+
+static uint8_t* head(void) {
+	return drive() ? &g_more.head_b : &g.head_track;
+}
+
+static int64_t disk_from(void) {
+	return drive() ? g_more.disk_from_b : g.disk_from;
+}
+
+static bool disk_ready(void) {
+	return selected() && g_disk[drive()] && g.now >= disk_from();
 }
 
 static const st_track_t* head_track(void) {
-	return &g_disk->track[g.head_track * 2 + (g.psg[14] & 1 ? 0 : 1)];
+	return &g_disk[drive()]->track[*head() * 2 + (g.psg[14] & 1 ? 0 : 1)];
 }
 
 static bool turns(void) {
-	return g_disk && !g_disk->spt;
+	return g_disk[drive()] && !g_disk[drive()]->spt;
 }
 
 // Whether a sector comes only when the disk has turned to it. Games that read
@@ -568,7 +593,7 @@ static int until(const st_track_t* t, int at) {
 // The next sector header; number < 0: any, else with this number and the
 // track register's track. -1: there is none.
 static int next_sector(int number, int* wait) {
-	if (!drive_a()) return -1;
+	if (!disk_ready()) return -1;
 	const st_track_t* t = head_track();
 	int best = -1;
 	for (int i = 0; i < t->count; i++) {
@@ -639,7 +664,7 @@ static void fdc_due(void) {
 		if (i < 0 || head_track()->sector[i].id[0] != g.fdc_track) return fdc_give_up();
 		return fdc_finish(0);
 	}
-	if (!drive_a()) return fdc_give_up();
+	if (!disk_ready()) return fdc_give_up();
 	const st_track_t* t = head_track();
 	switch (c & 0xf0) {
 		case 0x80:
@@ -662,7 +687,7 @@ static void fdc_due(void) {
 			// Another one if the program has changed the side meanwhile
 			if (!s->data || g.fdc_at >= st_sector_size(s)) return fdc_give_up();
 			if (c & 0x20) {
-				st_disk_write(g_disk);
+				st_disk_write(g_disk[drive()]);
 				dma_from_ram(s->data, st_sector_size(s));
 			} else if (sectors_turn(t)) {
 				// Piece by piece: copy protections measure how fast the data comes
@@ -734,7 +759,7 @@ static void fdc_command(uint8_t c) {
 	g.fdc_step = 0;
 	int64_t time = 0;
 	if (g.fdc_type1) {
-		const int from = g.head_track;
+		const int from = *head();
 		int to = from;
 		switch (c & 0xe0) {
 			case 0x00:
@@ -746,9 +771,9 @@ static void fdc_command(uint8_t c) {
 			default: to = from + (g.fdc_dir = -1); break;
 		}
 		if ((c & 0xe0) && (c & 0x10)) g.fdc_track = (uint8_t)(g.fdc_track + g.fdc_dir);
-		g.head_track = (uint8_t)(to < 0 ? 0 : to >= ST_DISK_TRACKS ? ST_DISK_TRACKS - 1 : to);
+		*head() = (uint8_t)(to < 0 ? 0 : to >= ST_DISK_TRACKS ? ST_DISK_TRACKS - 1 : to);
 		static const uint8_t RATE[4] = {6, 12, 2, 3};
-		const int steps = abs(g.head_track - from);
+		const int steps = abs(*head() - from);
 		time = turns() ? (int64_t)(steps * RATE[c & 3] + (c & 4 ? 15 : 0)) * MS + 1000 : 4000 + 2000 * steps;
 	} else if (turns()) {
 		time = c & 4 ? 15 * MS : 200;
@@ -766,23 +791,23 @@ static uint8_t fdc_status(void) {
 	if (t < g.motor_off) s |= 0x80;
 	if (g.fdc_type1) {
 		s |= 0x20;
-		if (!(g.psg[14] & 2) && !g.head_track) s |= 0x04;
+		if (selected() && !*head()) s |= 0x04;
 		if (t < g.motor_off && t % TURN < 4 * MS) s |= 0x02;  // the index hole
 		// While a disk is changed the slot is covered, which looks like write
 		// protection. This is how TOS notices.
-		if (!(g.psg[14] & 2) && t < g.disk_from) s |= 0x40;
+		if (selected() && t < disk_from()) s |= 0x40;
 	}
 	return s;
 }
 
-void st_change_disk(st_disk_t* d) {
-	g_disk = d;
+void st_change_disk(int to, st_disk_t* d) {
+	g_disk[to] = d;
 }
 
-void st_insert(st_disk_t* d) {
-	g_disk = d;
-	g.disk_from = g.now + ST_CLOCK / 2;
-	if (g.fdc_next != NEVER && !g.fdc_type1) fdc_give_up();
+void st_insert(int to, st_disk_t* d) {
+	g_disk[to] = d;
+	*(to ? &g_more.disk_from_b : &g.disk_from) = g.now + ST_CLOCK / 2;
+	if (to == drive() && g.fdc_next != NEVER && !g.fdc_type1) fdc_give_up();
 }
 
 static uint16_t dma_read_data(void) {
@@ -988,6 +1013,13 @@ static int64_t access_time(void) {
 }
 
 static uint32_t video_counter(void) {
+	if (g_more.mono) {
+		const int line = g.line - MONO_FIRST_LINE;
+		if (line < 0) return g.video_at;
+		if (line >= MONO_PICTURE_LINES) return g.video_at + MONO_PICTURE_LINES * MONO_LINE_BYTES;
+		const int64_t in = access_time() - g.line_start;
+		return g.video_at + (uint32_t)(line * MONO_LINE_BYTES + (in < MONO_PICTURE_CYCLES ? (int)in / 4 * 2 : MONO_LINE_BYTES));
+	}
 	video_until(access_time());
 	const int seen = g.video_cycle - 8;  // it is a little late
 	if (!g.video_on || g.video_from < 0 || seen <= g.video_from) return g.video_at;
@@ -1260,6 +1292,7 @@ static void video_line_end(void) {
 // Makes the picture up to a time, with the registers as they are. What is
 // changed at a cycle counts at that cycle.
 static void video_until(int64_t t) {
+	if (g_more.mono) return;  // draw_mono()
 	static const int16_t STEPS[] = {4, 52, LEFT, 164, 372, RIGHT, 464, 504};
 	while (true) {
 		const int64_t left = t - g.video_line_start;
@@ -1271,6 +1304,25 @@ static void video_until(int64_t t) {
 		draw_until(to);
 		if (to < ST_LINE_CYCLES) return;
 		video_line_end();
+	}
+}
+
+// The monochrome monitor's picture, whole, as the memory is when its last line
+// has been shown. There is nothing to change in the middle of it but the memory.
+static void draw_mono(void) {
+	const uint32_t at = g.video_at & 0x3ffffe;
+	if (at + MONO_PICTURE_LINES * MONO_LINE_BYTES > st_ram_size) {
+		memset(g_frame, 0, FRAME_SIZE);
+		return;
+	}
+	// Color 0's lowest bit: whether a 0 is white. Pairs of pixels, the left one's bit is the high one
+	const uint32_t zero = g.palette[0] & 1 ? 0xffff : 0, one = zero ^ 0xffff;
+	const uint32_t pairs[4] = {zero << 16 | zero, one << 16 | zero, zero << 16 | one, one << 16 | one};
+	uint32_t* out = (uint32_t*)g_frame;
+	const uint16_t* p = st_ram + (at >> 1);
+	for (int i = 0; i < MONO_PICTURE_LINES * MONO_LINE_BYTES / 2; i++) {
+		const uint32_t w = p[i];
+		for (int s = 14; s >= 0; s -= 2) *out++ = pairs[w >> s & 3];
 	}
 }
 
@@ -1296,13 +1348,34 @@ static void run_until(int64_t end) {
 	}
 }
 
+static void run_mono_frame(void) {
+	g.video_at = g.video_base;
+	for (g.line = 0; g.line < MONO_LINES; g.line++) {
+		if (g.line) {
+			g.hbl = true;
+		} else {
+			run_until(g.line_start + 64);
+			g.vbl = true;
+		}
+		if (g.line >= MONO_FIRST_LINE && g.line < MONO_FIRST_LINE + MONO_PICTURE_LINES) {
+			run_until(g.line_start + MONO_PICTURE_CYCLES + TIMER_B_AFTER);
+			timer_b_event();
+		}
+		run_until(g.line_start + MONO_LINE_CYCLES);
+		g.line_start += MONO_LINE_CYCLES;
+		if (g.line == MONO_FIRST_LINE + MONO_PICTURE_LINES - 1 && g_draw) draw_mono();
+	}
+	psg_until(g.line_start);
+}
+
 void st_run_frame(bool draw) {
 	g_audio_n = 0;
 	g_draw = draw;
+	if (g_more.mono) return run_mono_frame();
 	const uint16_t w = g.res == 1 ? 640 : 320;
 	if (w != g_w) {
 		g_w = w;
-		memset(g_frame, 0, 640 * PICTURE_LINES * sizeof(uint16_t));
+		memset(g_frame, 0, FRAME_SIZE);
 	}
 	// A program that stays at 60 Hz has its picture higher up; one that only
 	// opens the top border is at 50 Hz again soon.
@@ -1331,8 +1404,8 @@ void st_run_frame(bool draw) {
 }
 
 const uint16_t* st_frame(uint16_t* w, uint16_t* h) {
-	*w = g_w;
-	*h = PICTURE_LINES;
+	*w = g_more.mono ? 640 : g_w;
+	*h = g_more.mono ? MONO_PICTURE_LINES : PICTURE_LINES;
 	return g_frame;
 }
 
@@ -1368,6 +1441,8 @@ static void poke32(uint32_t a, uint32_t v) {
 
 void st_reset(void) {
 	memset(&g, 0, sizeof(g));
+	g_more.head_b = 0;
+	g_more.disk_from_b = 0;
 	st_reset_devices();
 	keyboard_reset();
 	g.noise = 1;
@@ -1376,7 +1451,7 @@ void st_reset(void) {
 	g.video_from = g.video_to = -1;
 	g.video_drawn = LEFT;
 	memset(st_ram, 0, st_ram_size);
-	memset(g_frame, 0, 640 * PICTURE_LINES * sizeof(uint16_t));
+	memset(g_frame, 0, FRAME_SIZE);
 	g_audio_n = 0;
 	for (int i = 0; i < 4; i++) st_ram[i] = st_rom[i];
 	// What TOS leaves after it has measured the memory, so that it doesn't. The
@@ -1413,12 +1488,18 @@ bool st_change_tos(const uint8_t* tos, size_t size) {
 	return true;
 }
 
+void st_set_monitor(bool mono) {
+	g_more.mono = mono;
+	st_reset();
+}
+
 bool st_start(const st_config_t* c) {
 	st_stop();
+	g_more.mono = c->mono;
 	if (!set_tos(c->tos, c->tos_size)) return false;
 	st_ram_size = c->ram_size;
 	st_ram = malloc(st_ram_size);
-	g_frame = malloc(640 * PICTURE_LINES * sizeof(uint16_t));
+	g_frame = malloc(FRAME_SIZE);
 	if (!st_ram || !g_frame || !st_cpu_init()) return st_stop(), false;
 	g_rate = c->sample_rate;
 	make_pairs();
@@ -1439,7 +1520,17 @@ void st_stop(void) {
 	free(g_frame);
 	st_ram = st_rom = g_frame = NULL;
 	st_ram_size = st_rom_size = 0;
-	g_disk = NULL;
+	g_disk[0] = g_disk[1] = NULL;
+}
+
+st_more_t st_more(void) {
+	return g_more;
+}
+
+void st_set_more(const st_more_t* m) {
+	if (m->mono != g_more.mono) memset(g_frame, 0, FRAME_SIZE);
+	g_more = *m;
+	if (g_more.head_b >= ST_DISK_TRACKS) g_more.head_b = 0;
 }
 
 bool st_state(st_io_t io, void* ctx, bool load) {

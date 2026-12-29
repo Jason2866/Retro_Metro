@@ -474,7 +474,7 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 // one is still being blitted is skipped; the game never waits. One staging
 // buffer does: it's only written when this task is idle.
 static uint16_t* g_stage;          // the frame being presented
-static const size_t STAGE_CAP = 512 * 480 * 2;  // the largest frame (SNES hi-res, interlaced)
+static const size_t STAGE_CAP = 640 * 400 * 2;  // the largest frame (Atari ST, monochrome)
 static bool g_stage_from_arena;
 static std::atomic<bool> g_pbusy{false};  // a frame handed over and not yet on screen
 static std::atomic<bool> g_pending_refit{false};  // a refit asked for while a frame was skipped

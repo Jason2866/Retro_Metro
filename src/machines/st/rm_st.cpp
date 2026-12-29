@@ -40,7 +40,8 @@ struct Disk {
 	st_disk_t disk;
 };
 std::vector<Disk> g_disks;
-uint32_t g_in;  // the one in the drive
+uint32_t g_in, g_in_b;  // the ones in drives A and B; g_in_b is NO_DISK if there is only one
+const uint32_t NO_DISK = 0xffffffff;
 std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one whole report
 int g_layout;                 // the USB keyboard's ("input.keyboard")
 uint8_t g_keys[16];           // held, a bit for each scancode
@@ -53,6 +54,7 @@ struct Tos {
 std::vector<Tos> g_toses;
 std::vector<const char*> g_tos_names;  // for the menu: "game.st_tos"
 size_t g_tos;                          // the one that runs
+bool g_mono;                           // the monitor: "game.st_monitor"
 std::string g_bios, g_choice_file;     // the folder; where the game's choice is kept ("" if nowhere)
 uint16_t g_spt, g_sides;
 rm_video_format_t g_format = {320, 200, 4, 3, 0, 0, 0, 0};
@@ -220,16 +222,39 @@ void stop() {
 	g_running = false;
 }
 
+// ---- Drives ----------------------------------------------------------------------------
+
+// The disk for drive B while a disk is in A: the next one, or none
+uint32_t other_disk(uint32_t in) {
+	return g_disks.size() > 1 ? (in + 1) % (uint32_t)g_disks.size() : NO_DISK;
+}
+
+st_disk_t* disk_b() {
+	return g_in_b == NO_DISK ? nullptr : &g_disks[g_in_b].disk;
+}
+
+// Puts the next disk into drive A. If that is in B, they change places.
+void next_disk() {
+	const uint32_t before = g_in;
+	g_in = (g_in + 1) % (uint32_t)g_disks.size();
+	st_insert(0, &g_disks[g_in].disk);
+	if (g_in == g_in_b) {
+		g_in_b = before;
+		st_insert(1, disk_b());
+	}
+	printf("st: disk %u of %u, %s\n", (unsigned)g_in + 1, (unsigned)g_disks.size(), g_disks[g_in].file.name);
+}
+
 // ---- TOS versions ----------------------------------------------------------------------
 
-const char TOS_SETTING[] = "game.st_tos";
+const char TOS_SETTING[] = "game.st_tos", MONITOR_SETTING[] = "game.st_monitor";
 const char* const COUNTRIES[] = {"US",      "German",  "French", "UK",     "Spanish", "Italian",      "Swedish",     "Swiss French",
                                  "Swiss German", "Turkish", "Finnish", "Norwegian", "Danish", "Saudi", "Dutch", "Czech", "Hungarian"};
 
 // Names a file from its header. False: it isn't a TOS for this computer.
 bool identify(const std::string& path, Tos* t) {
 	struct stat st;
-	if (stat(path.c_str(), &st) || st.st_size < 0x20000 - 1 || st.st_size > 0x100000) return false;
+	if (stat(path.c_str(), &st) || st.st_size < 0x20000 || st.st_size > 0x100000) return false;
 	uint8_t h[0x30];
 	FILE* f = fopen(path.c_str(), "rb");
 	if (!f) return false;
@@ -282,25 +307,43 @@ void find_toses() {
 	rm_settings_set_choices(TOS_SETTING, g_tos_names.data());
 }
 
-// The player's choice for this game, by name: a file may be renamed. Else the first.
-size_t chosen_tos() {
-	char name[128] = "";
+extern rm_machine_t g_machine;
+
+void monitor_is(bool mono) {
+	g_mono = mono;
+	g_machine.fps = mono ? MONO_FPS : ST_FPS;  // the game loop reads it after a start and after the menu
+	rm_settings_set(MONITOR_SETTING, mono);
+}
+
+std::string read_line(FILE* f) {
+	std::string s;
+	for (int c; (c = fgetc(f)) != EOF && c != '\n';)
+		if (c != '\r') s += (char)c;
+	return s;
+}
+
+// The player's choices for this game: the TOS by name, since a file may be
+// renamed, else the first; and the monitor, in a second line.
+size_t read_choices() {
+	std::string name;
+	bool mono = false;
 	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
-		if (!fgets(name, sizeof(name), f)) name[0] = 0;
+		name = read_line(f);
+		mono = read_line(f) == "monochrome";
 		fclose(f);
-		name[strcspn(name, "\r\n")] = 0;
 	}
+	monitor_is(mono);
 	for (size_t i = 0; i < g_toses.size(); i++)
 		if (g_toses[i].name == name) return i;
 	return 0;
 }
 
-void keep_choice() {
+void keep_choices() {
 	if (g_choice_file.empty()) return;
 	for (size_t i = 1; (i = g_choice_file.find('/', i)) != std::string::npos; i++)
 		mkdir(g_choice_file.substr(0, i).c_str(), 0755);
 	if (FILE* f = fopen(g_choice_file.c_str(), "w")) {
-		fprintf(f, "%s\n", g_toses[g_tos].name.c_str());
+		fprintf(f, "%s\n%s\n", g_toses[g_tos].name.c_str(), g_mono ? "monochrome" : "color");
 		fclose(f);
 	}
 }
@@ -313,21 +356,33 @@ void restart_controls() {
 	g_joystick = g_by_hand = false;
 	g_disagree = 0;
 	g_notice = 0;
+	memset(g_keys, 0, sizeof(g_keys));  // the computer has forgotten them, too
 }
 
-// After the menu: starts the computer again if another TOS was chosen there.
+// After the menu: starts the computer again if another TOS or monitor was chosen there.
 void configure(const char*) {
 	g_layout = rm_settings_get("input.keyboard");
+	if (!g_running) return;
 	const size_t want = (size_t)rm_settings_get(TOS_SETTING);
-	if (!g_running || want == g_tos) return;
-	rm_rom_t tos = {};
-	if (read_tos(want, &tos) && st_change_tos(tos.data, tos.size)) {
-		g_tos = want;
-		restart_controls();
-		keep_choice();
+	const bool mono = rm_settings_get(MONITOR_SETTING) != 0;
+	bool changed = false;
+	if (want != g_tos) {
+		rm_rom_t tos = {};
+		if (read_tos(want, &tos) && st_change_tos(tos.data, tos.size)) {
+			g_tos = want;
+			changed = true;
+		}
+		rm_rom_free(&tos);
+		rm_settings_set(TOS_SETTING, (int)g_tos);
 	}
-	rm_rom_free(&tos);
-	rm_settings_set(TOS_SETTING, (int)g_tos);
+	if (mono != g_mono) {
+		st_set_monitor(mono);
+		monitor_is(mono);
+		changed = true;
+	}
+	if (!changed) return;
+	restart_controls();
+	keep_choices();
 }
 
 bool start_file(const char* path, uint32_t rate, const char* save, char* err, size_t cap) {
@@ -345,7 +400,7 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 	if (save) g_choice_file = g_choice_file.substr(0, g_choice_file.rfind('.')) + ".tos";
 	find_toses();
 	rm_rom_t tos = {};
-	g_tos = chosen_tos();
+	g_tos = read_choices();
 	if (!read_tos(g_tos, &tos)) read_tos(g_tos = 0, &tos);
 	if (!tos.data) {
 		snprintf(err, cap, "Needs the Atari's TOS on the card, in /bios: TOS 1.04 UK, or EmuTOS (etos192uk.img)");
@@ -353,7 +408,7 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 		return false;
 	}
 	rm_settings_set(TOS_SETTING, (int)g_tos);
-	const st_config_t c = {tos.data, tos.size, RAM, rate};
+	const st_config_t c = {tos.data, tos.size, RAM, rate, g_mono};
 	const bool ok = st_start(&c);
 	rm_rom_free(&tos);
 	if (!ok) {
@@ -361,10 +416,11 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 		stop();
 		return false;
 	}
-	st_insert(&g_disks[g_in = 0].disk);
+	st_insert(0, &g_disks[g_in = 0].disk);
+	g_in_b = other_disk(g_in);
+	st_insert(1, disk_b());
 	g_buttons = g_before = 0;
 	g_select = g_escape = 0;
-	memset(g_keys, 0, sizeof(g_keys));
 	g_speed = 0;
 	g_f11 = false;
 	restart_controls();
@@ -448,9 +504,10 @@ void draw_notice() {
 	const char* const text = g_joystick ? "JOYSTICK" : "MOUSE";
 	uint16_t w, h;
 	uint16_t* const frame = const_cast<uint16_t*>(st_frame(&w, &h));  // drawn anew each time
-	const int wide = w / 320, width = (int)strlen(text) * 6 + 5, height = 13, left = (320 - width) / 2, top = 6;
-	for (int y = 0; y < height; y++) {
-		uint16_t* out = frame + (top + y) * w + left * wide;
+	const int wide = w / 320, tall = h / 200, width = (int)strlen(text) * 6 + 5, height = 13, left = (320 - width) / 2, top = 6;
+	for (int line = 0; line < height * tall; line++) {
+		const int y = line / tall;
+		uint16_t* out = frame + (top * tall + line) * w + left * wide;
 		for (int x = 0; x < width; x++) {
 			const int at = x - 3, row = y - 3;
 			bool ink = false;
@@ -495,9 +552,7 @@ void controls() {
 		use_joystick(!g_joystick);
 	}
 	if ((changed & b & RM_BTN_L) && g_disks.size() > 1) {
-		g_in = (g_in + 1) % g_disks.size();
-		st_insert(&g_disks[g_in].disk);
-		printf("st: disk %u of %u, %s\n", (unsigned)g_in + 1, (unsigned)g_disks.size(), g_disks[g_in].file.name);
+		next_disk();
 	}
 	if (g_joystick) {
 		uint8_t j = 0;
@@ -510,7 +565,7 @@ void controls() {
 	} else {
 		const int x = !!(b & RM_BTN_RIGHT) - !!(b & RM_BTN_LEFT), y = !!(b & RM_BTN_DOWN) - !!(b & RM_BTN_UP);
 		g_speed = x || y ? g_speed + 1 : 0;  // faster the longer it is held
-		const int step = g_speed < 8 ? 1 : g_speed < 20 ? 2 : 4;
+		const int step = (g_speed < 8 ? 1 : g_speed < 20 ? 2 : 4) * (g_mono ? 2 : 1);  // the same way on the screen
 		st_mouse(x * step, y * step, b & RM_BTN_A, b & RM_BTN_B);
 	}
 	static const struct {
@@ -524,8 +579,9 @@ void controls() {
 
 const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '4'};
 
-// At the end, so that older states, which lack it, still load: the keys that are held
-const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'};
+// At the end, so that older states, which lack them, still load: the keys that
+// are held, then drive B and the monitor
+const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'}, MORE[4] = {'M', 'O', 'R', 'E'};
 
 bool put(void* f, void* data, size_t n) {
 	return fwrite(data, 1, n, (FILE*)f) == n;
@@ -550,6 +606,9 @@ bool state_save(const char* path) {
 	}
 	memcpy(magic, KEYS_HELD, 4);
 	ok = ok && put(f, magic, 4) && put(f, g_keys, sizeof(g_keys));
+	memcpy(magic, MORE, 4);
+	st_more_t more = st_more();
+	ok = ok && put(f, magic, 4) && put(f, &g_in_b, sizeof(g_in_b)) && put(f, &more, sizeof(more));
 	ok = fclose(f) == 0 && ok;
 	if (!ok) return remove(tmp.c_str()), false;
 	remove(path);  // FAT's rename won't overwrite
@@ -608,14 +667,29 @@ bool state_load(const char* path) {
 	ok = ok && read_disks(f, &saved);
 	uint8_t keys[sizeof(g_keys)];
 	const bool has_keys = ok && get(f, magic, 4) && !memcmp(magic, KEYS_HELD, 4) && get(f, keys, sizeof(keys));
+	st_more_t more = {};  // an older state: a color monitor
+	uint32_t in_b = 0;
+	const bool has_more = has_keys && get(f, magic, 4) && !memcmp(magic, MORE, 4) && get(f, &in_b, sizeof(in_b)) &&
+	                      get(f, &more, sizeof(more)) && (in_b < g_disks.size() ? in_b != in : in_b == NO_DISK);
+	if (!has_more) {
+		more = {};
+		in_b = other_disk(in);
+	}
 	if (ok) {
 		ok = !fseek(f, machine, SEEK_SET) && st_state(get, f, true);
-		if (!ok) st_reset();  // half of a state is none
+		if (!ok) {  // half of a state is none
+			st_reset();
+			restart_controls();
+		}
 	}
 	fclose(f);
 	if (!ok) return false;
 	for (size_t i = 0; i < g_disks.size(); i++) put_back(&g_disks[i], saved.data[i]);
-	st_change_disk(&g_disks[g_in = in].disk);
+	st_change_disk(0, &g_disks[g_in = in].disk);
+	g_in_b = in_b;
+	st_change_disk(1, disk_b());
+	st_set_more(&more);
+	monitor_is(more.mono);
 	if (has_keys) memcpy(g_keys, keys, sizeof(g_keys));  // the ones let go since are released
 	g_joystick = stick & 1;
 	g_by_hand = stick >> 1 & 1;
@@ -627,12 +701,13 @@ bool state_load(const char* path) {
 
 const char* info() {
 	static char s[80];
-	snprintf(s, sizeof(s), "%u KB, %s, %u disk%s", (unsigned)(RAM / 1024), g_toses[g_tos].name.c_str(), (unsigned)g_disks.size(),
+	snprintf(s, sizeof(s), "%u KB, %s, %s, %u disk%s", (unsigned)(RAM / 1024), g_toses[g_tos].name.c_str(),
+	         g_mono ? "monochrome" : "color", (unsigned)g_disks.size(),
 	         g_disks.size() == 1 ? "" : "s");
 	return s;
 }
 
-const rm_machine_t ST_M = {
+rm_machine_t g_machine = {
 	"Atari ST",
 	320,
 	200,
@@ -676,7 +751,7 @@ const rm_machine_t ST_M = {
 }  // namespace
 
 const rm_machine_t* rm_st_machine(void) {
-	return &ST_M;
+	return &g_machine;
 }
 
 void rm_st_keyboard(uint8_t modifiers, const uint8_t u[6]) {

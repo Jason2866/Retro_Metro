@@ -6,18 +6,20 @@
 //
 // Games are disk images, .st, .msa or .stx (originals with their copy
 // protection), also in a .zip, which may have all disks of a game. Disks are in
-// memory: what a game writes to them is gone when the game ends.
+// memory: what a game writes to them is gone when the game ends. The second disk is
+// in drive B from the start.
 //
 // The operating system isn't part of Retro_Metro. It is read from the card:
 // /bios, whatever the file's name: TOS 1.04 UK if it is there. The in-game menu
 // lists all that were found ("TOS version"), and the choice is kept for the game,
 // beside its saves (<game>.tos). Oxyd, for one, needs a German one. TOS 1.0x and
 // 2.06 work, and so does the free EmuTOS (its 192 KB images, etos192uk.img).
+// The monitor, color or monochrome, is chosen and kept in the same way.
 // A save state only continues properly with the TOS that it was saved with.
 //
 // The controller is the mouse at first: the D-pad moves it, A and B are its
 // buttons. R changes to the joystick in port 1 and back. X is Space, Y is
-// Return, Start is F1, Select is Escape. L puts in the next disk. With Select held
+// Return, Start is F1, Select is Escape. L puts the next disk into drive A. With Select held
 // the buttons are the digits, as for the Spectrum: 1 2 3 4 around the D-pad from
 // the top, A 5, B 6, X 7, Y 8, L 9, R 0.
 

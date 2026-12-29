@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Atari ST
 
-What is special about Atari ST games on Retro_Metro, and what to try when one doesn't work. The Atari ST is still a prototype. It is a plain ST with 2 MB of memory, a color monitor and one floppy drive, not an STE, TT or Falcon.
+What is special about Atari ST games on Retro_Metro, and what to try when one doesn't work. The Atari ST is still a prototype. It is a plain ST with 2 MB of memory, two floppy drives and a color or monochrome monitor, not an STE, TT or Falcon.
 
 ## If a game doesn't work
 
@@ -18,6 +18,7 @@ What is special about Atari ST games on Retro_Metro, and what to try when one do
 | The D-pad does nothing, or moves a mouse pointer | Press **R** to change between [mouse and joystick](#controls) |
 | The game asks for another disk | Press **L** |
 | The picture stands still after a choice | The game may be loading. Dungeon Master takes about 85 seconds to enter the dungeon |
+| The picture is garbled, or the game says that it needs a color monitor (or a monochrome one) | Choose the other [monitor](#the-monitor) |
 | A white screen from the start | The chosen TOS is for another Atari, such as TOS 1.62 for the STE. Choose another one |
 | A crash after loading a save state | The state was saved with another TOS. Choose that TOS, then load the state again |
 
@@ -29,6 +30,7 @@ What is special about Atari ST games on Retro_Metro, and what to try when one do
 ```
 
 - **Several disks:** put all disks of a game in one `.zip` (up to six). They are used in the order of their names, so end the names in 1, 2, 3.
+- **Two drives:** the first disk is in drive A and the second one in drive B when the game starts. Games that know about a second drive then ask for fewer changes. **L** puts the next disk into drive A; if that one is in drive B, the two change places. With a single disk, drive B is empty.
 - **Not supported:** `.ipf`, `.scp`, `.hfe`, `.dim` and hard disk images.
 
 ## Copy protection
@@ -67,6 +69,14 @@ The choice is kept for this game only. Other games keep theirs.
 | EmuTOS | free. Use the 192 KB images, such as `etos192uk.img` or `etos192de.img` |
 | 1.06, 1.62 | "STE only" in the menu: 1.62 doesn't start, 1.06 hasn't been tried |
 
+## The monitor
+
+An ST has either a color or a monochrome monitor. Most games need color, which is the default. Some programs and a few games need the monochrome one, with 640x400 pixels and 71 pictures a second.
+
+To change it, open the in-game menu, set **Monitor** to Color or Monochrome, and go back to the game. The Atari starts again, so **anything you haven't saved is lost**. The choice is kept for this game only.
+
+A game for the other monitor says so, shows a garbled picture, or stops. Change back then. A save state brings its monitor with it.
+
 ## Controls
 
 The controller starts as the mouse. When a game switches the mouse off or asks for the joystick, it becomes the joystick by itself. **JOYSTICK** or **MOUSE** appears at the top of the picture for two seconds.
@@ -81,7 +91,7 @@ Some games don't let Retro_Metro know. Press **R** then. After that your choice 
 | X / Y | Space / Return | Space / Return |
 | Start | F1 | F1 |
 | Select, tapped | Escape | Escape |
-| L | next disk | next disk |
+| L | next disk into drive A | next disk into drive A |
 | R | change to the joystick | change to the mouse |
 
 With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4, A 5, B 6, X 7, Y 8, L 9, R 0.
@@ -103,6 +113,6 @@ Disks such as Oxyd and GFA BASIC don't start by themselves:
 
 ## What is missing
 
-- the STE's sound, colors and scrolling, the blitter, and the high-resolution monochrome monitor
-- hard disks, a second drive, a USB mouse, and changes written back to the disk image
+- the STE's sound, colors and scrolling, and the blitter
+- hard disks, a USB mouse, and changes written back to the disk image
 - a second joystick

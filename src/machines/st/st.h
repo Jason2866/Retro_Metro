@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 // An Atari ST: 68000 at 8 MHz, shifter, MFP 68901, keyboard processor, floppy
-// controller and YM2149. A prototype: no blitter and no STE hardware.
+// controller with two drives and YM2149, with a color or a monochrome monitor.
+// A prototype: no blitter and no STE hardware.
 //
 // st_cpu.c is the 68000 and the memory it sees, st_disk.c reads disk images,
 // st_machine.c is everything else.
@@ -27,6 +28,10 @@ extern "C" {
 #define ST_LINE_CYCLES 512
 #define ST_LINES 313  // a 50 Hz picture
 #define ST_FPS ((double)ST_CLOCK / (ST_LINE_CYCLES * ST_LINES))
+// The monochrome monitor has more and shorter lines, and 71 pictures a second.
+#define MONO_LINE_CYCLES 224
+#define MONO_LINES 501
+#define MONO_FPS ((double)ST_CLOCK / (MONO_LINE_CYCLES * MONO_LINES))
 
 // ---- st_machine.c, for the adapter ------------------------------------------------
 
@@ -35,18 +40,20 @@ typedef struct {
 	size_t tos_size;
 	uint32_t ram_size;
 	uint32_t sample_rate;
+	bool mono;  // the monochrome monitor
 } st_config_t;
 
 bool st_start(const st_config_t* c);  // false: out of memory, or not a TOS
-// Another TOS, and the reset that goes with it; the disk stays in the drive.
+// Another TOS, and the reset that goes with it; the disks stay in the drives.
 // False: nothing has changed.
 bool st_change_tos(const uint8_t* tos, size_t size);
 void st_stop(void);
 void st_reset(void);
-void st_insert(st_disk_t* d);  // changes the disk in drive A; NULL: takes it out
-void st_change_disk(st_disk_t* d);  // the same unseen, for a loaded state
+void st_set_monitor(bool mono);  // and the reset that goes with it, since TOS only looks when it starts
+void st_insert(int drive, st_disk_t* d);  // changes the disk in drive A (0) or B (1); NULL: takes it out
+void st_change_disk(int drive, st_disk_t* d);  // the same unseen, for a loaded state
 void st_run_frame(bool draw);
-const uint16_t* st_frame(uint16_t* w, uint16_t* h);  // RGB565; 320x200 or 640x200
+const uint16_t* st_frame(uint16_t* w, uint16_t* h);  // RGB565; 320x200, 640x200 or, in monochrome, 640x400
 uint32_t st_audio(int16_t* out, uint32_t cap);
 
 #define ST_JOY_UP 0x01
@@ -61,6 +68,15 @@ void st_key(uint8_t scancode, bool down);
 
 typedef bool (*st_io_t)(void* ctx, void* data, size_t n);  // reads or writes n bytes
 bool st_state(st_io_t io, void* ctx, bool load);
+
+// What came later and isn't in st_state(), so that older states still load
+typedef struct {
+	int64_t disk_from_b;  // when the disk last put into drive B is there
+	uint8_t head_b;       // the track that drive B is at
+	bool mono;
+} st_more_t;
+st_more_t st_more(void);
+void st_set_more(const st_more_t* m);
 
 // ---- Between the two files --------------------------------------------------------
 
