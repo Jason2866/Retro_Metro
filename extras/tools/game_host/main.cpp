@@ -7,7 +7,7 @@
 // loader and video scaler as the board.
 //
 //   game_host <rom (or .zip)> [options]
-//     --system id           nes, gb, gbc, mastersystem, gamegear, pcengine (default: the ROM's folder name)
+//     --system id           nes, gb, gbc, gba, mastersystem, gamegear, pcengine (default: the ROM's folder name)
 //     --frames N            frames to run (default 600 = 10 s)
 //     --input "start@120:6,right@200:90,a@260:8"
 //     --set map.nes.start=Y   remap a button (src/input/rm_controls)
@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
   }
   M = rm_machine_for(sys.c_str());
   if (!M) {
-    fprintf(stderr, "no core for system \"%s\" (use --system nes|gb|gbc|mastersystem|gamegear|pcengine|megadrive|snes|atari2600|zxspectrum|arcade)\n", sys.c_str());
+    fprintf(stderr, "no core for system \"%s\" (use --system nes|gb|gbc|gba|mastersystem|gamegear|pcengine|megadrive|snes|atari2600|zxspectrum|arcade)\n", sys.c_str());
     return 2;
   }
   rm_rom_t rom = {};

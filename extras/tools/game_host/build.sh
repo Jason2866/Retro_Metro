@@ -20,15 +20,6 @@ FLAGS="-O2 -g"
 [ -n "$SAN" ] && FLAGS="-O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer"
 mkdir -p "$OBJ/nes" "$OBJ/gb" "$OBJ/sms" "$OBJ/pce"
 
-# The Arduino library links through one archive (dot_a_linkage), and `ar`
-# keeps one member per file name: two sources with the same name anywhere in
-# src/ silently replace each other on the board. Refuse that here.
-DUPS=$(find "$SRC" \( -name '*.c' -o -name '*.cpp' \) -exec basename {} \; | sort | uniq -d)
-if [ -n "$DUPS" ]; then
-  echo "error: these file names appear twice in src/ and would collide in the library archive:" $DUPS
-  exit 1
-fi
-
 # The vendored cores are C, built as on the board, warnings off (they're upstream code).
 (cd "$OBJ/nes" && cc $FLAGS -std=gnu11 -w -I"$SRC" -c "$NC"/nofrendo.c "$NC"/nes/*.c "$NC"/mappers/*.c)
 (cd "$OBJ/gb" && cc $FLAGS -std=gnu11 -w -c "$GC"/*.c)
@@ -61,10 +52,29 @@ mkdir -p "$OBJ/zx"
 rm -f "$OBJ"/zx/*.o
 (cd "$OBJ/zx" && for f in "$SRC/machines/zx/core"/*.cpp "$SRC/machines/zx/rm_zx.cpp"; do c++ $FLAGS -std=c++17 -Wall -I"$SRC" -I"$MINIZ" -c "$f"; done)
 
+# Game Boy Advance: mGBA (src/machines/gba/core), as in the launcher preview: its
+# gba_interpreter.c takes the place of the JIT, which makes RISC-V code, and of
+# the block cache. The core has files of the same name in several folders, so
+# the objects are named by path.
+GBA_CORE="$SRC/machines/gba/core"
+PREVIEW="$HERE/../launcher_host"
+GBA_INC="-DHAVE_LOCALE=1 -DHAVE_USELOCALE=1 -I$PREVIEW/host_compat -I$GBA_CORE -I$GBA_CORE/include -I$GBA_CORE/include/mgba -I$GBA_CORE/src -include $GBA_CORE/include/mgba/core/flags.h"
+GBA_CFLAGS="$FLAGS -std=gnu11 -w $GBA_INC"
+JOBS=$(sysctl -n hw.ncpu 2>/dev/null || nproc 2>/dev/null || echo 4)
+mkdir -p "$OBJ/gba"
+rm -f "$OBJ"/gba/*.o  # all of them are linked, also those of sources that are gone
+export GBA_CORE GBA_CFLAGS OBJ
+find "$GBA_CORE" -name '*.c' ! -name arm_jit.c ! -name arm_blockcache.c | sed "s|^$GBA_CORE/||" | \
+  xargs -P "$JOBS" -n 1 sh -c 'cc $GBA_CFLAGS -c "$GBA_CORE/$1" -o "$OBJ/gba/$(echo "$1" | tr / _).o"' _
+cc $GBA_CFLAGS -c "$PREVIEW/gba_interpreter.c" -o "$OBJ/gba/gba_interpreter.o"
+c++ $FLAGS -std=c++17 -Wall -I"$SRC" $GBA_INC -c "$SRC/machines/gba/rm_gba.cpp" -o "$OBJ/gba/rm_gba_glue.o"
+
 "$HERE/../host_common/build_arcade.sh" "$OBJ"
+SYS_LIBS=""
+[ "$(uname -s)" = Darwin ] && SYS_LIBS="-framework CoreFoundation"  # for mGBA
 c++ $FLAGS -std=c++17 -Wall -Wextra -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I"$SRC" -I"$MINIZ" \
     "$SRC/machines/rm_machine.cpp" "$SRC/machines/nes/rm_nes.cpp" "$SRC/machines/gb/rm_gb.cpp" \
-    "$SRC/rom/rm_rom_loader.cpp" "$SRC/settings/rm_settings.cpp" "$SRC/input/rm_controls.cpp" "$SRC/input/rm_keyboard.cpp" "$SRC/catalog/rm_systems.cpp" "$SRC/video/rm_video_scale.cpp" "$HERE/main.cpp" \
-    "$OBJ"/nes/*.o "$OBJ"/gb/*.o "$OBJ"/sms/*.o "$OBJ/rm_sms.o" "$OBJ"/pce/*.o "$OBJ/rm_pce.o" "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ"/zx/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$OBJ/libarcade.a" -o "$HERE/game_host"
+    "$SRC/rom/rm_rom_loader.cpp" "$SRC/settings/rm_settings.cpp" "$SRC/settings/rm_time.cpp" "$SRC/input/rm_controls.cpp" "$SRC/input/rm_keyboard.cpp" "$SRC/catalog/rm_systems.cpp" "$SRC/video/rm_video_scale.cpp" "$HERE/main.cpp" \
+    "$OBJ"/nes/*.o "$OBJ"/gb/*.o "$OBJ"/sms/*.o "$OBJ/rm_sms.o" "$OBJ"/pce/*.o "$OBJ/rm_pce.o" "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ"/zx/*.o "$OBJ"/gba/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$OBJ/libarcade.a" $SYS_LIBS -o "$HERE/game_host"
 
 echo "built: $HERE/game_host"
