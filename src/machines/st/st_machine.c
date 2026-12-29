@@ -1314,7 +1314,9 @@ void st_run_frame(bool draw) {
 		else
 			run_until(g.line_start + 64);
 		if (!g.line) g.vbl = true;
-		if (g.timer[1].mode == 8 && g.video_on) {
+		// Also if timer B isn't counting yet: Turrican starts it again just after
+		// the beginning of a line, which counts then
+		if (g.video_on) {
 			run_until(g.line_start + RIGHT + 4);
 			video_until(g.line_start + RIGHT + 4);
 			const int end = g.video_to >= 0 ? g.video_to : 464;
