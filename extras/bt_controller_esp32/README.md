@@ -44,6 +44,14 @@ cd extras/bt_controller_esp32
 pio run -t upload
 ```
 
+A bare module has no USB port. It needs a USB-to-UART adapter with **3.3 V signals**:
+
+1. Connect the adapter's TX to GPIO3 (RXD0), its RX to GPIO1 (TXD0), and GND to GND.
+2. Power the module with 3.3 V from a supply that delivers at least 500 mA; the 3.3 V pin of many adapters is too weak. EN needs a pull-up of 10 kΩ to 3.3 V, also later in use.
+3. Connect GPIO0 to GND, then pull EN to GND for a moment. The module now waits for the firmware.
+4. Run the command above, with `--upload-port` if the adapter isn't found by itself.
+5. Disconnect GPIO0 from GND and pull EN to GND for a moment again, or switch the power off and on.
+
 ## Use
 
 1. In Retro Metro, open Controller settings and switch **Bluetooth** on. **Bluetooth status** says "The ESP32 doesn't answer" if the wiring or the firmware is wrong; correct it, then switch Bluetooth off and on.
