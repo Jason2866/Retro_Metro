@@ -70,6 +70,9 @@ rm_rom_status_t rm_rom_load_member(const char* zip_path, const char* member, siz
 // Calls `fn` with each file name in a zip (the last path component; folders,
 // "__MACOSX/" and dotfiles skipped).
 rm_rom_status_t rm_rom_list_zip(const char* zip_path, void (*fn)(const char* name, void* ctx), void* ctx);
+// The same with folders and a / in front ("/Disk 1/game.st"), which
+// rm_rom_load_member() takes too: for zips with one name in several folders.
+rm_rom_status_t rm_rom_list_zip_paths(const char* zip_path, void (*fn)(const char* path, void* ctx), void* ctx);
 
 void rm_rom_free(rm_rom_t* rom);
 

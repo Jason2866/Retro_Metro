@@ -884,7 +884,8 @@ extern jmp_buf m68ki_aerr_trap;
 #define USE_CYCLES(A)    m68ki_remaining_cycles -= (A)
 #define SET_CYCLES(A)    m68ki_remaining_cycles = A
 #define GET_CYCLES()     m68ki_remaining_cycles
-#define USE_ALL_CYCLES() m68ki_remaining_cycles %= CYC_INSTRUCTION[REG_IR]
+/* Not when tracing: the exception comes after this instruction */
+#define USE_ALL_CYCLES() m68ki_remaining_cycles = m68ki_tracing ? m68ki_remaining_cycles : m68ki_remaining_cycles % CYC_INSTRUCTION[REG_IR]
 
 
 
@@ -2146,8 +2147,8 @@ static inline void m68ki_exception_interrupt(uint int_level)
 
 	m68ki_jump(new_pc);
 
-	/* Defer cycle counting until later */
-	USE_CYCLES(CYC_EXCEPTION[vector]);
+	/* The same for every vector; the table has 4 for those of the devices */
+	USE_CYCLES(CYC_EXCEPTION[EXCEPTION_INTERRUPT_AUTOVECTOR]);
 
 #if !M68K_EMULATE_INT_ACK
 	/* Automatically clear IRQ if we are not using an acknowledge scheme */

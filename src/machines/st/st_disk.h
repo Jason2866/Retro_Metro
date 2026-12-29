@@ -44,12 +44,14 @@ typedef struct {
 	size_t size;
 	uint16_t spt, sides;  // of a plain image; spt 0: .stx
 	bool written;
+	uint8_t* original;  // the file before the first write; NULL: never written to, or no memory
 	st_track_t* track;  // ST_DISK_TRACKS * 2: track * 2 + side
 	st_sector_t* sectors;
 } st_disk_t;
 
 bool st_disk_open(st_disk_t* d);  // data, size, spt and sides are set; false: damaged, or no memory
 void st_disk_close(st_disk_t* d);
+void st_disk_write(st_disk_t* d);  // call before `data` is changed
 
 static inline int st_sector_size(const st_sector_t* s) {
 	return 128 << (s->id[3] & 3);

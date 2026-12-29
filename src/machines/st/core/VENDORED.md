@@ -12,9 +12,9 @@ From [Musashi](https://github.com/kstenerud/Musashi) by Karl Stenerud, commit `3
 | File | |
 |---|---|
 | `m68k.h` | unchanged |
-| `m68kcpu.h` | without the FPU's registers and softfloat; `int32` is `sint32` |
+| `m68kcpu.h` | without the FPU's registers and softfloat; `int32` is `sint32`; every interrupt takes 44 cycles, also a device's; a loop to itself isn't skipped while tracing |
 | `m68kcpu.inc` | `m68kcpu.c` without the FPU, the MMU and three declarations |
-| `m68kops.inc` | the output of `m68kmake`, with only the instructions that a 68000 has, and a smaller table |
+| `m68kops.inc` | the output of `m68kmake`, with only the instructions that a 68000 has, and a smaller table; `DIVU` and `DIVS` clear C when they overflow; `STOP` only uses up the time if the CPU stays stopped |
 | `m68kconf.h`, `st_prefix.h` | Retro_Metro's own: the options, and `st_` in front of every global name |
 
 `st_cpu.c` has its own loop, a smaller opcode table for the board's cache, and its own bus and address errors (Musashi has the 68010's). `m68k_execute()` can't be used: its table is never set.

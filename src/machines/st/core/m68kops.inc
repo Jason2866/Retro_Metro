@@ -7813,6 +7813,7 @@ static void m68k_op_divs_16_d(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -7851,6 +7852,7 @@ static void m68k_op_divs_16_ai(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -7889,6 +7891,7 @@ static void m68k_op_divs_16_pi(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -7927,6 +7930,7 @@ static void m68k_op_divs_16_pd(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -7965,6 +7969,7 @@ static void m68k_op_divs_16_di(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8003,6 +8008,7 @@ static void m68k_op_divs_16_ix(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8041,6 +8047,7 @@ static void m68k_op_divs_16_aw(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8079,6 +8086,7 @@ static void m68k_op_divs_16_al(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8117,6 +8125,7 @@ static void m68k_op_divs_16_pcdi(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8155,6 +8164,7 @@ static void m68k_op_divs_16_pcix(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8193,6 +8203,7 @@ static void m68k_op_divs_16_i(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8219,6 +8230,7 @@ static void m68k_op_divu_16_d(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8245,6 +8257,7 @@ static void m68k_op_divu_16_ai(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8271,6 +8284,7 @@ static void m68k_op_divu_16_pi(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8297,6 +8311,7 @@ static void m68k_op_divu_16_pd(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8323,6 +8338,7 @@ static void m68k_op_divu_16_di(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8349,6 +8365,7 @@ static void m68k_op_divu_16_ix(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8375,6 +8392,7 @@ static void m68k_op_divu_16_aw(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8401,6 +8419,7 @@ static void m68k_op_divu_16_al(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8427,6 +8446,7 @@ static void m68k_op_divu_16_pcdi(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8453,6 +8473,7 @@ static void m68k_op_divu_16_pcix(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -8479,6 +8500,7 @@ static void m68k_op_divu_16_i(void)
 			return;
 		}
 		FLAG_V = VFLAG_SET;
+		FLAG_C = CFLAG_CLEAR;
 		return;
 	}
 	m68ki_exception_trap(EXCEPTION_ZERO_DIVIDE);
@@ -21325,6 +21347,8 @@ static void m68k_op_stop(void)
 		m68ki_trace_t0();			   /* auto-disable (see m68kcpu.h) */
 		CPU_STOPPED |= STOP_LEVEL_STOP;
 		m68ki_set_sr(new_sr);
+		if(!CPU_STOPPED || m68ki_tracing) /* an interrupt or trace exception goes on at once */
+			return;
 		if(m68ki_remaining_cycles >= CYC_INSTRUCTION[REG_IR])
 			m68ki_remaining_cycles = CYC_INSTRUCTION[REG_IR];
 		else

@@ -62,8 +62,10 @@ int be16(const uint8_t* p) {
 }
 
 // Unpacks an .msa image in place of the file: tracks, packed one by one if
-// that makes them smaller (0xE5, the byte, how often).
-bool unpack_msa(rm_rom_t* d) {
+// that makes them smaller (0xE5, the byte, how often). False: it isn't one, or
+// `damaged`.
+bool unpack_msa(rm_rom_t* d, bool* damaged) {
+	*damaged = false;
 	const uint8_t* p = d->data;
 	if (d->size < 10 || be16(p) != 0x0e0f) return false;
 	const int spt = be16(p + 2), sides = be16(p + 4) + 1, first = be16(p + 6), last = be16(p + 8);
@@ -72,11 +74,14 @@ bool unpack_msa(rm_rom_t* d) {
 	uint8_t* out = (uint8_t*)calloc(1, size);
 	if (!out) return false;
 	size_t at = 10;
+	bool whole = true;
 	for (size_t to = track * sides * first; to < size; to += track) {
-		if (at + 2 > d->size) break;
+		whole = at + 2 <= d->size;
+		if (!whole) break;
 		const size_t n = be16(p + at);
 		at += 2;
-		if (at + n > d->size) break;
+		whole = at + n <= d->size;
+		if (!whole) break;
 		if (n == track) {
 			memcpy(out + to, p + at, n);
 		} else {
@@ -89,8 +94,15 @@ bool unpack_msa(rm_rom_t* d) {
 					out[to + o++] = p[i++];
 				}
 			}
+			whole = o == track;
+			if (!whole) break;
 		}
 		at += n;
+	}
+	if (!whole) {
+		free(out);
+		*damaged = true;
+		return false;
 	}
 	rm_rom_t unpacked = *d;
 	unpacked.data = out;
@@ -150,8 +162,9 @@ const char* add_disk(rm_rom_t* file) {
 	g_spt = g_sides = 0;
 	const bool stx = ext && !strcasecmp(ext, ".stx");
 	const char* wrong = nullptr;
-	if (!stx && !unpack_msa(file) && (!whole_sectors(file) || !geometry(*file))) {
-		wrong = "Not a disk image this can read";
+	bool damaged = false;
+	if (!stx && !unpack_msa(file, &damaged) && (damaged || !whole_sectors(file) || !geometry(*file))) {
+		wrong = damaged ? "Damaged disk image" : "Not a disk image this can read";
 	} else {
 		d.disk.data = file->data;
 		d.disk.size = file->size;
@@ -174,12 +187,15 @@ const char* load_disks(const char* path) {
 	std::vector<std::string> names;
 	const char* dot = strrchr(path, '.');
 	if (dot && !strcasecmp(dot, ".zip"))
-		rm_rom_list_zip(path, [](const char* m, void* v) {
+		rm_rom_list_zip_paths(path, [](const char* m, void* v) {
 			const char* e = strrchr(m, '.');
 			if (e && (!strcasecmp(e, ".st") || !strcasecmp(e, ".msa") || !strcasecmp(e, ".stx")))
 				((std::vector<std::string>*)v)->push_back(m);
 		}, &names);
-	std::sort(names.begin(), names.end());
+	std::sort(names.begin(), names.end(), [](const std::string& a, const std::string& b) {
+		const int c = strcmp(strrchr(a.c_str(), '/'), strrchr(b.c_str(), '/'));
+		return c ? c < 0 : a < b;  // the same name in several folders: in the order of those
+	});
 	rm_rom_t f;
 	if (names.size() < 2) {
 		const rm_rom_status_t st = rm_rom_load(path, sys, MAX_DISK, &f);
@@ -508,6 +524,9 @@ void controls() {
 
 const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '4'};
 
+// At the end, so that older states, which lack it, still load: the keys that are held
+const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'};
+
 bool put(void* f, void* data, size_t n) {
 	return fwrite(data, 1, n, (FILE*)f) == n;
 }
@@ -529,10 +548,50 @@ bool state_save(const char* path) {
 		ok = ok && put(f, &d.disk.written, 1);
 		if (ok && d.disk.written) ok = put(f, d.file.data, d.file.size);
 	}
+	memcpy(magic, KEYS_HELD, 4);
+	ok = ok && put(f, magic, 4) && put(f, g_keys, sizeof(g_keys));
 	ok = fclose(f) == 0 && ok;
 	if (!ok) return remove(tmp.c_str()), false;
 	remove(path);  // FAT's rename won't overwrite
 	return rename(tmp.c_str(), path) == 0;
+}
+
+// The disks as they were when a state was saved, read before anything is changed
+struct SavedDisks {
+	uint8_t* data[MAX_DISKS] = {};  // NULL: not written to by then
+	~SavedDisks() {
+		for (uint8_t* p : data) free(p);
+	}
+};
+
+// From behind the machine in the file. False: the file ends too early, or the
+// disk that it needs isn't known any more.
+bool read_disks(FILE* f, SavedDisks* saved) {
+	size_t machine = 0;
+	st_state([](void* n, void*, size_t size) { return *(size_t*)n += size, true; }, &machine, false);
+	if (fseek(f, (long)machine, SEEK_CUR)) return false;
+	for (size_t i = 0; i < g_disks.size(); i++) {
+		const Disk& d = g_disks[i];
+		uint8_t written = 0;
+		if (!get(f, &written, 1)) return false;
+		if (!written) {
+			if (d.disk.written && !d.disk.original) return false;
+			continue;
+		}
+		saved->data[i] = (uint8_t*)malloc(d.file.size);
+		if (!saved->data[i] || !get(f, saved->data[i], d.file.size)) return false;
+	}
+	return true;
+}
+
+void put_back(Disk* d, const uint8_t* saved) {
+	if (saved) {
+		st_disk_write(&d->disk);
+		memcpy(d->file.data, saved, d->file.size);
+	} else if (d->disk.written) {
+		memcpy(d->file.data, d->disk.original, d->file.size);
+		d->disk.written = false;
+	}
 }
 
 bool state_load(const char* path) {
@@ -540,29 +599,30 @@ bool state_load(const char* path) {
 	FILE* f = fopen(path, "rb");
 	if (!f) return false;
 	char magic[8];
-	bool ok = get(f, magic, 8) && !memcmp(magic, MAGIC, 8);
+	uint32_t in = 0;
+	uint8_t stick = 0;
+	SavedDisks saved;
+	bool ok = get(f, magic, 8) && !memcmp(magic, MAGIC, 8) && get(f, &stick, 1) && get(f, &in, sizeof(in)) &&
+	          in < g_disks.size();
+	const long machine = ftell(f);
+	ok = ok && read_disks(f, &saved);
+	uint8_t keys[sizeof(g_keys)];
+	const bool has_keys = ok && get(f, magic, 4) && !memcmp(magic, KEYS_HELD, 4) && get(f, keys, sizeof(keys));
 	if (ok) {
-		uint32_t in = 0;
-		uint8_t stick = 0;
-		ok = get(f, &stick, 1) && get(f, &in, sizeof(in)) && in < g_disks.size() && st_state(get, f, true);
-		for (Disk& d : g_disks) {
-			bool written = false;
-			ok = ok && get(f, &written, 1);
-			if (ok && written) ok = get(f, d.file.data, d.file.size);
-			d.disk.written = d.disk.written || written;
-		}
-		if (ok) {
-			st_change_disk(&g_disks[g_in = in].disk);
-			g_joystick = stick & 1;
-			g_by_hand = stick >> 1 & 1;
-			g_disagree = stick >> 2 & 31;
-			if (!(stick & 0x80)) g_by_hand = g_joystick;  // from when only the player could switch
-			g_notice = 0;
-		}
+		ok = !fseek(f, machine, SEEK_SET) && st_state(get, f, true);
 		if (!ok) st_reset();  // half of a state is none
 	}
 	fclose(f);
-	return ok;
+	if (!ok) return false;
+	for (size_t i = 0; i < g_disks.size(); i++) put_back(&g_disks[i], saved.data[i]);
+	st_change_disk(&g_disks[g_in = in].disk);
+	if (has_keys) memcpy(g_keys, keys, sizeof(g_keys));  // the ones let go since are released
+	g_joystick = stick & 1;
+	g_by_hand = stick >> 1 & 1;
+	g_disagree = stick >> 2 & 31;
+	if (!(stick & 0x80)) g_by_hand = g_joystick;  // from when only the player could switch
+	g_notice = 0;
+	return true;
 }
 
 const char* info() {

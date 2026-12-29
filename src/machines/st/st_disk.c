@@ -65,7 +65,8 @@ static bool open_stx(st_disk_t* d) {
 		for (int i = 0; i < f[10] && at + 16 <= d->size; i++) {
 			const uint8_t* h = f + at;
 			const size_t record = le32(h), fuzzy = le32(h + 4), count = le16(h + 8), flags = le16(h + 10);
-			if (record < 16 || at + record > d->size || count > 255) return false;
+			// What is left is compared, not sums: they could wrap in 32 bits
+			if (record < 16 || record > d->size - at || count > 255) return false;
 			if (!pass) {
 				total += count;
 				at += record;
@@ -89,9 +90,9 @@ static bool open_stx(st_disk_t* d) {
 				}
 				continue;
 			}
+			if (count * 16 > record - 16 || fuzzy > record - 16 - count * 16) return false;
 			const uint8_t* mask = h + 16 + count * 16;
-			const uint8_t* data = mask + fuzzy;
-			if (data > end) return false;
+			const uint8_t* const data = mask + fuzzy;
 			const uint8_t* p = data;
 			if (flags & 0x40) {
 				if (flags & 0x80) p += 2;  // where the first sync is
@@ -109,10 +110,11 @@ static bool open_stx(st_disk_t* d) {
 				s->time = (uint16_t)le16(e + 6);
 				const int size = st_sector_size(s);
 				if (e[14] & 0x10) continue;  // a header without data
-				const size_t offset = le32(e);
-				if (offset + size <= (size_t)(end - data)) s->data = d->data + (data - f) + offset;
+				const size_t offset = le32(e), room = (size_t)(end - data);
+				if (offset <= room && (size_t)size <= room - offset) s->data = d->data + (data - f) + offset;
 				if (e[14] & 0x80) {
-					if (mask + size <= data) s->fuzzy = mask;
+					if (size > data - mask) continue;
+					s->fuzzy = mask;
 					mask += size;
 				}
 			}
@@ -149,7 +151,16 @@ bool st_disk_open(st_disk_t* d) {
 	return true;
 }
 
+void st_disk_write(st_disk_t* d) {
+	if (d->written) return;
+	d->written = true;
+	if (d->original || !(d->original = malloc(d->size))) return;
+	memcpy(d->original, d->data, d->size);
+}
+
 void st_disk_close(st_disk_t* d) {
+	free(d->original);
+	d->original = NULL;
 	free(d->track);
 	free(d->sectors);
 	d->track = NULL;

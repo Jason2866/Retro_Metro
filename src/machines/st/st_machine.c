@@ -659,9 +659,11 @@ static void fdc_due(void) {
 			}
 			if (g.fdc_found >= t->count) return fdc_give_up();
 			const st_sector_t* s = &t->sector[g.fdc_found];
+			// Another one if the program has changed the side meanwhile
+			if (!s->data || g.fdc_at >= st_sector_size(s)) return fdc_give_up();
 			if (c & 0x20) {
+				st_disk_write(g_disk);
 				dma_from_ram(s->data, st_sector_size(s));
-				g_disk->written = true;
 			} else if (sectors_turn(t)) {
 				// Piece by piece: copy protections measure how fast the data comes
 				read_sector_data(s, g.fdc_at, 16);
@@ -1392,6 +1394,7 @@ static bool set_tos(const uint8_t* tos, size_t size) {
 	const uint32_t base = (uint32_t)tos[8] << 24 | tos[9] << 16 | tos[10] << 8 | tos[11];
 	if (base != 0xfc0000 && base != 0xe00000) return false;
 	size &= ~(size_t)1;
+	if (base == 0xfc0000 && size > 0x30000) size = 0x30000;  // the hardware begins above it
 	uint16_t* rom = malloc(size);
 	if (!rom) return false;
 	for (size_t i = 0; i < size; i += 2) rom[i >> 1] = (uint16_t)(tos[i] << 8 | tos[i + 1]);

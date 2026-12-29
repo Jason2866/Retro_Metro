@@ -3,8 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // An Atari ST: 68000 at 8 MHz, shifter, MFP 68901, keyboard processor, floppy
-// controller and YM2149. A prototype: no blitter, no STE hardware, no border
-// effects, and colors change once a line.
+// controller and YM2149. A prototype: no blitter and no STE hardware.
 //
 // st_cpu.c is the 68000 and the memory it sees, st_disk.c reads disk images,
 // st_machine.c is everything else.
