@@ -43,6 +43,7 @@ With its own power supply, the gamepad stays connected. You can still connect a 
 ## Controls
 
 - **USB Gamepads:** PS5 DualSense / DualSense Edge, DualShock 4, Xbox-style (XInput, including 8BitDo 2.4 GHz receivers in X mode), Retro-Bit, and generic USB HID gamepads.
+- **ZX Spectrum games:** the controller also has the number keys and some letters. See [the buttons and how to start a game](extras/SD_CARD_LAYOUT.md#zx-spectrum-controller).
 - **USB Keyboards:** for the menus and games, and as the ZX Spectrum's keyboard. Plug it in directly: keyboards, like all controllers that aren't high-speed devices, don't work through a USB 2.0 hub.
 - **Touchscreen (GT911):**
   - **Swipe Left / Right / Up / Down:** Navigate systems, game lists, and menus (natural vertical scrolling)
