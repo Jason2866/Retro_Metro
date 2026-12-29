@@ -12,17 +12,32 @@ Disconnect the power from both boards first.
 | Pin 11 (GPIO21) | RX | GPIO5 (TX) |
 | Pin 12 (GPIO22) | RTS | GPIO23 (CTS) |
 | Pin 7 (GPIO23) | CTS | GPIO19 (RTS) |
-| Pin 14, or another GND | GND | GND |
-| Pin 2 or 4 | 5 V | 5V / VIN |
+| Pin 14, or another GND (pin 6) | GND | GND |
 
-- All six wires are needed: the ESP32's controller only works with RTS and CTS.
+These five wires are always needed: the ESP32's controller only works with RTS and CTS. The power comes on top, see below.
+
 - Both boards use 3.3 V signals, so no level shifter is needed.
 - Keep the wires short, 20 cm at most: the UART runs at 921600 baud.
-- **Never power the ESP32 from the 5 V pin and its own USB cable at the same time.** Unplug the 5 V wire before you connect the cable.
+
+### Power
+
+Choose **one** of these, depending on the ESP32 board:
+
+| ESP32 board | Power |
+| --- | --- |
+| Has a pin marked 5V or VIN | J1 pin 2 or 4 (5 V) to **5V / VIN** |
+| Has only a 3V or 3V3 pin (for example boards of the LOLIN32 Lite type), or is a bare module | J1 pin 1 (3.3 V) to **3V / 3V3** |
+| Any board with a USB socket | A USB cable from a power supply or a powered hub to the ESP32, and no power wire from J1. GND stays connected |
+
+- **J1 pin 2, right next to pin 1, carries 5 V. 5 V on the ESP32's 3V pin can destroy it.** Check this wire twice before you switch the power on.
+- **Never use two of them at the same time.** Unplug the power wire from J1 before you connect the ESP32's USB cable, also for flashing.
+- Leave a battery socket on the ESP32 board empty: it is for a lithium battery, not for 5 V.
+- VP and VN on some boards are measuring inputs (GPIO36 and GPIO39), not power pins.
+- With 3.3 V, the ESP32's current peaks load the supply of the ESP32-P4 board directly. If a board restarts or the connection drops, put a capacitor of 100 to 470 µF between 3V and GND at the ESP32, or power it over USB.
 
 ## Flashing
 
-Once, over the ESP32's own USB port and with the 5 V wire unplugged:
+Once, over the ESP32's own USB port and with the power wire from J1 unplugged:
 
 ```sh
 cd extras/bt_controller_esp32
@@ -35,4 +50,4 @@ pio run -t upload
 2. Choose **Pair a Bluetooth controller** and hold Create and PS on the DualSense until its light flashes quickly.
 3. From then on, pressing PS connects it.
 
-One Bluetooth controller works at a time, next to USB gamepads.
+One Bluetooth controller works at a time, next to USB gamepads and keyboards. Bluetooth keyboards are not supported, but a wireless keyboard with its own USB receiver works, also behind a hub.
