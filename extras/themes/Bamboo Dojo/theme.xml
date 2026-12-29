@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Written by Retro_Metro make_bamboo_dojo_theme.py -->
+<retroMetroTheme version="1">
+  <name>Bamboo Dojo</name>
+  <credit>Original artwork: Mochi the panda, drawn for Retro_Metro</credit>
+  <color name="base">C23A2B</color>
+  <color name="background">0B2430</color>
+  <color name="text">F6D98B</color>
+  <splash fps="8" scale="1" min_ms="2500" patch_x="301" patch_y="371"/>
+  <panorama scale="3" loop="true" step="300"/>
+  <mascot x="640" bottom="648" scale="3" fps="12"/>
+  <sounds set="retro"/>
+</retroMetroTheme>

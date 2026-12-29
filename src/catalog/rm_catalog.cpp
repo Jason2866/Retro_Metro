@@ -87,6 +87,7 @@ const rm_system_info_t FAVORITES_INFO = {RM_FAVORITES_ID, "", "", "Favorites", "
 std::vector<rm_entry_t> g_fav;
 std::vector<std::pair<uint32_t, uint32_t>> g_fav_from;
 std::vector<std::pair<std::string, bool>> g_fav_changes;
+std::string g_root;  // the card, as last scanned
 std::string g_fav_file;
 char g_error[128];
 rm_catalog_log_fn g_log;
@@ -321,6 +322,29 @@ struct Build {
 		}
 	}
 
+	// A computer's own BASIC: started without a file, if its ROM is there.
+	void add_basic() {
+		std::string bios, rom;
+		if (strcmp(sys->info->id, "zxspectrum") || !find_child(root, "bios", true, &bios)) return;
+		for (bool is128 : {false, true}) {
+			bool have = false;
+			for (const char* const* n = rm_spectrum_rom_names(is128); *n && !have; n++)
+				have = find_child(bios, *n, false, &rom);
+			if (!have) continue;
+			const char* file = is128 ? "128K BASIC" RM_BASIC_EXT : "48K BASIC" RM_BASIC_EXT;
+			add(file, file, RM_ENTRY_NONE, false);
+			rm_entry_t& en = e.back();
+			en.builtin = 1;
+			en.desc = is128 ? "The Spectrum 128 as a computer, with its start menu. Needs a USB keyboard. To keep a "
+			                  "program, open the in-game menu and choose Save as program."
+			                : "The Spectrum as a computer. Needs a USB keyboard; one key types a whole command. To keep "
+			                  "a program, open the in-game menu and choose Save as program.";
+			en.developer = en.publisher = "Sinclair Research";
+			en.genre = "Computer";
+			en.release = is128 ? "19850101T000000" : "19820101T000000";
+		}
+	}
+
 	void merge_scraped() {
 		std::string media, file;
 		if (!find_child(sys->dir, "media", true, &media) || !find_child(media, "scraped.xml", false, &file)) return;
@@ -390,6 +414,17 @@ struct Build {
 				}
 			}
 		}
+	}
+
+	// All of it. False: out of memory.
+	bool run(const std::string& dir) {
+		scan(dir, "", RM_ENTRY_NONE, 0);
+		add_basic();
+		merge_gamelist();
+		merge_arcade();
+		merge_scraped();
+		media_by_name();
+		return finish();
 	}
 
 	// Hidden/empty pruning, default names, sorting, child ranges.
@@ -644,12 +679,7 @@ size_t rm_catalog_scan(const char* root, rm_catalog_log_fn log) {
 		Build b;
 		b.root = root;
 		b.sys = &sys;
-		b.scan(dir, "", RM_ENTRY_NONE, 0);
-		b.merge_gamelist();
-		b.merge_arcade();
-		b.merge_scraped();
-		b.media_by_name();
-		if (!b.finish()) {
+		if (!b.run(dir)) {
 			snprintf(g_error, sizeof(g_error), "out of memory scanning %s", info->id);
 			rm_catalog_free();
 			return 0;
@@ -697,6 +727,7 @@ size_t rm_catalog_scan(const char* root, rm_catalog_log_fn log) {
 		closedir(d);
 	}
 
+	g_root = root;
 	g_fav_file = std::string(root) + "/retro_metro/favorites.txt";
 	load_favorites();
 	rebuild_favorites();
@@ -705,6 +736,25 @@ size_t rm_catalog_scan(const char* root, rm_catalog_log_fn log) {
 	     (unsigned)(now_ms() - t_all));
 	g_log = nullptr;
 	return g_systems.size();
+}
+
+bool rm_catalog_rescan_system(const char* id) {
+	for (rm_system_t& s : g_systems) {
+		if (is_fav_sys(&s) || strcmp(s.info->id, id)) continue;
+		rm_system_t sys;
+		memset(&sys, 0, sizeof(sys));
+		sys.info = s.info;
+		sys.dir = s.dir;
+		Build b;
+		b.root = g_root;
+		b.sys = &sys;
+		if (!b.run(s.dir) || !sys.game_count) return false;
+		s = sys;
+		for (const auto& c : g_fav_changes) apply_fav_change(c.first, c.second);
+		rebuild_favorites();
+		return true;
+	}
+	return false;
 }
 
 const char* rm_catalog_error(void) {

@@ -164,11 +164,26 @@ path = ["src/machines/a2600/core/*.cpp", "src/machines/a2600/core/*.hxx", "src/m
 SPDX-FileCopyrightText = ["1995-2014 Bradford W. Mott, Stephen Anthony and the Stella Team", "libretro contributors", "2026 John Park for Adafruit Industries"]
 SPDX-License-Identifier = "GPL-2.0-only"
 
+# Vendored ZX Spectrum core (src/machines/zx/core/VENDORED.md): parts of
+# ESPectrum, with Retro_Metro's changes. GPL v3 or later (LICENSE.espectrum),
+# as its file headers say. rm_zx.*, zx_audio.cpp and zx_state.cpp carry their own.
+[[annotations]]
+path = ["src/machines/zx/core/zx_*.h", "src/machines/zx/core/zx_z80.cpp", "src/machines/zx/core/zx_cpu.cpp", "src/machines/zx/core/zx_ports.cpp", "src/machines/zx/core/zx_video.cpp", "src/machines/zx/core/zx_aysound.cpp", "src/machines/zx/core/zx_tape.cpp", "src/machines/zx/core/zx_snapshot.cpp", "src/machines/zx/core/LICENSE.espectrum"]
+SPDX-FileCopyrightText = ["2023-2026 Víctor Iborra [Eremus]", "2023 David Crespo [dcrespo3d]", "2020-2022 David Crespo [dcrespo3d]", "Ramón Martinez and Jorge Fuertes", "2017-2020 jsanchezv (Z80 core)", "Hacker KAY and Sergey Bulba (AY noise generator)", "2026 Retro_Metro contributors"]
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
 # superzazu/6502's license file, vendored with Adafruit_Arcade_Machines'
 # src/cpu/m6502 for the arcade machines (BurgerTime).
 [[annotations]]
 path = "src/cpu/m6502/LICENSE"
 SPDX-FileCopyrightText = "2018 Nicolas Allemand"
+SPDX-License-Identifier = "MIT"
+
+# The Bamboo Dojo theme, drawn by extras/tools/make_bamboo_dojo_theme.py, and
+# the README's pictures of it.
+[[annotations]]
+path = ["extras/themes/Bamboo Dojo/**", "docs/images/bamboo-dojo*"]
+SPDX-FileCopyrightText = "2026 Retro_Metro contributors"
 SPDX-License-Identifier = "MIT"
 
 # The Desk of Ladyada theme, built (extras/tools/make_dola_theme.py) from

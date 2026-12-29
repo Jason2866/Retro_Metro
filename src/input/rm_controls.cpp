@@ -99,6 +99,21 @@ const rm_control_t ARCADE[] = {
 	{"start2", "2 Player Start", RM_BTN_X, RM_BTN_X},
 };
 
+// The Kempston joystick, and the keys games ask for most. "Numbers" held
+// turns the others into the digits, for menus ("4 Kempston, 5 Start"):
+// src/machines/zx/rm_zx.cpp.
+const rm_control_t ZX[] = {
+	DPAD,
+	{"fire", "Fire", RM_BTN_A, RM_BTN_A},
+	{"space", "Space", RM_BTN_B, RM_BTN_B},
+	{"3", "3", RM_BTN_X, RM_BTN_X},
+	{"0", "0", RM_BTN_Y, RM_BTN_Y},
+	{"1", "1", RM_BTN_L, RM_BTN_L},
+	{"2", "2", RM_BTN_R, RM_BTN_R},
+	{"enter", "Enter", RM_BTN_START, RM_BTN_START},
+	{"numbers", "Numbers (hold)", RM_BTN_SELECT, RM_BTN_SELECT},
+};
+
 #define LAYOUT(id, name, t) {id, name, t, sizeof(t) / sizeof(t[0])}
 const rm_control_layout_t LAYOUTS[] = {
 	LAYOUT("nes", "NES", NES),
@@ -111,6 +126,7 @@ const rm_control_layout_t LAYOUTS[] = {
 	LAYOUT("snes", "Super Nintendo", SNES),
 	LAYOUT("atari2600", "Atari 2600", A2600),
 	LAYOUT("arcade", "Arcade", ARCADE),
+	LAYOUT("zxspectrum", "ZX Spectrum", ZX),
 };
 const size_t LAYOUT_COUNT = sizeof(LAYOUTS) / sizeof(LAYOUTS[0]);
 const size_t MAX_CONTROLS = 16;

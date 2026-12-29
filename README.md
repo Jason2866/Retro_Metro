@@ -3,13 +3,24 @@ SPDX-FileCopyrightText: 2026 John Park for Adafruit Industries
 SPDX-License-Identifier: MIT
 -->
 
+<p align="center">
+  <img src="docs/images/bamboo-dojo.gif" width="800" alt="The Retro_Metro launcher with the Bamboo Dojo theme: Mochi the panda runs through a bamboo forest at night and opens a system with a flying kick">
+</p>
+
 # Retro_Metro fork for the Espressif ESP32-P4-Function-EV-Board
+
+<p align="center">
+  <img src="docs/images/bamboo-dojo-splash.png" width="32%" alt="Startup splash: Mochi practicing in front of the full moon">
+  <img src="docs/images/bamboo-dojo-dojo.png" width="32%" alt="Systems view: Mochi at the training hut">
+  <img src="docs/images/bamboo-dojo-kick.png" width="32%" alt="Mochi's flying kick when a system opens">
+</p>
+<p align="center"><em>The bundled <a href="#themes">Bamboo Dojo</a> theme, starring Mochi the kung fu panda (launcher preview on a computer)</em></p>
 
 A multi-system retro game console with an EmulationStation-style launcher, for the Espressif ESP32-P4-Function-EV-Board.
 
 Games come from a microSD card laid out like RetroPie's, with box art, screenshots and game details, which the console can also scrape over Wi-Fi. USB gamepads plug into the USB-A port. The launcher has themes, favorites, sorting, folders, save states, bezels around the game, and a web page for copying files to the card from a computer.
 
-**Systems:** NES, Super Nintendo, Game Boy, Game Boy Color, Game Boy Advance, Sega Genesis / Mega Drive, Master System, Game Gear, PC Engine / TurboGrafx-16, Atari 2600, and six arcade games (Pac-Man, Ms. Pac-Man, Galaga, Donkey Kong, BurgerTime, Space Invaders) from MAME ROM sets.
+**Systems:** NES, Super Nintendo, Game Boy, Game Boy Color, Game Boy Advance, Sega Genesis / Mega Drive, Master System, Game Gear, PC Engine / TurboGrafx-16, Atari 2600, Sinclair ZX Spectrum (48K and 128K; needs its [system ROMs](extras/SD_CARD_LAYOUT.md#zx-spectrum)), and six arcade games (Pac-Man, Ms. Pac-Man, Galaga, Donkey Kong, BurgerTime, Space Invaders) from MAME ROM sets.
 
 ## Hardware
 
@@ -34,6 +45,8 @@ With its own power supply, the gamepad stays connected. You can still connect a 
 
 - **USB Gamepads:** PS5 DualSense / DualSense Edge, DualShock 4, Xbox-style (XInput, including 8BitDo 2.4 GHz receivers in X mode), Retro-Bit, and generic USB HID gamepads.
 - **Bluetooth:** a PS5 DualSense, with the optional ESP32 radio. Off by default; switch it on and pair in Controller settings.
+- **ZX Spectrum games:** the controller also has the number keys and some letters. See [the buttons and how to start a game](extras/SD_CARD_LAYOUT.md#zx-spectrum-controller). It also [starts as a computer](extras/SD_CARD_LAYOUT.md#zx-spectrum-as-a-computer), to write and keep your own BASIC programs.
+- **USB Keyboards:** for the menus and games, and as the ZX Spectrum's keyboard. Plug it in directly: keyboards, like all controllers that aren't high-speed devices, don't work through a USB 2.0 hub.
 - **Touchscreen (GT911):**
   - **Swipe Left / Right / Up / Down:** Navigate systems, game lists, and menus (natural vertical scrolling)
   - **Tap:** Open / Launch / Select (`A`)
@@ -73,6 +86,7 @@ extras/tools/launcher_host/launcher_host /Volumes/<card> --prepare
 The launcher has a built-in look. More themes go in `/themes` on the card; pick one under START > User interface settings > Theme.
 
 - **Desk of Ladyada** is included, in [`extras/themes/`](extras/themes). Copy its folder to `/themes/` on the card. It has an animated splash, a panning city and a mascot.
+- **Bamboo Dojo** is included too: Mochi, a kung fu panda, in a bamboo forest at night. Same features, copied the same way; `extras/tools/make_bamboo_dojo_theme.py` draws it.
 - **EmulationStation and Batocera themes** (Carbon, Pixel, Art Book Next, ...) convert with `extras/tools/theme_convert.py`. See [Themes](extras/SD_CARD_LAYOUT.md#themes) in `SD_CARD_LAYOUT.md`.
 - **Making your own:** [`extras/THEMES.md`](extras/THEMES.md) covers every file and setting, and how to keep a theme fast on the board.
 
@@ -100,7 +114,7 @@ extras/themes/                 themes to copy to the card
 
 The library's own code is MIT. Licensing is per file, recorded with [REUSE](https://reuse.software) in [`REUSE.toml`](REUSE.toml) and file headers, with the license texts in [`LICENSES/`](LICENSES). The exceptions:
 
-- **The emulators keep their own licenses.** NES (nofrendo), Game Boy (gnuboy), PC Engine (PCE-GO) and Atari 2600 (Stella): GPL-2.0-only. Game Boy Advance (mGBA): MPL-2.0 (see [`src/machines/gba/core/LICENSE`](src/machines/gba/core/LICENSE)). Master System / Game Gear (SMS Plus): GPL-2.0-or-later, with an MIT Z80. Genesis (GwENESIS): GPL-3.0-or-later, with the Musashi 68000 and Marat Fayzullin's Z80 under **non-commercial** terms. SNES (snes9x): the **non-commercial** Snes9x license. Each core's `VENDORED.md` says where it came from and what was changed. Because of the non-commercial parts, don't sell anything with this firmware on it.
+- **The emulators keep their own licenses.** NES (nofrendo), Game Boy (gnuboy), PC Engine (PCE-GO) and Atari 2600 (Stella): GPL-2.0-only. Game Boy Advance (mGBA): MPL-2.0 (see [`src/machines/gba/core/LICENSE`](src/machines/gba/core/LICENSE)). Master System / Game Gear (SMS Plus): GPL-2.0-or-later, with an MIT Z80. Genesis (GwENESIS): GPL-3.0-or-later, with the Musashi 68000 and Marat Fayzullin's Z80 under **non-commercial** terms. ZX Spectrum (ESPectrum): GPL-3.0-or-later. SNES (snes9x): the **non-commercial** Snes9x license. Each core's `VENDORED.md` says where it came from and what was changed. Because of the non-commercial parts, don't sell anything with this firmware on it.
 - `src/boards/metro_p4/pi_display2/pi_display2_init_tables.h` is GPL-2.0-only: panel register values from the Raspberry Pi Linux driver.
 - The launcher's fonts are OFL-1.1 and Bitstream-Vera.
 

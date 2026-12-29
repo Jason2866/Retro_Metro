@@ -56,10 +56,15 @@ mkdir -p "$OBJ/a2600"
 (cd "$OBJ/a2600" && for f in "$SRC/machines/a2600/core"/*.cpp; do c++ $FLAGS -std=c++11 -w -c "$f"; done && cc $FLAGS -w -c "$SRC/machines/a2600/core/Thumbulator.c")
 c++ $FLAGS -std=c++17 -Wall -I"$SRC" -c "$SRC/machines/a2600/rm_a2600.cpp" -o "$OBJ/a2600/rm_a2600_glue.o"
 
+# ZX Spectrum: ESPectrum's core (src/machines/zx/core).
+mkdir -p "$OBJ/zx"
+rm -f "$OBJ"/zx/*.o
+(cd "$OBJ/zx" && for f in "$SRC/machines/zx/core"/*.cpp "$SRC/machines/zx/rm_zx.cpp"; do c++ $FLAGS -std=c++17 -Wall -I"$SRC" -I"$MINIZ" -c "$f"; done)
+
 "$HERE/../host_common/build_arcade.sh" "$OBJ"
 c++ $FLAGS -std=c++17 -Wall -Wextra -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I"$SRC" -I"$MINIZ" \
     "$SRC/machines/rm_machine.cpp" "$SRC/machines/nes/rm_nes.cpp" "$SRC/machines/gb/rm_gb.cpp" \
-    "$SRC/rom/rm_rom_loader.cpp" "$SRC/settings/rm_settings.cpp" "$SRC/input/rm_controls.cpp" "$SRC/catalog/rm_systems.cpp" "$SRC/video/rm_video_scale.cpp" "$HERE/main.cpp" \
-    "$OBJ"/nes/*.o "$OBJ"/gb/*.o "$OBJ"/sms/*.o "$OBJ/rm_sms.o" "$OBJ"/pce/*.o "$OBJ/rm_pce.o" "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$OBJ/libarcade.a" -o "$HERE/game_host"
+    "$SRC/rom/rm_rom_loader.cpp" "$SRC/settings/rm_settings.cpp" "$SRC/input/rm_controls.cpp" "$SRC/input/rm_keyboard.cpp" "$SRC/catalog/rm_systems.cpp" "$SRC/video/rm_video_scale.cpp" "$HERE/main.cpp" \
+    "$OBJ"/nes/*.o "$OBJ"/gb/*.o "$OBJ"/sms/*.o "$OBJ/rm_sms.o" "$OBJ"/pce/*.o "$OBJ/rm_pce.o" "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ"/zx/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$OBJ/libarcade.a" -o "$HERE/game_host"
 
 echo "built: $HERE/game_host"

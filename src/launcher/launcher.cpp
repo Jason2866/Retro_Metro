@@ -65,7 +65,7 @@ uint32_t accent_for(const char* id) {
 	} map[] = {
 		{"nes", 0xD9453B},      {"snes", 0x7B5FD3},      {"gb", 0x8DB43A},           {"gbc", 0xE0A526},
 		{"gba", 0x4C6FD8},      {"megadrive", 0x3F7FE0}, {"mastersystem", 0x29A3A3}, {"gamegear", 0x2E6EB0},
-		{"pcengine", 0xE07B2B}, {"atari2600", 0xB5651D}, {"atarilynx", 0xC9A227},    {"coleco", 0x5577AA},
+		{"pcengine", 0xE07B2B}, {"atari2600", 0xB5651D}, {"zxspectrum", 0xD7263D}, {"atarilynx", 0xC9A227},    {"coleco", 0x5577AA},
 		{"doom", 0xA3231F},
 	};
 	for (auto& m : map)
@@ -210,6 +210,7 @@ const std::vector<Menu>& menu_templates() {
 					  {MI::SET, "", "Button layout", "input.layout", 0, nullptr},
 					  {MI::SUB, "", "Button mapping", "", M_REMAP_SYS, nullptr},
 					  {MI::SET, "", "Hotkey (in-game menu)", "input.hotkey", 0, nullptr},
+					  {MI::SET, "", "USB keyboard", "input.keyboard", 0, nullptr},
 				  }};
 	m[M_UI] = {"User interface settings",
 	           {
@@ -293,6 +294,7 @@ const std::vector<Menu>& menu_templates() {
 			{MI::ACTION, LV_SYMBOL_PLAY, "Resume", "game.resume", 0, nullptr},
 			{MI::ACTION, LV_SYMBOL_SAVE, "Save state", "game.save", 0, nullptr},
 			{MI::ACTION, LV_SYMBOL_DOWNLOAD, "Load state", "game.load", 0, "Nothing saved in this slot yet."},
+			{MI::ACTION, LV_SYMBOL_EDIT, "Save as program", "program.save", 0, nullptr},
 			{MI::SET, LV_SYMBOL_LIST, "State slot", "game.slot", 0, nullptr},
 			{MI::INFO, "", "In this slot", "game.slot.info", 0, nullptr},
 			{MI::ACTION, LV_SYMBOL_REFRESH, "Reset game", "game.reset", 0, nullptr},
@@ -468,7 +470,7 @@ void ui_sound(rm_ui_sound_t s);
 void fit_wifi_menu();
 void wifi_join(const std::string& ssid, const std::string& password, hal_net_auth_t auth = HAL_NET_AUTH_UNKNOWN);
 void update_header();
-void kb_open(const std::string& title, std::function<void(const std::string&)> done);
+void kb_open(const std::string& title, std::function<void(const std::string&)> done, const std::string& text_ = "");
 std::vector<hal_net_ap_t> g_wifi_aps;  // the last scan: M_WIFI's rows point at these names
 
 // Where rm_gba.cpp looks for a real Game Boy Advance BIOS.
@@ -481,6 +483,11 @@ bool gba_bios_on_card() {
 // overscan to crop (NES, Master System...), not on a Game Boy; "Palette"
 // only on the Game Boy; "Screen rotation" only on Arcade; "Faster" only on SNES.
 bool row_applies(const MenuItem& it) {
+	// On an emulated computer: BASIC, and the player's own programs.
+	if (!strcmp(it.id, "program.save")) {
+		char name[128];
+		return ui && ui->platform.info && ui->platform.info("game.program", name, sizeof(name), ui->platform.ctx);
+	}
 	// A game to mark: not a folder, not an empty list.
 	if (it.type == MI::FAVORITE) return ui && cur_sys() && selected() && !selected()->is_folder;
 	// The per-system rows follow the highlighted game's system; in Favorites
@@ -702,7 +709,12 @@ std::vector<std::pair<lv_obj_t*, ArtMem*>> g_art_user;          // widget -> wha
 std::vector<std::pair<lv_obj_t*, std::string>> g_art_reload;  // a game took the memory: show these again after
 std::vector<lv_obj_t*> g_art_watched;                          // widgets with art_widget_gone() on their deletion
 uint32_t g_art_clock = 0;
-const size_t ART_MEM_IDLE_MAX = 4 * 1024 * 1024;
+const size_t ART_MEM_IDLE_MAX = 8 * 1024 * 1024;
+// LVGL's own image cache, for pictures shown from their files (screenshots),
+// once the splash is over. With LV_CACHE_DEF_SIZE (16 MB) the two together
+// filled PSRAM, and what a game then got back was in pieces: a GBA game found
+// no block for its ROM.
+const uint32_t LV_CACHE_MAX = 4 * 1024 * 1024;
 bool g_art_mem_off = false;  // between launcher_release_memory() and launcher_restore_memory()
 
 template <typename T>
@@ -873,7 +885,15 @@ void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
 	// A new picture during a game: the one shown before it isn't to come back after.
 	auto r = art_find(g_art_reload, img);
 	if (r != g_art_reload.end()) g_art_reload.erase(r);
-	std::string cached = file_exists(path) ? art_cache_path(path, v) : std::string();
+	// The cache first: it mostly answers from its index, while each look for a
+	// file searches its folder on the card, slow with thousands of games in it.
+	std::string cached = art_cache_path(path, v);
+	size_t n = cached.size();
+	ArtMem* m = n > 4 && !strcmp(cached.c_str() + n - 4, ".bin") ? art_mem_get(cached) : nullptr;
+	if (!m) {  // not prepared, or not to be kept in memory; or gone from the card since the index was made
+		if (cached != path && !file_exists(cached.c_str())) cached = path;
+		if (cached == path && !file_exists(path)) cached.clear();
+	}
 	if (cached.empty() ||
 	    (!g_jpeg && is_jpeg(cached))) {  // none, or not converted and this host can't decode it every frame
 		lv_obj_set_hidden(img, true);
@@ -884,8 +904,6 @@ void set_art(lv_obj_t* img, const char* path, ArtVariant v = ArtVariant::NONE) {
 		}
 		return;
 	}
-	size_t n = cached.size();
-	ArtMem* m = n > 4 && !strcmp(cached.c_str() + n - 4, ".bin") ? art_mem_get(cached) : nullptr;
 	if (m) {
 		art_show(img, m);
 	} else {
@@ -1553,15 +1571,8 @@ void cover_stand_in(bool show) {
 	lv_obj_set_hidden(ui->cover_ph_label, !show || console);
 }
 
-void show_art_now() {
-	if (ui->view != View::GAMES) return;
-	const rm_entry_t* e = selected();
-	if (!e) return;
-	set_art(ui->cover, e->is_folder ? "" : cover_of(e), ArtVariant::COVER);
-	if (!e->is_folder) cover_stand_in(lv_obj_is_hidden(ui->cover));  // its picture wasn't there after all
-	set_art(ui->logo, e->is_folder ? "" : e->marquee, ArtVariant::MARQUEE);
-	// With a logo shown, the title moves below it; without, it takes its place.
-	bool logo = !lv_obj_is_hidden(ui->logo);
+// The title and the lines under it: below the logo, or without one in its place.
+void place_details(bool logo) {
 	int y0 = logo ? LIST_Y + 112 : LIST_Y;
 	lv_obj_set_y(ui->d_title, y0);
 	lv_obj_update_layout(ui->d_title);
@@ -1571,6 +1582,16 @@ void show_art_now() {
 	lv_obj_set_y(ui->d_line2, y + 26);
 	lv_obj_set_y(ui->d_line3, y + 52);
 	for (int i = 0; i < 5; i++) lv_obj_set_y(ui->rating[i], y + 86);
+}
+
+void show_art_now() {
+	if (ui->view != View::GAMES) return;
+	const rm_entry_t* e = selected();
+	if (!e) return;
+	set_art(ui->cover, e->is_folder ? "" : cover_of(e), ArtVariant::COVER);
+	if (!e->is_folder) cover_stand_in(lv_obj_is_hidden(ui->cover));  // its picture wasn't there after all
+	set_art(ui->logo, e->is_folder ? "" : e->marquee, ArtVariant::MARQUEE);
+	place_details(!lv_obj_is_hidden(ui->logo));
 }
 
 void update_games_view() {
@@ -1713,7 +1734,7 @@ void update_games_view() {
 			lv_obj_set_style_bg_color(ui->rating[i], hex(i < filled ? acc : COL_TRACK), 0);
 		}
 	}
-	show_art_now();  // positions the text for "no logo"; art itself is deferred
+	place_details(!e->is_folder && *e->marquee);  // the art itself is deferred: reading it here held up scrolling
 	lv_obj_set_hidden(ui->cover, true);
 	lv_obj_set_hidden(ui->logo, true);
 	lv_timer_reset(ui->art_timer);
@@ -2163,7 +2184,31 @@ void remap_changed(const char* system, size_t i) {
 	setting_changed(key);
 }
 
+// "Save as program": asks for a name, and again if there is one like it.
+void program_ask(const std::string& title, const std::string& text, const std::string& replace) {
+	kb_open(
+		title,
+		[replace](const std::string& name) {
+			if (name.find_first_not_of(" .") == std::string::npos) return;
+			char out[8];
+			if (name != replace &&
+		        ui->platform.info(("game.program.exists:" + name).c_str(), out, sizeof(out), ui->platform.ctx))
+				return program_ask("There is one by that name. Done again replaces it", name, name);
+			static std::string id;
+			id = "game.program:" + name;
+			static MenuItem save;
+			save = {MI::ACTION, "", "Save as program", id.c_str(), 0, nullptr};
+			ui->pending = &save;
+		},
+		text);
+}
+
 void run_action(const MenuItem& it) {
+	if (!strcmp(it.id, "program.save")) {
+		char name[128] = "";
+		ui->platform.info("game.program", name, sizeof(name), ui->platform.ctx);
+		return program_ask("Name of the program", name, "");
+	}
 	if (!strcmp(it.id, "game.resume")) return close_menu();
 	if (!strcmp(it.id, "net.rescan")) {
 		rm_net_scan();
@@ -2209,7 +2254,7 @@ void run_action(const MenuItem& it) {
 			if (rm_catalog_is_favorites(s) || !rm_scrape_supported(s->info->id)) continue;
 			rm_scrape_add_system(s->info->id, s->info->short_name, s->dir);
 			for (uint32_t k = 0; k < s->entry_count; k++)
-				if (!s->entries[k].is_folder) rm_scrape_add_game(s->entries[k].path);
+				if (!s->entries[k].is_folder && !s->entries[k].builtin) rm_scrape_add_game(s->entries[k].path);
 			if (added++ < 3) names += std::string(names.empty() ? "" : ", ") + s->info->short_name;
 		}
 		if (!added)
@@ -2444,6 +2489,12 @@ const rm_entry_t* saver_pick(const rm_system_t** sys_out) {
 	return nullptr;
 }
 
+// The slideshow keeps no pictures: it hardly ever shows one twice.
+void saver_forget() {
+	lv_image_cache_drop(nullptr);
+	art_mem_trim(0);
+}
+
 // The next slide: the screenshot large on one side (sides swap each time,
 // so nothing stays put on the screen), the box art, name, system and year on
 // the other. Without a screenshot the box art takes the big space.
@@ -2463,6 +2514,7 @@ void saver_slide(lv_timer_t* = nullptr) {
 		               (int32_t)lv_rand(40, LAUNCHER_HEIGHT - 80));
 		return;
 	}
+	saver_forget();
 	ui->saver_left = !ui->saver_left;
 	const int BIG_W = 860, BIG_H = 640, COL_W = 300, M = 40;
 	int big_x = ui->saver_left ? M : LAUNCHER_WIDTH - M - BIG_W;
@@ -2519,6 +2571,9 @@ void saver_start() {
 	lv_obj_set_style_bg_opa(ui->saver, LV_OPA_COVER, 0);
 	lv_obj_set_scrollable(ui->saver, false);
 	if (style == SAVER_SLIDES) {
+		// LVGL doesn't show a picture that is larger than its cache, and a
+		// 1920x1080 screenshot takes 8 MB. Only one is there at a time.
+		lv_image_cache_resize(LV_CACHE_DEF_SIZE, false);
 		ui->saver_shot = lv_image_create(ui->saver);
 		lv_image_set_inner_align(ui->saver_shot, LV_IMAGE_ALIGN_CENTER);
 		lv_image_set_antialias(ui->saver_shot, false);  // pixels stay sharp, and it's quicker
@@ -2540,6 +2595,10 @@ void saver_stop() {
 	ui->saver_timer = nullptr;
 	if (ui->saver_prev) lv_screen_load(ui->saver_prev);
 	lv_obj_delete(ui->saver);
+	if (ui->saver_style == SAVER_SLIDES) {
+		saver_forget();
+		lv_image_cache_resize(LV_CACHE_MAX, true);
+	}
 	ui->saver = ui->saver_prev = ui->saver_shot = ui->saver_cover = ui->saver_name = ui->saver_info = nullptr;
 	ui->saver_style = -1;
 }
@@ -2675,12 +2734,14 @@ void kb_render() {
 	k.drawn_layer = k.layer;
 }
 
-void kb_open(const std::string& title, std::function<void(const std::string&)> done) {
+void kb_open(const std::string& title, std::function<void(const std::string&)> done, const std::string& text_) {
 	auto& k = ui->kb;
 	if (k.root) lv_obj_delete(k.root);
 	k = Ui::Keyboard{};
 	k.done = std::move(done);
-	lv_obj_t* dim = k.root = box(lv_screen_active(), 0, 0, LAUNCHER_WIDTH, LAUNCHER_HEIGHT, 0x000000, LV_OPA_60);
+	k.text = text_.substr(0, KB_MAX);
+	// In a game the picture is on the top layer, over the screen.
+	lv_obj_t* dim = k.root = box(ui->ingame ? lv_layer_top() : lv_screen_active(), 0, 0, LAUNCHER_WIDTH, LAUNCHER_HEIGHT, 0x000000, LV_OPA_60);
 	int h = 54 + 76 + 5 * (KB_KEY_H + KB_GAP) + KB_PAD;
 	lv_obj_t* p = box(dim, (LAUNCHER_WIDTH - KB_W) / 2, (HINT_Y - h) / 2, KB_W, h, COL_CARD);
 	lv_obj_set_style_radius(p, 18, 0);
@@ -3335,7 +3396,8 @@ bool launcher_art_step(void) {
 		if (ready > before) g_art_built += (size_t)(ready - before);
 		if (g_art_next < g_art_jobs.size()) return true;
 	}
-	art_cache_index_end();
+	// The index stays, for set_art(). A rescan, which also follows a scrape or
+	// a web upload, makes a new one.
 	return false;
 }
 
@@ -3478,6 +3540,7 @@ void launcher_create(const char* art_prefix, const launcher_platform_t* platform
 	// the panorama's layers then failed to decode on every other frame: the
 	// launcher flickered.
 	lv_image_cache_drop(nullptr);
+	lv_image_cache_resize(LV_CACHE_MAX, true);
 	build_all();
 }
 
@@ -3551,6 +3614,38 @@ void launcher_reload(void) {
 		}
 		break;
 	}
+}
+
+bool launcher_keyboard_open(void) {
+	return ui && ui->kb.root;
+}
+
+void launcher_type(char c) {
+	if (!ui || !ui->kb.root) return;
+	auto& k = ui->kb;
+	ui->last_input = ui->last_call;  // the screen saver's
+	if (c == '\n') {
+		ui_sound(RM_UI_SOUND_SELECT);
+		return kb_finish();
+	}
+	if (c == 0x1b) {
+		ui_sound(RM_UI_SOUND_BACK);
+		return kb_close();
+	}
+	if (c == '\b') {
+		if (!k.text.empty()) k.text.pop_back();
+	} else if (c >= ' ' && c <= '~' && k.text.size() < KB_MAX) {
+		k.text += c;
+	}
+	kb_render();
+}
+
+void launcher_system_changed(const char* id, const char* note) {
+	if (!ui) return;
+	ui->rescan_note = note;
+	launcher_rescan_prepare();
+	rm_catalog_rescan_system(id);
+	launcher_reload();
 }
 
 void launcher_input(uint32_t held, uint32_t now) {

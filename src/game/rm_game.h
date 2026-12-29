@@ -118,6 +118,15 @@ bool rm_game_behind(void);
 // the skip-ahead branch after falling too far behind.
 void rm_game_frame_stats(uint64_t* catchup, uint64_t* skipped);
 
+// Programs the player writes on an emulated computer (RM_BASIC_EXT and
+// RM_PROGRAMS_FOLDER in rm_systems.h). rm_game_action("game.program:<name>")
+// keeps the running one under that name. False: this game isn't such a
+// program. `out` gets the name it has, "" if none yet.
+bool rm_game_program_name(char* out, size_t cap);
+bool rm_game_program_exists(const char* name);
+// Whether one was kept since the last call: the catalog doesn't have it yet.
+bool rm_game_take_program_saved(void);
+
 #ifdef __cplusplus
 }
 #endif

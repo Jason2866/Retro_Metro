@@ -116,7 +116,7 @@ td.act button{padding:3px 8px;font-size:13px}
 </div>
 <div id="jobs"></div>
 <div id="drop"><table id="list"></table><div id="empty" hidden>This folder is empty. Drop files here to upload them.</div></div>
-<p class="note">ROMs go in <b>/roms/&lt;system&gt;</b> (nes, snes, gb, gbc, gba, megadrive, mastersystem, pce, atari2600, arcade...).
+<p class="note">ROMs go in <b>/roms/&lt;system&gt;</b> (nes, snes, gb, gbc, gba, megadrive, mastersystem, pce, atari2600, zxspectrum, arcade...).
 The console finds new games by itself a few seconds after an upload.</p>
 </main>
 <script>

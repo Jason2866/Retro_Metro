@@ -22,6 +22,7 @@ const rm_system_info_t RM_SYSTEMS[] = {
 	{"pcengine", "pcengine", "tg16", "PC Engine / TurboGrafx-16", "PC Engine", ".pce .zip"},
 	{"atari2600", "atari2600", "", "Atari 2600", "Atari 2600", ".a26 .bin .zip"},
 	{"arcade", "arcade", "mame mame-libretro fbneo", "Arcade", "Arcade", ".zip"},
+	{"zxspectrum", "zxspectrum", "spectrum zx", "Sinclair ZX Spectrum", "ZX Spectrum", ".tap .tzx .z80 .sna .zip"},
 	{"atarilynx", "atarilynx", "", "Atari Lynx", "Lynx", ".lnx .zip"},
 	{"coleco", "coleco", "colecovision", "ColecoVision", "ColecoVision", ".col .rom .zip"},
 	{"doom", "ports/doom", "doom", "Doom", "Doom", ".wad"},
@@ -95,4 +96,19 @@ bool rm_system_accepts(const rm_system_info_t* sys, const char* filename) {
 		p = e;
 	}
 	return false;
+}
+
+bool rm_is_basic(const char* path) {
+	const char* dot = strrchr(path, '.');
+	return dot && !strcmp(dot, RM_BASIC_EXT);
+}
+
+bool rm_is_own_program(const char* path) {
+	return strstr(path, "/" RM_PROGRAMS_FOLDER "/") != nullptr;
+}
+
+const char* const* rm_spectrum_rom_names(bool is128) {
+	static const char* const ROM48[] = {"spectrum48.rom", "spec48.rom", "48.rom", nullptr};
+	static const char* const ROM128[] = {"spectrum128.rom", "spec128uk.rom", "128.rom", nullptr};
+	return is128 ? ROM128 : ROM48;
 }

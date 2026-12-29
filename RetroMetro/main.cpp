@@ -235,16 +235,27 @@ static void screen_begin() {
 #endif
 }
 
-// ---- Input: every USB pad, by position, through the Button layout ----------------
+// ---- Input: every USB pad, by position, through the Button layout, and keyboards ----------------
 
 static uint32_t pads_held() {
 	uint32_t m = 0;
+	rm_keyboard_t keys = {};
+	size_t n = 0;
 	int layout = rm_settings_get("input.layout");
 	for (int i = 0; i < HAL_GAMEPAD_MAX; i++) {
 		hal_gamepad_state_t s;
-		if (hal_gamepad_get(i, &s) && s.supported) m |= rm_controls_from_pad(s.buttons, layout);
+		if (!hal_gamepad_get(i, &s)) continue;
+		if (s.supported) m |= rm_controls_from_pad(s.buttons, layout);
+		if (!s.keyboard) continue;
+		keys.modifiers |= s.keys.modifiers;  // of two keyboards, the keys of both
+		for (uint8_t u : s.keys.usages)
+			if (u && n < sizeof(keys.usages) && !memchr(keys.usages, u, n)) keys.usages[n++] = u;
 	}
-	return m;
+	const bool spectrum = rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum");
+	const rm_keyboard_mode_t mode = spectrum                 ? RM_KEYBOARD_SPECTRUM
+	                                : launcher_keyboard_open() ? RM_KEYBOARD_TEXT
+	                                                           : RM_KEYBOARD_PAD;
+	return m | rm_keyboard_update(&keys, mode, rm_settings_get("input.keyboard"), launcher_type);
 }
 
 #ifdef RM_BOARD_ESP32_P4_EV
@@ -744,7 +755,7 @@ static bool game_action(const char* id) {
 			// Saving and loading say so for a moment ("Saved to slot 2"), over the
 			// paused game, then it resumes by itself: a tester couldn't tell
 			// whether a save had happened.
-			if (!strcmp(id, "game.save") || !strcmp(id, "game.load")) {
+			if (!strcmp(id, "game.save") || !strcmp(id, "game.load") || !strncmp(id, "game.program:", 13)) {
 				lv_obj_t* n = show_note(lv_layer_top(), note);
 				rm_delay(strlen(note) > 40 ? 4000 : 1000);  // a reason to read
 				lv_obj_delete(n);
@@ -754,6 +765,7 @@ static bool game_action(const char* id) {
 		case RM_GAME_ACTION_QUIT:
 			launcher_game_menu_close();
 			game_stop();
+			if (rm_game_take_program_saved()) launcher_system_changed("zxspectrum", "Adding your programs...");
 			return true;
 		default: return false;  // DECLINED: the menu explains
 	}
@@ -872,12 +884,14 @@ static bool on_action(const char* id, void*) {
 
 static bool on_info(const char* id, char* out, size_t cap, void*) {
 	if (!strcmp(id, "game.slot.info")) return rm_game_slot_info(out, cap), true;
+	if (!strcmp(id, "game.program")) return rm_game_program_name(out, cap);
+	if (!strncmp(id, "game.program.exists:", 20)) return rm_game_program_exists(id + 20);
 	if (!strncmp(id, "pad.", 4)) {
 		hal_gamepad_state_t s;
 		int slot = atoi(id + 4) - 1;
 		if (slot < 0 || slot >= HAL_GAMEPAD_MAX || !hal_gamepad_get(slot, &s))
 			return snprintf(out, cap, "Not connected"), true;
-		return snprintf(out, cap, "%s%s", s.name, s.supported ? "" : " (not supported)"), true;
+		return snprintf(out, cap, "%s%s", s.name, s.supported || s.keyboard ? "" : " (not supported)"), true;
 	}
 	if (!strcmp(id, "bt.status")) {
 		if (!BT_GAMEPAD_AVAILABLE) return false;  // the launcher leaves Bluetooth's rows out

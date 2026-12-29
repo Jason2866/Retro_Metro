@@ -8,12 +8,17 @@
 //
 // The USB stack runs in its own tasks; hal_gamepad_get() takes a consistent
 // snapshot and is safe to call from any task.
+//
+// A keyboard takes a slot too, with `keyboard` set and its keys in `keys`
+// instead of `buttons` (src/input/rm_keyboard.h).
 
 #ifndef RM_HAL_GAMEPAD_H
 #define RM_HAL_GAMEPAD_H
 
 #include <stdbool.h>
 #include <stdint.h>
+
+#include "input/rm_keyboard.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -29,6 +34,8 @@ typedef struct {
 	char name[40];             // product string, or the decoder's name
 	const char* kind;          // "DualShock 4", "generic", "unsupported"
 	uint32_t buttons;          // USB_PAD_* bits
+	bool keyboard;             // `supported` is then false: it has no pad buttons
+	rm_keyboard_t keys;        // the keys held
 	uint32_t report_count;     // input reports received since it got this slot
 	uint16_t report_len;
 	uint8_t report[HAL_GAMEPAD_REPORT_MAX];  // the latest raw report

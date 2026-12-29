@@ -86,11 +86,16 @@ typedef struct {
 	// Why the last state_load() failed, if the core knows ("saved with the
 	// original BIOS..."), else NULL. NULL: never known.
 	const char* (*state_load_error)(void);
+	// For a machine that is a computer to write programs on: keeps what is in
+	// its memory as a file it can start, with this extension (".z80"). NULL:
+	// it isn't one.
+	bool (*program_save)(const char* path);
+	const char* program_ext;
 } rm_machine_t;
 
 // The machine for a Retro_Metro system id ("nes", "gb", "gbc", "mastersystem",
-// "gamegear", "pcengine", "megadrive", "snes", "atari2600", "arcade"), or NULL if
-// that system has no core yet.
+// "gamegear", "pcengine", "megadrive", "snes", "atari2600", "arcade",
+// "zxspectrum"), or NULL if that system has no core yet.
 const rm_machine_t* rm_machine_for(const char* system_id);
 
 #ifdef __cplusplus
