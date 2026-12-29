@@ -326,7 +326,8 @@ int main(int argc, char **argv) {
     long size = stat(state.c_str(), &st) == 0 ? (long)st.st_size : -1;
     int diff_px = 0;
     rm_video_format_t fb = frame_format();
-    for (int i = 0; i < fb.w * fb.h && i < (int)last_a.size(); i++) diff_px += last_a[i] != M->frame()[i];
+    const uint16_t* now = M->frame();  // once: some systems make the picture in it
+    for (int i = 0; i < fb.w * fb.h && i < (int)last_a.size(); i++) diff_px += last_a[i] != now[i];
     if (!shots.empty()) {  // --shot F:prefix -> prefix_uninterrupted.png / prefix_after_load.png
       rm_video_rect_t r1;
       rm_video_fit(&fb, aspect, crop, RM_SCREEN_W, RM_SCREEN_H, &r1);

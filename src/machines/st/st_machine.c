@@ -1560,7 +1560,10 @@ st_more_t st_more(void) {
 }
 
 void st_set_more(const st_more_t* m) {
-	if (m->mono != g_more.mono) memset(g_frame, 0, FRAME_SIZE);
+	if (m->mono != g_more.mono) {  // no picture from the last time with this monitor
+		memset(g_frame, 0, FRAME_SIZE);
+		memset(g_mono_frame, 0, MONO_PICTURE_LINES * MONO_LINE_BYTES);
+	}
 	g_more = *m;
 	if (g_more.head_b >= ST_DISK_TRACKS) g_more.head_b = 0;
 }

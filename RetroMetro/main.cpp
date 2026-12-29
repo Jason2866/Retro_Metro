@@ -492,6 +492,7 @@ static struct Shown1bit {
 	uint16_t* bits = nullptr;            // like the frame; without memory, all rows are written
 	const uint16_t* fb = nullptr;        // the framebuffer; NULL: nothing that is still there
 	uint16_t x = 0, y = 0, w = 0, h = 0;  // where
+	uint32_t lost[16] = {};               // a bit for each of the frame's rows that something was drawn over
 } g_shown_1bit[2];
 
 static void blit_1bit(const uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* r, uint16_t* fb,
@@ -499,6 +500,11 @@ static void blit_1bit(const uint16_t* frame, const rm_video_format_t* fmt, const
 	Shown1bit* s = g_shown_1bit[1].fb == fb || (g_shown_1bit[0].fb && g_shown_1bit[0].fb != fb) ? &g_shown_1bit[1]
 	                                                                                          : &g_shown_1bit[0];
 	const bool same = s->bits && s->fb == fb && s->x == x && s->y == y && s->w == w && s->h == h;
+	// Rows that were drawn over have to differ from the frame, whatever is in it
+	const uint32_t words = fmt->w / 16;
+	for (uint32_t i = 0; same && i < fmt->h && i < sizeof(s->lost) * 8; i++)
+		if (s->lost[i / 32] >> i % 32 & 1) s->bits[i * words + r->src_x / 16] = ~frame[i * words + r->src_x / 16];
+	memset(s->lost, 0, sizeof(s->lost));
 	hal_blit_1bit(frame, fmt->w, r->src_x, r->src_y, r->src_w, r->src_h, fb, x, y, w, h, same ? s->bits : nullptr);
 	if (s->bits) memcpy(s->bits, frame, (size_t)fmt->w * fmt->h / 8);
 	s->fb = fb;
@@ -512,12 +518,12 @@ static void blit_1bit(const uint16_t* frame, const rm_video_format_t* fmt, const
 static void shown_1bit_lost(const uint16_t* fb, const rm_video_format_t* fmt, uint32_t y, uint32_t rows) {
 	for (Shown1bit& s : g_shown_1bit) {
 		if (s.fb != fb) continue;
-		if (!rows || !s.bits || !s.h) {
+		if (!rows || !s.bits || !s.h || fmt->h > sizeof(s.lost) * 8) {
 			s.fb = nullptr;
 			continue;
 		}
 		const uint32_t from = y > s.y ? (y - s.y) * fmt->h / s.h : 0, to = (y + rows - s.y) * fmt->h / s.h + 1;
-		for (uint32_t i = from; i <= to && i < fmt->h; i++) s.bits[i * (fmt->w / 16)] ^= 0xffff;
+		for (uint32_t i = from; i <= to && i < fmt->h; i++) s.lost[i / 32] |= 1u << i % 32;
 	}
 }
 
