@@ -57,7 +57,12 @@ Traps:
 | `extras/tools/` | programs for the computer: tests, preview, converters |
 | `SelfTest/` | Arduino sketches, one per part, and the GBA JIT's test |
 
-Some places still name files that this fork doesn't have: `DEVNOTES`, `examples/`, and with them `extras/tools/release_bin.sh`. Don't rely on them.
+Many comments cite `DEVNOTES #n`, notes that this fork doesn't have. They are in the repositories that the code came from, with numbers of their own:
+
+- the arcade games, `src/cpu/`, `src/arch/`, `src/hal/arcade_*` and the NES core: [Adafruit_Arcade_Machines](https://github.com/adafruit/Adafruit_Arcade_Machines/blob/main/extras/DEVNOTES.md)
+- everything else: [Adafruit_Retro_Metro](https://github.com/adafruit/Adafruit_Retro_Metro/blob/main/extras/DEVNOTES.md)
+
+They describe the original boards, so check what they say before you apply it here.
 
 ## How it runs
 

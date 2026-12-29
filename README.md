@@ -105,8 +105,8 @@ src/cpu/                       CPU cores for the arcade machines
 src/launcher/                  the launcher (LVGL)
 src/catalog/ src/net/ ...      the card scan, Wi-Fi, scraper, web page, settings
 RetroMetro/                    the console
-examples/SelfTest/             one sketch per part
-extras/tools/                  computer tools: preview, card preparation, theme and bezel converters, release_bin.sh
+SelfTest/                      one sketch per part
+extras/tools/                  computer tools: preview, card preparation, theme and bezel converters, tests
 extras/EMULATOR_TEST.md        testing the firmware in an emulator, without a board (for people and AI agents)
 extras/themes/                 themes to copy to the card
 ```

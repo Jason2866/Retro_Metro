@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Making a Retro_Metro theme
 
-A theme is a folder on the SD card, `/themes/<name>/`, with a `theme.xml` and pictures. Pick it under START > User interface settings > Theme. This guide covers everything a theme can contain, and how to make each part look right **and run well on the board**: the Metro ESP32-P4 draws the launcher in software into PSRAM, so a picture that's free on a computer can cost real time there. The numbers below were measured on the board (DEVNOTES #54-#56).
+A theme is a folder on the SD card, `/themes/<name>/`, with a `theme.xml` and pictures. Pick it under START > User interface settings > Theme. This guide covers everything a theme can contain, and how to make each part look right **and run well on the board**: the Metro ESP32-P4 draws the launcher in software into PSRAM, so a picture that's free on a computer can cost real time there. The numbers below were measured on the board ([DEVNOTES](https://github.com/adafruit/Adafruit_Retro_Metro/blob/main/extras/DEVNOTES.md) #54-#56, in the original repository).
 
 Two ways to make one:
 
