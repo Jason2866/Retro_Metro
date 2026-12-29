@@ -25,3 +25,7 @@ set_source_files_properties(${inline_save_sources} PROPERTIES COMPILE_OPTIONS "-
 
 # Stops the link if the code in internal RAM reaches the bootloader's code.
 target_linker_script(${COMPONENT_LIB} INTERFACE "${CMAKE_CURRENT_LIST_DIR}/iram_limit.ld")
+
+# The USB port at full speed, for slower devices behind a hub: full_speed_only()
+# in src/boards/metro_p4/gamepad_metro_p4.cpp.
+target_link_options(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=hcd_port_command")

@@ -68,7 +68,7 @@ The Spectrum's system ROMs are not included. Put them on the card:
 - **48K or 128K:** a tape runs on the 48K, or on the 128K if its file name (or the zip's) has `128` in it or the tape itself is made for both; `48K` in the name keeps it on the 48K, whatever else is in it. Without the 128's ROM, a tape made for both runs on the 48K, but one with `128` in its name doesn't start. A snapshot (`.z80`, `.sna`) says which it is of. Snapshots of a +2A, +3 or Pentagon don't work.
 - **Two sides:** a zip with `... Side A.tzx` and `... Side B.tzx` plays as one tape.
 - **Controller:** a Kempston joystick, plus the keys that games ask for most. See [the buttons](#zx-spectrum-controller) and [how to start a game](#zx-spectrum-starting-a-game) below.
-- **Keyboard:** a USB keyboard is the Spectrum's. Shift is Caps Shift, Ctrl is Symbol Shift, Esc is Break, the arrows and Alt are the joystick and its button, and F1 or Home opens the in-game menu. Plug it in directly, not through a USB 2.0 hub. For a German keyboard, set Settings > Controller > USB keyboard to German.
+- **Keyboard:** a USB keyboard is the Spectrum's. Shift is Caps Shift, Ctrl is Symbol Shift, Esc is Break, the arrows and Alt are the joystick and its button, and F1 or Home opens the in-game menu. For a German keyboard, set Settings > Controller > USB keyboard to German.
 - **Without a game:** see [the Spectrum as a computer](#zx-spectrum-as-a-computer).
 - Saving to tape is not emulated. Use save states.
 
