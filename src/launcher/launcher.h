@@ -128,7 +128,9 @@ void launcher_bezel_cache_file(const char* png, char* out, size_t cap);
 // state, Load state, State slot, Reset, this system's video settings, Quit.
 // Save/Load/Reset/Quit arrive through platform.action as "game.save",
 // "game.load", "game.reset", "game.quit" (the slot is the "game.slot"
-// setting; slot info comes from platform.info "game.slot.info"). B, START or
+// setting; slot info comes from platform.info "game.slot.info"). For a program
+// on an emulated computer also "game.program:<name>", if platform.info
+// "game.program" gives its name; "game.program.exists:<name>" is asked first. B, START or
 // SELECT close it; the platform resumes when launcher_game_menu_is_open()
 // turns false. `title` is the game's name.
 void launcher_game_menu(const char* title);
@@ -141,6 +143,16 @@ void launcher_reload(void);
 // survive it), and shows a "looking for games" box. launcher_reload()
 // afterwards puts them back there and closes the box.
 void launcher_rescan_prepare(void);
+
+// Files were added to one system's folder: scans it again (`note`: what the
+// box says meanwhile) and shows the lists, the player where they were.
+void launcher_system_changed(const char* id, const char* note);
+
+// The launcher's text field (a password, a program's name) is open: a USB
+// keyboard then types into it with launcher_type(): ASCII, '\n' is Done,
+// '\b' deletes, 0x1b cancels.
+bool launcher_keyboard_open(void);
+void launcher_type(char c);
 
 // Feed the buttons held right now, every frame. Handles edges and repeat
 // (hold a direction to scroll; it speeds up). Home closes any menu or box

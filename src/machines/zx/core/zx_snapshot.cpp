@@ -32,7 +32,7 @@ To Contact the dev team you can write to zxespectrum@gmail.com
 */
 
 // .sna and .z80 snapshots. Retro_Metro: from memory, with every length
-// checked; 48K and 128K machines only.
+// checked; 48K and 128K machines only. Save() is Retro_Metro's.
 
 #include "zx_core.h"
 
@@ -198,6 +198,70 @@ bool Snapshot::Load(Kind k, const uint8_t* d, size_t n) {
         case Z80_48:
         case Z80_128: return loadZ80(d, n);
         default: return false;
+    }
+}
+
+// The opposite of unpack(): runs of 5 and more, and of 2 and more EDs. The
+// byte after a single ED is never the start of a run.
+static void pack(const uint8_t* s, size_t n, std::vector<uint8_t>& out) {
+    for (size_t i = 0; i < n;) {
+        size_t run = 1;
+        while (i + run < n && run < 255 && s[i + run] == s[i]) run++;
+        if (run >= 5 || (run >= 2 && s[i] == 0xED)) {
+            out.insert(out.end(), {0xED, 0xED, (uint8_t)run, s[i]});
+            i += run;
+        } else {
+            const bool ed = s[i] == 0xED;
+            out.push_back(s[i++]);
+            if (ed && i < n) out.push_back(s[i++]);
+        }
+    }
+}
+
+void Snapshot::Save(std::vector<uint8_t>& out) {
+    out.assign(32 + 54, 0);
+    uint8_t* d = out.data();
+    const auto put = [d](int at, uint16_t v) { d[at] = v & 0xff, d[at + 1] = v >> 8; };
+    // Waiting in a HALT: PC is past it already, a snapshot has it on it.
+    const uint16_t pc = Z80::getRegPC() - (Z80::isHalted() ? 1 : 0);
+    d[0] = Z80::getRegA();
+    d[1] = Z80::getFlags();
+    put(2, Z80::getRegBC());
+    put(4, Z80::getRegHL());
+    put(8, Z80::getRegSP());  // 6, PC: 0, not version 1
+    d[10] = Z80::getRegI();
+    d[11] = Z80::getRegR() & 0x7f;
+    d[12] = Z80::getRegR() >> 7 | VIDEO::borderColor << 1;
+    put(13, Z80::getRegDE());
+    put(15, Z80::getRegBCx());
+    put(17, Z80::getRegDEx());
+    put(19, Z80::getRegHLx());
+    d[21] = Z80::getRegAx();
+    d[22] = Z80::getRegFx();
+    put(23, Z80::getRegIY());
+    put(25, Z80::getRegIX());
+    d[27] = Z80::isIFF1();
+    d[28] = Z80::isIFF2();
+    d[29] = (uint8_t)Z80::getIM() | 1 << 6;  // the joystick: Kempston
+    put(30, 54);
+    put(32, pc);
+    d[34] = Z80Ops::is128 ? 4 : 0;
+    if (Z80Ops::is128) {
+        d[35] = MemESP::bankLatch | MemESP::videoLatch << 3 | MemESP::romLatch << 4 | MemESP::pagingLock << 5;
+        d[38] = AySound::selectedRegister;
+        memcpy(d + 39, AySound::regs, 16);
+    }
+    std::vector<uint8_t> page;
+    for (int bank = 0; bank < 8; bank++) {
+        if (!Z80Ops::is128 && bank != 0 && bank != 2 && bank != 5) continue;
+        page.clear();
+        pack(MemESP::ram[bank], MEM_PG_SZ, page);
+        const bool raw = page.size() >= MEM_PG_SZ;
+        if (raw) page.assign(MemESP::ram[bank], MemESP::ram[bank] + MEM_PG_SZ);
+        const uint16_t len = raw ? 0xffff : (uint16_t)page.size();
+        const uint8_t number = Z80Ops::is128 ? bank + 3 : bank == 2 ? 4 : bank == 0 ? 5 : 8;
+        out.insert(out.end(), {(uint8_t)len, (uint8_t)(len >> 8), number});
+        out.insert(out.end(), page.begin(), page.end());
     }
 }
 

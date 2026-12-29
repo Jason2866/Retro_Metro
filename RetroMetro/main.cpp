@@ -251,7 +251,10 @@ static uint32_t pads_held() {
 			if (u && n < sizeof(keys.usages) && !memchr(keys.usages, u, n)) keys.usages[n++] = u;
 	}
 	const bool spectrum = rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum");
-	return m | rm_keyboard_update(&keys, spectrum);
+	const rm_keyboard_mode_t mode = spectrum                 ? RM_KEYBOARD_SPECTRUM
+	                                : launcher_keyboard_open() ? RM_KEYBOARD_TEXT
+	                                                           : RM_KEYBOARD_PAD;
+	return m | rm_keyboard_update(&keys, mode, rm_settings_get("input.keyboard"), launcher_type);
 }
 
 #ifdef RM_BOARD_ESP32_P4_EV
@@ -751,7 +754,7 @@ static bool game_action(const char* id) {
 			// Saving and loading say so for a moment ("Saved to slot 2"), over the
 			// paused game, then it resumes by itself: a tester couldn't tell
 			// whether a save had happened.
-			if (!strcmp(id, "game.save") || !strcmp(id, "game.load")) {
+			if (!strcmp(id, "game.save") || !strcmp(id, "game.load") || !strncmp(id, "game.program:", 13)) {
 				lv_obj_t* n = show_note(lv_layer_top(), note);
 				rm_delay(strlen(note) > 40 ? 4000 : 1000);  // a reason to read
 				lv_obj_delete(n);
@@ -761,6 +764,7 @@ static bool game_action(const char* id) {
 		case RM_GAME_ACTION_QUIT:
 			launcher_game_menu_close();
 			game_stop();
+			if (rm_game_take_program_saved()) launcher_system_changed("zxspectrum", "Adding your programs...");
 			return true;
 		default: return false;  // DECLINED: the menu explains
 	}
@@ -849,6 +853,8 @@ static bool on_action(const char* id, void*) {
 
 static bool on_info(const char* id, char* out, size_t cap, void*) {
 	if (!strcmp(id, "game.slot.info")) return rm_game_slot_info(out, cap), true;
+	if (!strcmp(id, "game.program")) return rm_game_program_name(out, cap);
+	if (!strncmp(id, "game.program.exists:", 20)) return rm_game_program_exists(id + 20);
 	if (!strncmp(id, "pad.", 4)) {
 		hal_gamepad_state_t s;
 		int slot = atoi(id + 4) - 1;

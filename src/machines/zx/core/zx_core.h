@@ -421,6 +421,8 @@ public:
     enum Kind { NONE, SNA48, SNA128, Z80_48, Z80_128 };
     static Kind Identify(const uint8_t* d, size_t n);
     static bool Load(Kind k, const uint8_t* d, size_t n);
+    // Retro_Metro: the machine now, as a version 3 .z80 file.
+    static void Save(std::vector<uint8_t>& out);
 };
 
 // The whole machine's state, except the ROMs and the tape's data.

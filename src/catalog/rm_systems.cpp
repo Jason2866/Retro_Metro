@@ -97,3 +97,18 @@ bool rm_system_accepts(const rm_system_info_t* sys, const char* filename) {
 	}
 	return false;
 }
+
+bool rm_is_basic(const char* path) {
+	const char* dot = strrchr(path, '.');
+	return dot && !strcmp(dot, RM_BASIC_EXT);
+}
+
+bool rm_is_own_program(const char* path) {
+	return strstr(path, "/" RM_PROGRAMS_FOLDER "/") != nullptr;
+}
+
+const char* const* rm_spectrum_rom_names(bool is128) {
+	static const char* const ROM48[] = {"spectrum48.rom", "spec48.rom", "48.rom", nullptr};
+	static const char* const ROM128[] = {"spectrum128.rom", "spec128uk.rom", "128.rom", nullptr};
+	return is128 ? ROM128 : ROM48;
+}

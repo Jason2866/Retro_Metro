@@ -207,6 +207,7 @@ const std::vector<Menu>& menu_templates() {
 					  {MI::SET, "", "Button layout", "input.layout", 0, nullptr},
 					  {MI::SUB, "", "Button mapping", "", M_REMAP_SYS, nullptr},
 					  {MI::SET, "", "Hotkey (in-game menu)", "input.hotkey", 0, nullptr},
+					  {MI::SET, "", "USB keyboard", "input.keyboard", 0, nullptr},
 				  }};
 	m[M_UI] = {"User interface settings",
 	           {
@@ -290,6 +291,7 @@ const std::vector<Menu>& menu_templates() {
 			{MI::ACTION, LV_SYMBOL_PLAY, "Resume", "game.resume", 0, nullptr},
 			{MI::ACTION, LV_SYMBOL_SAVE, "Save state", "game.save", 0, nullptr},
 			{MI::ACTION, LV_SYMBOL_DOWNLOAD, "Load state", "game.load", 0, "Nothing saved in this slot yet."},
+			{MI::ACTION, LV_SYMBOL_EDIT, "Save as program", "program.save", 0, nullptr},
 			{MI::SET, LV_SYMBOL_LIST, "State slot", "game.slot", 0, nullptr},
 			{MI::INFO, "", "In this slot", "game.slot.info", 0, nullptr},
 			{MI::ACTION, LV_SYMBOL_REFRESH, "Reset game", "game.reset", 0, nullptr},
@@ -465,7 +467,7 @@ void ui_sound(rm_ui_sound_t s);
 void fit_wifi_menu();
 void wifi_join(const std::string& ssid, const std::string& password, hal_net_auth_t auth = HAL_NET_AUTH_UNKNOWN);
 void update_header();
-void kb_open(const std::string& title, std::function<void(const std::string&)> done);
+void kb_open(const std::string& title, std::function<void(const std::string&)> done, const std::string& text_ = "");
 std::vector<hal_net_ap_t> g_wifi_aps;  // the last scan: M_WIFI's rows point at these names
 
 // Where rm_gba.cpp looks for a real Game Boy Advance BIOS.
@@ -478,6 +480,11 @@ bool gba_bios_on_card() {
 // overscan to crop (NES, Master System...), not on a Game Boy; "Palette"
 // only on the Game Boy; "Screen rotation" only on Arcade; "Faster" only on SNES.
 bool row_applies(const MenuItem& it) {
+	// On an emulated computer: BASIC, and the player's own programs.
+	if (!strcmp(it.id, "program.save")) {
+		char name[128];
+		return ui && ui->platform.info && ui->platform.info("game.program", name, sizeof(name), ui->platform.ctx);
+	}
 	// A game to mark: not a folder, not an empty list.
 	if (it.type == MI::FAVORITE) return ui && cur_sys() && selected() && !selected()->is_folder;
 	// The per-system rows follow the highlighted game's system; in Favorites
@@ -2169,7 +2176,31 @@ void remap_changed(const char* system, size_t i) {
 	setting_changed(key);
 }
 
+// "Save as program": asks for a name, and again if there is one like it.
+void program_ask(const std::string& title, const std::string& text, const std::string& replace) {
+	kb_open(
+		title,
+		[replace](const std::string& name) {
+			if (name.find_first_not_of(" .") == std::string::npos) return;
+			char out[8];
+			if (name != replace &&
+		        ui->platform.info(("game.program.exists:" + name).c_str(), out, sizeof(out), ui->platform.ctx))
+				return program_ask("There is one by that name. Done again replaces it", name, name);
+			static std::string id;
+			id = "game.program:" + name;
+			static MenuItem save;
+			save = {MI::ACTION, "", "Save as program", id.c_str(), 0, nullptr};
+			ui->pending = &save;
+		},
+		text);
+}
+
 void run_action(const MenuItem& it) {
+	if (!strcmp(it.id, "program.save")) {
+		char name[128] = "";
+		ui->platform.info("game.program", name, sizeof(name), ui->platform.ctx);
+		return program_ask("Name of the program", name, "");
+	}
 	if (!strcmp(it.id, "game.resume")) return close_menu();
 	if (!strcmp(it.id, "net.rescan")) {
 		rm_net_scan();
@@ -2215,7 +2246,7 @@ void run_action(const MenuItem& it) {
 			if (rm_catalog_is_favorites(s) || !rm_scrape_supported(s->info->id)) continue;
 			rm_scrape_add_system(s->info->id, s->info->short_name, s->dir);
 			for (uint32_t k = 0; k < s->entry_count; k++)
-				if (!s->entries[k].is_folder) rm_scrape_add_game(s->entries[k].path);
+				if (!s->entries[k].is_folder && !s->entries[k].builtin) rm_scrape_add_game(s->entries[k].path);
 			if (added++ < 3) names += std::string(names.empty() ? "" : ", ") + s->info->short_name;
 		}
 		if (!added)
@@ -2683,12 +2714,14 @@ void kb_render() {
 	k.drawn_layer = k.layer;
 }
 
-void kb_open(const std::string& title, std::function<void(const std::string&)> done) {
+void kb_open(const std::string& title, std::function<void(const std::string&)> done, const std::string& text_) {
 	auto& k = ui->kb;
 	if (k.root) lv_obj_delete(k.root);
 	k = Ui::Keyboard{};
 	k.done = std::move(done);
-	lv_obj_t* dim = k.root = box(lv_screen_active(), 0, 0, LAUNCHER_WIDTH, LAUNCHER_HEIGHT, 0x000000, LV_OPA_60);
+	k.text = text_.substr(0, KB_MAX);
+	// In a game the picture is on the top layer, over the screen.
+	lv_obj_t* dim = k.root = box(ui->ingame ? lv_layer_top() : lv_screen_active(), 0, 0, LAUNCHER_WIDTH, LAUNCHER_HEIGHT, 0x000000, LV_OPA_60);
 	int h = 54 + 76 + 5 * (KB_KEY_H + KB_GAP) + KB_PAD;
 	lv_obj_t* p = box(dim, (LAUNCHER_WIDTH - KB_W) / 2, (HINT_Y - h) / 2, KB_W, h, COL_CARD);
 	lv_obj_set_style_radius(p, 18, 0);
@@ -3561,6 +3594,38 @@ void launcher_reload(void) {
 		}
 		break;
 	}
+}
+
+bool launcher_keyboard_open(void) {
+	return ui && ui->kb.root;
+}
+
+void launcher_type(char c) {
+	if (!ui || !ui->kb.root) return;
+	auto& k = ui->kb;
+	ui->last_input = ui->last_call;  // the screen saver's
+	if (c == '\n') {
+		ui_sound(RM_UI_SOUND_SELECT);
+		return kb_finish();
+	}
+	if (c == 0x1b) {
+		ui_sound(RM_UI_SOUND_BACK);
+		return kb_close();
+	}
+	if (c == '\b') {
+		if (!k.text.empty()) k.text.pop_back();
+	} else if (c >= ' ' && c <= '~' && k.text.size() < KB_MAX) {
+		k.text += c;
+	}
+	kb_render();
+}
+
+void launcher_system_changed(const char* id, const char* note) {
+	if (!ui) return;
+	ui->rescan_note = note;
+	launcher_rescan_prepare();
+	rm_catalog_rescan_system(id);
+	launcher_reload();
 }
 
 void launcher_input(uint32_t held, uint32_t now) {

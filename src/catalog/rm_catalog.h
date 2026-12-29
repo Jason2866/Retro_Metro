@@ -62,6 +62,7 @@ typedef struct {
 	uint8_t is_folder;
 	uint8_t favorite;
 	uint8_t in_gamelist;    // a gamelist.xml entry matched this file
+	uint8_t builtin;        // no file: starts the computer itself (rm_is_basic())
 } rm_entry_t;
 
 typedef struct {
@@ -88,6 +89,11 @@ typedef void (*rm_catalog_log_fn)(const char* line);
 // rm_catalog_error() set if /roms could not be read or memory ran out.
 // `log` (may be NULL) gets one line per system plus anything odd.
 size_t rm_catalog_scan(const char* root, rm_catalog_log_fn log);
+
+// Scans one system's folder again and leaves the others: quick, after adding
+// a file to it. Its entries move (index again), and its old ones keep their
+// memory until the next full scan. False if it isn't in the catalog.
+bool rm_catalog_rescan_system(const char* id);
 
 const char* rm_catalog_error(void);
 size_t rm_catalog_system_count(void);           // systems with games, in RM_SYSTEMS order

@@ -14,6 +14,8 @@
 // In a Spectrum game only F1 and Home do that, for the in-game menu; the
 // other keys go to rm_zx_keyboard() (src/machines/zx/rm_zx.h).
 //
+// While the launcher asks for a text (a password, a program's name) it types.
+//
 // Keys are in the form of a boot-protocol keyboard's report: the modifier
 // byte and up to six USB usage codes. Board-agnostic.
 
@@ -44,10 +46,23 @@ static inline bool rm_keyboard_decode(const uint8_t* report, uint16_t len, rm_ke
 	return true;
 }
 
+// What the keyboard is for right now.
+typedef enum {
+	RM_KEYBOARD_PAD,       // a controller
+	RM_KEYBOARD_SPECTRUM,  // a ZX Spectrum game's keyboard
+	RM_KEYBOARD_TEXT,      // typing into the launcher's text field
+} rm_keyboard_mode_t;
+
 // Every input tick, with the keys held now: the controller buttons they
-// press. `spectrum`: a ZX Spectrum game has the keyboard. Keys held over
-// from the menu when it takes over are not passed on until all are up.
-uint32_t rm_keyboard_update(const rm_keyboard_t* keys, bool spectrum);
+// press. When the mode changes, keys still held are ignored until all are up.
+// For RM_KEYBOARD_TEXT, `type` gets each key once as it goes down: ASCII,
+// '\n' (Enter), '\b' (Backspace), 0x1b (Esc); the arrows stay buttons.
+// `layout`: the "input.keyboard" setting.
+uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, int layout, void (*type)(char c));
+
+// The ASCII character of a key with these modifiers (Shift; Alt Gr on the
+// German layout), 0 if it has none. `layout` 0: American, 1: German.
+char rm_keyboard_char(uint8_t usage, uint8_t modifiers, int layout);
 
 #ifdef __cplusplus
 }
