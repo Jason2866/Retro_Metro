@@ -37,7 +37,14 @@ typedef struct {
 // Reads a boot-protocol report (modifiers, a reserved byte, six usages).
 // False, and *keys is left alone, for one that says nothing about the keys:
 // too short, or "too many keys held" (usage 1 in every place).
-bool rm_keyboard_decode(const uint8_t* report, uint16_t len, rm_keyboard_t* keys);
+// Here in the header so that the USB driver can be built without the emulator
+// (SelfTest/usb_gamepad_selftest).
+static inline bool rm_keyboard_decode(const uint8_t* report, uint16_t len, rm_keyboard_t* keys) {
+	if (len < 8 || report[2] == 0x01) return false;
+	keys->modifiers = report[0];
+	for (int i = 0; i < 6; i++) keys->usages[i] = report[2 + i] > 0x03 ? report[2 + i] : 0;  // 1-3: errors
+	return true;
+}
 
 // What the keyboard is for right now.
 typedef enum {

@@ -82,6 +82,9 @@ uint8_t Tape::earB, Tape::earCount, Tape::earRun;
 
 // Tapes are timed in T-states of the 48K's 3.5 MHz; the 128K's clock is faster.
 static uint32_t comp(uint32_t t) { return Z80Ops::is48 ? t : (uint32_t)(t * 1.013376779); }
+// The same for a pulse, whose length has 16 bits (in saved states too): the
+// longest ones end up at most 1.3 % short.
+static uint16_t compPulse(uint32_t t) { return (uint16_t)std::min<uint32_t>(comp(t), 0xffff); }
 static uint32_t pauseMs(uint32_t ms) { return comp(ms * 3500); }
 
 ///////////////////////////////////////////////////////////////////////////////
@@ -201,6 +204,10 @@ void Tape::Rewind() {
     callIndex = 0;
 }
 
+// Retro_Metro: blocks and pulses gone through since the last pulse that had a
+// length. Too many: the tape goes round in a loop that takes no time.
+static int idle;
+
 void Tape::Play() {
     if (TapeListing.empty()) return;
     tapeEarBit = TAPEHIGH;
@@ -208,6 +215,7 @@ void Tape::Play() {
     tapeBlkPauseLen = 0;
     tapeStatus = TAPE_LOADING;
     tapeStart = earDense = CPU::now();
+    idle = 0;
     GetBlock();
 }
 
@@ -248,9 +256,9 @@ bool Tape::NextByte() {
 // that have none.
 void Tape::GetBlock() {
 
-    for (int guard = 0;; guard++) {
+    for (;;) {
 
-        if (guard > 0xffff) {  // jumps in a circle
+        if (++idle > 0xffff) {  // jumps in a circle
             Rewind();
             Stop();
             return;
@@ -298,11 +306,11 @@ void Tape::GetBlock() {
 
             case 0x11:  // Turbo Speed Data
 
-                tapeSyncLen = comp(tape.u16());
-                tapeSync1Len = comp(tape.u16());
-                tapeSync2Len = comp(tape.u16());
-                tapeBit0PulseLen = comp(tape.u16());
-                tapeBit1PulseLen = comp(tape.u16());
+                tapeSyncLen = compPulse(tape.u16());
+                tapeSync1Len = compPulse(tape.u16());
+                tapeSync2Len = compPulse(tape.u16());
+                tapeBit0PulseLen = compPulse(tape.u16());
+                tapeBit1PulseLen = compPulse(tape.u16());
                 tapeHdrPulses = tape.u16();
                 tapeLastByteUsedBits = tape.u8();
                 tapeBlkPauseLen = pauseMs(tape.u16());
@@ -320,7 +328,7 @@ void Tape::GetBlock() {
 
             case 0x12:  // Pure Tone
 
-                tapeSyncLen = comp(tape.u16());
+                tapeSyncLen = compPulse(tape.u16());
                 tapeHdrPulses = tape.u16();
                 tapeBlkPauseLen = 0;
                 if (!tapeHdrPulses) break;
@@ -339,8 +347,8 @@ void Tape::GetBlock() {
 
             case 0x14:  // Pure Data
 
-                tapeBit0PulseLen = comp(tape.u16());
-                tapeBit1PulseLen = comp(tape.u16());
+                tapeBit0PulseLen = compPulse(tape.u16());
+                tapeBit1PulseLen = compPulse(tape.u16());
                 tapeLastByteUsedBits = tape.u8();
                 tapeBlkPauseLen = pauseMs(tape.u16());
                 len = tape.u24();
@@ -352,7 +360,7 @@ void Tape::GetBlock() {
 
             case 0x15:  // Direct recording
 
-                tapeSyncLen = comp(tape.u16());
+                tapeSyncLen = compPulse(tape.u16());
                 tapeBlkPauseLen = pauseMs(tape.u16());
                 tapeLastByteUsedBits = tape.u8();
                 len = tape.u24();
@@ -477,7 +485,7 @@ void Tape::GetBlock() {
             case 0x2B:  // Set Signal Level
 
                 tape.skip(4);
-                tapeEarBit = tape.u8() & 1;
+                tapeEarBit = tape.u8() & 1 ? TAPEHIGH : TAPELOW;  // Retro_Metro: upstream has it the other way round
                 break;
 
             default:  // information
@@ -544,7 +552,7 @@ void Tape::LoadSymDefs(uint16_t symbols, uint8_t pulses) {
     symPulses.assign((size_t)symbols * pulses, 0);
     for (int i = 0; i < symbols && !tape.end; i++) {
         symFlags[i] = tape.u8() & 3;
-        for (int j = 0; j < pulses; j++) symPulses[i * pulses + j] = comp(tape.u16());
+        for (int j = 0; j < pulses; j++) symPulses[i * pulses + j] = compPulse(tape.u16());
     }
 }
 
@@ -589,10 +597,11 @@ IRAM_ATTR void Tape::Read() {
     uint64_t tapeCurrent = CPU::now() - tapeStart;
     if (tapeCurrent < tapeNext) return;
 
-    int idle = 0;
+    idle = 0;
     do {
-        // Retro_Metro: pulses of no length, in a loop that has no end
-        if (tapeNext == 0 && ++idle > 0xffff) {
+        if (tapeNext != 0)
+            idle = 0;
+        else if (++idle > 0xffff) {
             Rewind();
             Stop();
             return;

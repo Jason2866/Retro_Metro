@@ -248,7 +248,7 @@ static uint32_t pads_held() {
 		if (!s.keyboard) continue;
 		keys.modifiers |= s.keys.modifiers;  // of two keyboards, the keys of both
 		for (uint8_t u : s.keys.usages)
-			if (u && n < sizeof(keys.usages)) keys.usages[n++] = u;
+			if (u && n < sizeof(keys.usages) && !memchr(keys.usages, u, n)) keys.usages[n++] = u;
 	}
 	const bool spectrum = rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum");
 	const rm_keyboard_mode_t mode = spectrum                 ? RM_KEYBOARD_SPECTRUM

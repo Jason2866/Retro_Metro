@@ -103,8 +103,8 @@ static void loadSna(const uint8_t* d, size_t n) {
     }
 }
 
-// ED ED count byte
-static void unpack(const uint8_t* s, const uint8_t* end, uint8_t* out, size_t max) {
+// ED ED count byte. How much came out.
+static size_t unpack(const uint8_t* s, const uint8_t* end, uint8_t* out, size_t max) {
     size_t o = 0;
     while (s < end && o < max) {
         if (end - s >= 4 && s[0] == 0xED && s[1] == 0xED) {
@@ -113,6 +113,7 @@ static void unpack(const uint8_t* s, const uint8_t* end, uint8_t* out, size_t ma
         } else
             out[o++] = *s++;
     }
+    return o;
 }
 
 static bool loadZ80(const uint8_t* d, size_t n) {
@@ -141,10 +142,12 @@ static bool loadZ80(const uint8_t* d, size_t n) {
     if (word(d + 6)) {  // version 1
         // The three banks need not be next to each other in memory
         std::vector<uint8_t> all(3 * MEM_PG_SZ);
+        size_t got = std::min(all.size(), n - 30);
         if (b12 & 0x20)
-            unpack(d + 30, d + n, all.data(), all.size());
+            got = unpack(d + 30, d + n, all.data(), all.size());
         else
-            memcpy(all.data(), d + 30, std::min(all.size(), n - 30));
+            memcpy(all.data(), d + 30, got);
+        if (got < all.size()) return false;
         memcpy(MemESP::ram[5], &all[0], MEM_PG_SZ);
         memcpy(MemESP::ram[2], &all[MEM_PG_SZ], MEM_PG_SZ);
         memcpy(MemESP::ram[0], &all[2 * MEM_PG_SZ], MEM_PG_SZ);
@@ -162,29 +165,30 @@ static bool loadZ80(const uint8_t* d, size_t n) {
     }
 
     size_t at = 32 + word(d + 30);
-    int pages = 0;
-    while (at + 3 <= n) {
+    const unsigned ALL = Z80Ops::is128 ? 0xff : 1 << 0 | 1 << 2 | 1 << 5;
+    unsigned banks = 0;  // those loaded
+    while (banks != ALL && at + 3 <= n) {
         size_t len = word(d + at);
         const int page = d[at + 2];
         at += 3;
         const bool raw = len == 0xffff;
         if (raw) len = MEM_PG_SZ;
-        len = std::min(len, n - at);
+        if (len > n - at) return false;
         int bank = -1;
         if (Z80Ops::is128) {
             if (page >= 3 && page <= 10) bank = page - 3;
         } else
             bank = page == 4 ? 2 : page == 5 ? 0 : page == 8 ? 5 : -1;
         if (bank >= 0) {
-            pages++;
             if (raw)
                 memcpy(MemESP::ram[bank], d + at, len);
-            else
-                unpack(d + at, d + at + len, MemESP::ram[bank], MEM_PG_SZ);
+            else if (unpack(d + at, d + at + len, MemESP::ram[bank], MEM_PG_SZ) < MEM_PG_SZ)
+                return false;
+            banks |= 1u << bank;
         }
         at += len;
     }
-    return pages > 0;
+    return banks == ALL;
 }
 
 bool Snapshot::Load(Kind k, const uint8_t* d, size_t n) {

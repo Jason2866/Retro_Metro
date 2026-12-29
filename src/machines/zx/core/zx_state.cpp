@@ -121,7 +121,11 @@ size_t StateIO::Load(const uint8_t* d, size_t n) {
     if ((unsigned)Z80::modeINT > 2) Z80::modeINT = Z80::IntMode::IM1;
     AySound::selectedRegister &= 0x0f;
     AySound::ayregs.env_style &= 0x0f;
+    AySound::ayregs.vol_a &= 0x0f;
+    AySound::ayregs.vol_b &= 0x0f;
+    AySound::ayregs.vol_c &= 0x0f;
     AySound::env_pos &= 127;
+    Tape::tapeEarBit &= 1;
     Tape::curBit &= 7;
     Tape::nb &= 15;
     if (CPU::tstates >= CPU::statesInFrame) CPU::tstates = 0;
@@ -142,7 +146,7 @@ size_t StateIO::Load(const uint8_t* d, size_t n) {
     if (!r.ok) return 0;
 
     // The pulses of a compressed square wave aren't in the state, only the place.
-    if (Tape::tapePhase == TAPE_PHASE_CSW) {
+    if (Tape::tapeStatus == TAPE_LOADING && Tape::tapePhase == TAPE_PHASE_CSW) {
         const size_t at = Tape::TapeListing[Tape::tapeCurBlock] + 15;
         if (Tape::CSW_CompressionType == 2) {
             if (at >= Tape::tapeBlockEnd || Tape::tapeBlockEnd > Tape::tape.size || !Tape::inflateCSW(at, Tape::tapeBlockEnd - at))

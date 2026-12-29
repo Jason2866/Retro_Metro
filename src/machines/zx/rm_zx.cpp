@@ -43,7 +43,7 @@ uint32_t g_rate;
 bool g_silent;  // this frame was a fast one
 bool g_skip_video;  // the frame won't be shown: the game is catching up
 uint32_t g_buttons;
-std::atomic<uint32_t> g_kbd_lo, g_kbd_hi;  // usages 0-3; usages 4-5 and the modifiers
+std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one whole report
 const char* g_state_error;
 
 // ---- The keyboard ------------------------------------------------------------------
@@ -202,10 +202,10 @@ void set_keys() {
 		stick = 0;
 	} else {
 		press_buttons(rows, &stick, g_buttons);
-		const uint32_t lo = g_kbd_lo.load(), hi = g_kbd_hi.load();
+		const uint64_t kbd = g_kbd.load();
 		uint8_t usages[6];
-		for (int i = 0; i < 6; i++) usages[i] = (uint8_t)(i < 4 ? lo >> (8 * i) : hi >> (8 * (i - 4)));
-		press_keyboard(rows, &stick, (uint8_t)(hi >> 16), usages);
+		for (int i = 0; i < 6; i++) usages[i] = (uint8_t)(kbd >> (8 * i));
+		press_keyboard(rows, &stick, (uint8_t)(kbd >> 48), usages);
 	}
 	memcpy(Ports::port, rows, sizeof(rows));
 	Ports::kempston = stick;
@@ -346,8 +346,9 @@ bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t 
 	if (g_snap != Snapshot::NONE)
 		is128 = g_snap == Snapshot::SNA128 || g_snap == Snapshot::Z80_128;
 	else {
-		is128 = named("128");
-		if (!is128 && !basic && !named("48K")) is128 = either = Tape::For128(g_file.data, g_file.size);
+		const bool only48 = named("48K");  // wins over all else
+		is128 = !only48 && named("128");
+		if (!is128 && !basic && !only48) is128 = either = Tape::For128(g_file.data, g_file.size);
 	}
 	VIDEO::frame = (uint16_t*)calloc(ZX_FRAME_W * ZX_FRAME_H, sizeof(uint16_t));
 	if (!VIDEO::frame || !MemESP::Init()) {
@@ -526,6 +527,7 @@ const rm_machine_t* rm_zx_machine(void) {
 }
 
 void rm_zx_keyboard(uint8_t modifiers, const uint8_t u[6]) {
-	g_kbd_lo = u[0] | (uint32_t)u[1] << 8 | (uint32_t)u[2] << 16 | (uint32_t)u[3] << 24;
-	g_kbd_hi = u[4] | (uint32_t)u[5] << 8 | (uint32_t)modifiers << 16;
+	uint64_t kbd = (uint64_t)modifiers << 48;
+	for (int i = 0; i < 6; i++) kbd |= (uint64_t)u[i] << (8 * i);
+	g_kbd = kbd;
 }

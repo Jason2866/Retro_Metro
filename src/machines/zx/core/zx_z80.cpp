@@ -2471,7 +2471,7 @@ void Z80::decodeOpcoded3()
     REG_PC++;
     REG_WZ = regA << 8;
     Ports::output(REG_WZ | work8, regA);
-    REG_WZ |= (work8 + 1);
+    REG_WZ |= (uint8_t)(work8 + 1);  // Retro_Metro: port 0xFF must not carry
 }
 
 void Z80::decodeOpcoded4()
@@ -5711,7 +5711,7 @@ void Z80::decodeED(void) {
             Z80Ops::addressOnBus(getPairIR().word, 1);
             regA = regI;
             sz5h3pnFlags = sz53n_addTable[regA];
-            if (ffIFF2 && !Z80Ops::isActiveINT()) {
+            if (ffIFF2 && !(ffIFF1 && Z80Ops::isActiveINT())) {  // Retro_Metro: only if it is accepted
                 sz5h3pnFlags |= PARITY_MASK;
             }
             flagQ = true;
@@ -5760,7 +5760,7 @@ void Z80::decodeED(void) {
             Z80Ops::addressOnBus(getPairIR().word, 1);
             regA = getRegR();
             sz5h3pnFlags = sz53n_addTable[regA];
-            if (ffIFF2 && !Z80Ops::isActiveINT()) {
+            if (ffIFF2 && !(ffIFF1 && Z80Ops::isActiveINT())) {  // Retro_Metro: only if it is accepted
                 sz5h3pnFlags |= PARITY_MASK;
             }
             flagQ = true;
