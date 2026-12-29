@@ -14,7 +14,8 @@
 // In a Spectrum game only F1 and Home do that, for the in-game menu; the
 // other keys go to rm_zx_keyboard() (src/machines/zx/rm_zx.h).
 //
-// In an Atari ST game F12 and Home do, since games use F1. The other keys go to
+// In an Atari ST game F12 and Home do, since games use F1, and F11 switches the
+// controller between mouse and joystick. The other keys go to
 // rm_st_keyboard() (src/machines/st/rm_st.h).
 //
 // While the launcher asks for a text (a password, a program's name) it types.

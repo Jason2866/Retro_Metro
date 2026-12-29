@@ -30,6 +30,10 @@ const char* const TOS_NAMES[] = {"tos.img",    "tos102.img", "tos104.img",    "t
                                  "tos206.img", "emutos.img", "etos192uk.img", "etos192us.img"};
 
 bool g_running, g_joystick, g_draw = true;
+bool g_by_hand;        // the player has chosen: no more switching by itself
+uint8_t g_disagree;    // frames that the program has wanted the other one
+int g_notice;          // frames that the notice stays on the screen
+bool g_f11;            // held
 uint32_t g_buttons, g_before;
 int g_speed;
 struct Disk {
@@ -42,7 +46,10 @@ std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one 
 int g_layout;                 // the USB keyboard's ("input.keyboard")
 uint8_t g_keys[16];           // held, a bit for each scancode
 uint8_t g_select, g_escape;   // Select: 1 held, 2 used for a digit; frames that Escape stays down
-char g_tos[32];
+char g_tos[80];
+bool g_own_tos;     // it is there for this game only
+uint32_t g_tos_sum;  // tells one from another
+const char* g_state_error;
 uint16_t g_spt, g_sides;
 rm_video_format_t g_format = {320, 200, 4, 3, 0, 0, 0, 0};
 
@@ -204,10 +211,18 @@ bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t 
 	const std::string p = path;
 	const size_t at = p.rfind("/roms/");
 	const std::string bios = (at == std::string::npos ? std::string("/sdcard") : p.substr(0, at)) + "/bios/";
+	// One named as the game comes first: Oxyd fills its levels with a single
+	// stone if the TOS isn't a German one.
+	const std::string file = p.substr(p.rfind('/') + 1);
+	std::vector<std::string> names = {file.substr(0, file.rfind('.')) + ".img"};
+	names.insert(names.end(), std::begin(TOS_NAMES), std::end(TOS_NAMES));
 	rm_rom_t tos = {};
-	for (const char* n : TOS_NAMES) {
+	for (const std::string& n : names) {
 		if (rm_rom_load((bios + n).c_str(), nullptr, 1024 * 1024, &tos) != RM_ROM_OK) continue;
-		snprintf(g_tos, sizeof(g_tos), "%s", n);
+		snprintf(g_tos, sizeof(g_tos), "%s", n.c_str());
+		g_own_tos = &n == &names[0];
+		g_tos_sum = 2166136261u;
+		for (size_t i = 0; i < tos.size; i++) g_tos_sum = (g_tos_sum ^ tos.data[i]) * 16777619u;
 		break;
 	}
 	if (!tos.data) {
@@ -228,7 +243,9 @@ bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t 
 	g_select = g_escape = 0;
 	memset(g_keys, 0, sizeof(g_keys));
 	g_speed = 0;
-	g_joystick = false;
+	g_joystick = g_by_hand = g_f11 = false;
+	g_disagree = 0;
+	g_notice = 0;
 	g_draw = true;
 	g_running = true;
 	return true;
@@ -278,6 +295,51 @@ void press_keys(const uint8_t* want) {
 	memcpy(g_keys, want, sizeof(g_keys));
 }
 
+void use_joystick(bool on) {
+	g_joystick = on;
+	g_disagree = 0;
+	g_notice = 100;
+	st_joystick(0);
+	st_mouse(0, 0, false, false);
+}
+
+bool key_held(uint8_t usage) {
+	const uint64_t k = g_kbd.load();
+	for (int i = 0; i < 6; i++)
+		if ((uint8_t)(k >> (8 * i)) == usage) return true;
+	return false;
+}
+
+// Says on the picture what the controller is now, since nothing else shows it
+void draw_notice() {
+	static const struct {
+		char c;
+		uint8_t rows[7];  // 5 pixels each, the leftmost in bit 4
+	} FONT[] = {
+		{'C', {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}}, {'E', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
+		{'I', {0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}}, {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c}},
+		{'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}}, {'M', {0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11}},
+		{'O', {0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}}, {'S', {0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e}},
+		{'T', {0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}}, {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}},
+		{'Y', {0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04}},
+	};
+	const char* const text = g_joystick ? "JOYSTICK" : "MOUSE";
+	uint16_t w, h;
+	uint16_t* const frame = const_cast<uint16_t*>(st_frame(&w, &h));  // drawn anew each time
+	const int wide = w / 320, width = (int)strlen(text) * 6 + 5, height = 13, left = (320 - width) / 2, top = 6;
+	for (int y = 0; y < height; y++) {
+		uint16_t* out = frame + (top + y) * w + left * wide;
+		for (int x = 0; x < width; x++) {
+			const int at = x - 3, row = y - 3;
+			bool ink = false;
+			if (at >= 0 && at / 6 < (int)strlen(text) && at % 6 < 5 && row >= 0 && row < 7)
+				for (const auto& f : FONT)
+					if (f.c == text[at / 6]) ink = f.rows[row] >> (4 - at % 6) & 1;
+			for (int i = 0; i < wide; i++) *out++ = ink ? 0xffff : 0x0000;
+		}
+	}
+}
+
 void controls() {
 	uint32_t b = g_buttons;
 	uint8_t want[16] = {};
@@ -300,10 +362,15 @@ void controls() {
 	if (g_escape) hold(want, 0x01);
 	const uint32_t changed = b ^ g_before;
 	g_before = b;
-	if (changed & b & RM_BTN_R) {
-		g_joystick = !g_joystick;
-		st_joystick(0);
-		st_mouse(0, 0, false, false);
+	const bool f11 = key_held(0x44), pressed = f11 && !g_f11;
+	g_f11 = f11;
+	if ((changed & b & RM_BTN_R) || pressed) {
+		g_by_hand = true;
+		use_joystick(!g_joystick);
+	} else if (g_by_hand || st_wants_joystick() == g_joystick) {
+		g_disagree = 0;
+	} else if (++g_disagree >= 25) {  // programs also switch the mouse off for a moment
+		use_joystick(!g_joystick);
 	}
 	if ((changed & b & RM_BTN_L) && g_disks.size() > 1) {
 		g_in = (g_in + 1) % g_disks.size();
@@ -335,6 +402,8 @@ void controls() {
 
 const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '4'};
 
+const char STATE_END[4] = {'T', 'O', 'S', ':'};  // and its sum; older states don't have it
+
 bool put(void* f, void* data, size_t n) {
 	return fwrite(data, 1, n, (FILE*)f) == n;
 }
@@ -350,33 +419,60 @@ bool state_save(const char* path) {
 	if (!f) return false;
 	char magic[8];
 	memcpy(magic, MAGIC, 8);
-	bool ok = put(f, magic, 8) && put(f, &g_joystick, 1) && put(f, &g_in, sizeof(g_in)) && st_state(put, f, false);
+	uint8_t stick = (uint8_t)(g_joystick | g_by_hand << 1 | g_disagree << 2 | 0x80);
+	bool ok = put(f, magic, 8) && put(f, &stick, 1) && put(f, &g_in, sizeof(g_in)) && st_state(put, f, false);
 	for (Disk& d : g_disks) {  // the disks that the game has written to
 		ok = ok && put(f, &d.disk.written, 1);
 		if (ok && d.disk.written) ok = put(f, d.file.data, d.file.size);
 	}
+	char end[4];
+	memcpy(end, STATE_END, 4);
+	ok = ok && put(f, end, 4) && put(f, &g_tos_sum, 4);
 	ok = fclose(f) == 0 && ok;
 	if (!ok) return remove(tmp.c_str()), false;
 	remove(path);  // FAT's rename won't overwrite
 	return rename(tmp.c_str(), path) == 0;
 }
 
+// A state goes on in the middle of the TOS, so it needs the same one.
+bool same_tos(FILE* f) {
+	char end[4];
+	uint32_t sum = 0;
+	const bool known = !fseek(f, -8, SEEK_END) && get(f, end, 4) && get(f, &sum, 4) && !memcmp(end, STATE_END, 4);
+	rewind(f);
+	return known ? sum == g_tos_sum : !g_own_tos;
+}
+
 bool state_load(const char* path) {
+	g_state_error = nullptr;
 	if (!g_running || !path) return false;
 	FILE* f = fopen(path, "rb");
 	if (!f) return false;
+	if (!same_tos(f)) {
+		g_state_error = "saved with another TOS";
+		fclose(f);
+		return false;
+	}
 	char magic[8];
 	bool ok = get(f, magic, 8) && !memcmp(magic, MAGIC, 8);
 	if (ok) {
 		uint32_t in = 0;
-		ok = get(f, &g_joystick, 1) && get(f, &in, sizeof(in)) && in < g_disks.size() && st_state(get, f, true);
+		uint8_t stick = 0;
+		ok = get(f, &stick, 1) && get(f, &in, sizeof(in)) && in < g_disks.size() && st_state(get, f, true);
 		for (Disk& d : g_disks) {
 			bool written = false;
 			ok = ok && get(f, &written, 1);
 			if (ok && written) ok = get(f, d.file.data, d.file.size);
 			d.disk.written = d.disk.written || written;
 		}
-		if (ok) st_change_disk(&g_disks[g_in = in].disk);
+		if (ok) {
+			st_change_disk(&g_disks[g_in = in].disk);
+			g_joystick = stick & 1;
+			g_by_hand = stick >> 1 & 1;
+			g_disagree = stick >> 2 & 31;
+			if (!(stick & 0x80)) g_by_hand = g_joystick;  // from when only the player could switch
+			g_notice = 0;
+		}
 		if (!ok) st_reset();  // half of a state is none
 	}
 	fclose(f);
@@ -402,6 +498,10 @@ const rm_machine_t ST_M = {
 		if (!g_running) return;
 		controls();
 		st_run_frame(g_draw);
+		if (g_notice) {
+			g_notice--;
+			if (g_draw) draw_notice();
+		}
 	},
 	[]() -> const uint16_t* {
 		uint16_t w, h;
@@ -413,7 +513,11 @@ const rm_machine_t ST_M = {
 	state_save,
 	state_load,
 	[]() {
-		if (g_running) st_reset();
+		if (!g_running) return;
+		st_reset();
+		g_joystick = g_by_hand = false;
+		g_disagree = 0;
+		g_notice = 0;
 	},
 	info,
 	[](const char*) { g_layout = rm_settings_get("input.keyboard"); },
@@ -423,6 +527,7 @@ const rm_machine_t ST_M = {
 	},
 	start_file,
 	[](bool skip) { g_draw = !skip; },
+	[]() { return g_state_error; },
 };
 
 }  // namespace

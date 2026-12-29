@@ -107,6 +107,7 @@ typedef struct {
 	uint32_t psg_frac;  // of a sample
 	uint32_t step_frac;
 	int32_t dc;
+	bool joy_wanted;  // see st_wants_joystick(). Last, where older save states have a 0.
 } st_t;
 
 static st_t g;
@@ -385,10 +386,11 @@ static void keyboard_command(void) {
 		case 0x08:
 		case 0x0a:
 			g.mouse_on = true;
-			g.mouse_absolute = false;
+			g.mouse_absolute = g.joy_wanted = false;
 			break;
 		case 0x09:
 			g.mouse_on = g.mouse_absolute = true;
+			g.joy_wanted = false;
 			g.mouse_max_x = (int16_t)(c[1] << 8 | c[2]);
 			g.mouse_max_y = (int16_t)(c[3] << 8 | c[4]);
 			break;
@@ -407,17 +409,22 @@ static void keyboard_command(void) {
 			break;
 		case 0x0f: g.mouse_y_up = true; break;
 		case 0x10: g.mouse_y_up = false; break;
-		case 0x12: g.mouse_on = false; break;
+		case 0x12:
+			g.mouse_on = false;
+			g.joy_wanted = true;
+			break;
 		case 0x13: g.paused = true; break;
 		case 0x14:
-			g.joy_events = true;
+			g.joy_events = g.joy_wanted = true;
 			g.mouse_on = false;
 			break;
 		case 0x15:
 			g.joy_events = false;
 			g.mouse_on = false;
+			g.joy_wanted = true;
 			break;
 		case 0x16:
+			if (!g.mouse_absolute) g.joy_wanted = true;
 			to_st(0xfd);
 			to_st(0);
 			to_st(g.joy);
@@ -446,6 +453,12 @@ static void from_st(uint8_t b) {
 
 void st_key(uint8_t scancode, bool down) {
 	to_st((uint8_t)(scancode | (down ? 0 : 0x80)));
+}
+
+// A reset of the keyboard doesn't change it, though it switches the mouse on:
+// Turrican does that and then listens to the joystick.
+bool st_wants_joystick(void) {
+	return g.joy_wanted;
 }
 
 void st_joystick(uint8_t bits) {
