@@ -1,0 +1,108 @@
+<!--
+SPDX-FileCopyrightText: 2026 Retro_Metro contributors
+SPDX-License-Identifier: MIT
+-->
+
+# Atari ST
+
+What is special about Atari ST games on Retro_Metro, and what to try when one doesn't work. The Atari ST is still a prototype. It is a plain ST with 2 MB of memory, a color monitor and one floppy drive, not an STE, TT or Falcon.
+
+## If a game doesn't work
+
+| What you see | What to try |
+|---|---|
+| The game stops while loading, crashes, or asks for the original disk | It is probably [copy protected](#copy-protection). Use an `.stx` image of the original disk |
+| The game asks for a word or a code | That is in the game's printed manual. You also need a USB keyboard |
+| The game starts, but pictures, levels or texts are wrong, or it stops early | Choose the [TOS in the game's language](#tos-and-the-games-language) |
+| Only the desktop appears | Many disks don't start by themselves: [start the program](#starting-a-program-from-the-desktop) |
+| The D-pad does nothing, or moves a mouse pointer | Press **R** to change between [mouse and joystick](#controls) |
+| The game asks for another disk | Press **L** |
+| The picture stands still after a choice | The game may be loading. Dungeon Master takes about 85 seconds to enter the dungeon |
+| A white screen from the start | The chosen TOS is for another Atari, such as TOS 1.62 for the STE. Choose another one |
+| A crash after loading a save state | The state was saved with another TOS. Choose that TOS, then load the state again |
+
+## Files on the card
+
+```
+/roms/atarist/     the games: .st .msa .stx, or one of these in a .zip
+/bios/             TOS, the Atari's operating system
+```
+
+- **Several disks:** put all disks of a game in one `.zip` (up to six). They are used in the order of their names, so end the names in 1, 2, 3.
+- **Not supported:** `.ipf`, `.scp`, `.hfe`, `.dim` and hard disk images.
+
+## Copy protection
+
+Many original games are copy protected. There are two kinds:
+
+**On the disk.** The original disk has something that a normal copy lacks, such as damaged sectors or an unusual timing, and the game looks for it. Some games say so, others just stop, crash, or go wrong later on.
+
+- `.stx` images (Pasti) keep the protection. Use them for original disks.
+- `.st` and `.msa` images only have the plain data. A protected game can't work from them, however good the image is.
+- Retro_Metro reproduces the timing of protected tracks, so these games load as slowly as on an Atari. Not every protection has been tried.
+
+**In the manual.** The game asks for a word, a number or a symbol from its manual or code wheel, often only after the title. This is no fault of the emulator: you need the manual that came with the game. Carrier Command and Monkey Island do this. The answer is typed on a USB keyboard.
+
+## TOS and the game's language
+
+TOS isn't part of Retro_Metro: copy it to `/bios`. The file's name doesn't matter, since version and country are read from the file. **TOS 1.04 UK** is used by default. If it isn't there, another version is chosen.
+
+**TOS exists for each country, and some games depend on it.** If a game in a certain language causes trouble, use the TOS of that language: a German TOS for a German game, a French one for a French game.
+
+Oxyd is an example. With a TOS from the UK, the US, France, Spain or Italy it starts, but on purpose fills its levels with the wrong stones, and the ball bursts by itself. With TOS 1.04 German it is right.
+
+To choose the TOS for a game:
+
+1. Copy the TOS to `/bios` and start the game.
+2. Open the in-game menu (**Select + Start**, or the controller's Home button) and choose **TOS version**. It lists every TOS on the card with its version and country.
+3. Choose one. The Atari starts again at once, so **anything you haven't saved is lost**.
+
+The choice is kept for this game only. Other games keep theirs.
+
+| TOS | |
+|---|---|
+| 1.04 | recommended |
+| 1.02 | works. For games that don't like 1.04 |
+| 2.06 | works, but takes over a minute to start |
+| EmuTOS | free. Use the 192 KB images, such as `etos192uk.img` or `etos192de.img` |
+| 1.06, 1.62 | "STE only" in the menu: 1.62 doesn't start, 1.06 hasn't been tried |
+
+## Controls
+
+The controller starts as the mouse. When a game switches the mouse off or asks for the joystick, it becomes the joystick by itself. **JOYSTICK** or **MOUSE** appears at the top of the picture for two seconds.
+
+Some games don't let Retro_Metro know. Press **R** then. After that your choice stays until the game is started again.
+
+| Button | As the mouse | As the joystick |
+|---|---|---|
+| D-pad | moves the pointer, faster when held | directions |
+| A | left mouse button | fire |
+| B | right mouse button | |
+| X / Y | Space / Return | Space / Return |
+| Start | F1 | F1 |
+| Select, tapped | Escape | Escape |
+| L | next disk | next disk |
+| R | change to the joystick | change to the mouse |
+
+With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4, A 5, B 6, X 7, Y 8, L 9, R 0.
+
+**A USB keyboard** is the Atari's keyboard. **F11** does the same as R, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo. Set the layout in the menu under Controller settings > USB keyboard. A USB mouse doesn't work yet.
+
+## Starting a program from the desktop
+
+Disks such as Oxyd and GFA BASIC don't start by themselves:
+
+1. Move the pointer to the upper disk drive and press **A** twice, quickly.
+2. Do the same with the program. Its name ends in `.PRG`, `.TOS` or `.APP`.
+
+## Saving
+
+- **What a game writes to its disk is lost when you quit.** This goes for high scores, saved games and your own programs. The files on the card are never changed.
+- **Use Save state in the in-game menu instead.** It also keeps what was written to the disks.
+- A save state belongs to the TOS it was made with. Retro_Metro doesn't check this.
+
+## What is missing
+
+- the STE's sound, colors and scrolling, the blitter, and the high-resolution monochrome monitor
+- hard disks, a second drive, a USB mouse, and changes written back to the disk image
+- a second joystick
