@@ -30,7 +30,7 @@ LABELS = {
     "nes": "NES", "snes": "Super NES", "gb": "Game Boy", "gbc": "Game Boy Color",
     "gba": "Game Boy Advance", "megadrive": "Genesis", "mastersystem": "Master System",
     "gamegear": "Game Gear", "pcengine": "PC Engine", "atari2600": "Atari 2600",
-    "zxspectrum": "ZX Spectrum", "arcade": "Arcade", "atarilynx": "Lynx",
+    "zxspectrum": "ZX Spectrum", "atarist": "Atari ST", "arcade": "Arcade", "atarilynx": "Lynx",
     "coleco": "ColecoVision", "doom": "Doom", "favorites": "Favorites",
 }
 

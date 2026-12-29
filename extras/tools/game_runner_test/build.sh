@@ -24,5 +24,5 @@ c++ -O1 -g -fsanitize=thread -std=c++17 -Wall -Wextra -DMINIZ_NO_ZLIB_COMPATIBLE
     "$SRC/rom/rm_rom_loader.cpp" "$SRC/settings/rm_settings.cpp" "$SRC/settings/rm_time.cpp" "$SRC/input/rm_controls.cpp" "$SRC/input/rm_keyboard.cpp" "$SRC/catalog/rm_systems.cpp" \
     "$SRC/video/rm_video_scale.cpp" "$HERE/main.cpp" \
     "$OBJ"/nes/*.o "$OBJ"/gb/*.o "$OBJ"/sms/*.o "$OBJ/rm_sms.o" "$OBJ"/pce/*.o "$OBJ/rm_pce.o" \
-    "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ"/zx/*.o "$OBJ"/gba/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$HERE/build/libarcade.a" $SYS_LIBS -o "$HERE/game_runner_test"
+    "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ"/zx/*.o "$OBJ"/st/*.o "$OBJ"/gba/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$HERE/build/libarcade.a" $SYS_LIBS -o "$HERE/game_runner_test"
 echo "built: $HERE/game_runner_test"

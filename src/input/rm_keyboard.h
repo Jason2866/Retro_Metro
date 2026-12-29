@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // A USB keyboard, two ways: it stands in for a controller in the menus and
-// in games, and in a ZX Spectrum game it is the Spectrum's keyboard.
+// in games, and in a ZX Spectrum or Atari ST game it is that computer's keyboard.
 //
 // As a controller (RM_BTN_*):
 //   arrows      D-pad                 Q / W, Page Up / Down   L / R
@@ -13,6 +13,9 @@
 //
 // In a Spectrum game only F1 and Home do that, for the in-game menu; the
 // other keys go to rm_zx_keyboard() (src/machines/zx/rm_zx.h).
+//
+// In an Atari ST game F12 and Home do, since games use F1. The other keys go to
+// rm_st_keyboard() (src/machines/st/rm_st.h).
 //
 // While the launcher asks for a text (a password, a program's name) it types.
 //
@@ -50,6 +53,7 @@ static inline bool rm_keyboard_decode(const uint8_t* report, uint16_t len, rm_ke
 typedef enum {
 	RM_KEYBOARD_PAD,       // a controller
 	RM_KEYBOARD_SPECTRUM,  // a ZX Spectrum game's keyboard
+	RM_KEYBOARD_ATARI_ST,  // an Atari ST's
 	RM_KEYBOARD_TEXT,      // typing into the launcher's text field
 } rm_keyboard_mode_t;
 

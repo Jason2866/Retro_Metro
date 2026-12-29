@@ -1,0 +1,438 @@
+// SPDX-FileCopyrightText: 2026 Retro_Metro contributors
+//
+// SPDX-License-Identifier: MIT
+
+#include "machines/st/rm_st.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <sys/stat.h>
+
+#include <algorithm>
+#include <atomic>
+#include <string>
+#include <vector>
+
+#include "catalog/rm_systems.h"
+#include "input/rm_keyboard.h"
+#include "machines/st/st.h"
+#include "rom/rm_rom_loader.h"
+#include "settings/rm_settings.h"
+
+namespace {
+
+const size_t MAX_DISK = 4 * 1024 * 1024;
+const size_t MAX_DISKS = 6;
+const uint32_t RAM = 2048 * 1024;  // Oxyd is content with 2 MB, but not with 1
+const char* const TOS_NAMES[] = {"tos.img",    "tos102.img", "tos104.img",    "tos100.img",
+                                 "tos206.img", "emutos.img", "etos192uk.img", "etos192us.img"};
+
+bool g_running, g_joystick, g_draw = true;
+uint32_t g_buttons, g_before;
+int g_speed;
+struct Disk {
+	rm_rom_t file;
+	st_disk_t disk;
+};
+std::vector<Disk> g_disks;
+uint32_t g_in;  // the one in the drive
+std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one whole report
+int g_layout;                 // the USB keyboard's ("input.keyboard")
+uint8_t g_keys[16];           // held, a bit for each scancode
+uint8_t g_select, g_escape;   // Select: 1 held, 2 used for a digit; frames that Escape stays down
+char g_tos[32];
+uint16_t g_spt, g_sides;
+rm_video_format_t g_format = {320, 200, 4, 3, 0, 0, 0, 0};
+
+int be16(const uint8_t* p) {
+	return p[0] << 8 | p[1];
+}
+
+// Unpacks an .msa image in place of the file: tracks, packed one by one if
+// that makes them smaller (0xE5, the byte, how often).
+bool unpack_msa(rm_rom_t* d) {
+	const uint8_t* p = d->data;
+	if (d->size < 10 || be16(p) != 0x0e0f) return false;
+	const int spt = be16(p + 2), sides = be16(p + 4) + 1, first = be16(p + 6), last = be16(p + 8);
+	if (spt < 1 || spt > 40 || sides > 2 || last > 90 || first > last) return false;
+	const size_t track = (size_t)spt * 512, size = track * sides * (last + 1);
+	uint8_t* out = (uint8_t*)calloc(1, size);
+	if (!out) return false;
+	size_t at = 10;
+	for (size_t to = track * sides * first; to < size; to += track) {
+		if (at + 2 > d->size) break;
+		const size_t n = be16(p + at);
+		at += 2;
+		if (at + n > d->size) break;
+		if (n == track) {
+			memcpy(out + to, p + at, n);
+		} else {
+			size_t o = 0;
+			for (size_t i = at; i < at + n && o < track;) {
+				if (p[i] == 0xe5 && i + 4 <= at + n) {
+					for (int k = be16(p + i + 2); k > 0 && o < track; k--) out[to + o++] = p[i + 1];
+					i += 4;
+				} else {
+					out[to + o++] = p[i++];
+				}
+			}
+		}
+		at += n;
+	}
+	rm_rom_t unpacked = *d;
+	unpacked.data = out;
+	unpacked.size = size;
+	rm_rom_free(d);
+	*d = unpacked;
+	g_spt = (uint16_t)spt;
+	g_sides = (uint16_t)sides;
+	return true;
+}
+
+// Some images lack the end of the last sector: fills it up.
+bool whole_sectors(rm_rom_t* d) {
+	const size_t size = (d->size + 511) / 512 * 512;
+	if (size == d->size) return true;
+	uint8_t* p = (uint8_t*)malloc(size);
+	if (!p) return false;
+	memcpy(p, d->data, d->size);
+	memset(p + d->size, 0, size - d->size);
+	rm_rom_t whole = *d;
+	whole.data = p;
+	whole.size = size;
+	rm_rom_free(d);
+	*d = whole;
+	return true;
+}
+
+// Sectors and sides of an .st image: from its boot sector, if that fits the
+// size of the file, else from the size.
+bool geometry(const rm_rom_t& d) {
+	if (d.size < 512) return false;
+	const uint8_t* p = d.data;
+	const size_t sectors = d.size / 512;
+	g_spt = p[0x18] | p[0x19] << 8;
+	g_sides = p[0x1a] | p[0x1b] << 8;
+	if (g_spt >= 8 && g_spt <= 36 && (g_sides == 1 || g_sides == 2) && sectors % (g_spt * g_sides) == 0) return true;
+	if (g_spt >= 9 && g_spt <= 12 && (g_sides == 1 || g_sides == 2)) {  // the last sectors are missing
+		const size_t tracks = (sectors + g_spt * g_sides - 1) / (g_spt * g_sides);
+		if (tracks >= 78 && tracks <= 86) return true;
+	}
+	for (int sides = sectors > 1000 ? 2 : 1; sides > 0; sides--)
+		for (int spt : {9, 10, 11, 12, 18}) {
+			if (sectors % (spt * sides)) continue;
+			const size_t tracks = sectors / (spt * sides);
+			if (tracks < 78 || tracks > 86) continue;
+			g_spt = (uint16_t)spt;
+			g_sides = (uint16_t)sides;
+			return true;
+		}
+	return false;
+}
+
+// Takes over the file. NULL, or what is wrong with it
+const char* add_disk(rm_rom_t* file) {
+	Disk d = {};
+	const char* ext = strrchr(file->name, '.');
+	g_spt = g_sides = 0;
+	const bool stx = ext && !strcasecmp(ext, ".stx");
+	const char* wrong = nullptr;
+	if (!stx && !unpack_msa(file) && (!whole_sectors(file) || !geometry(*file))) {
+		wrong = "Not a disk image this can read";
+	} else {
+		d.disk.data = file->data;
+		d.disk.size = file->size;
+		d.disk.spt = g_spt;
+		d.disk.sides = g_sides;
+		if (!st_disk_open(&d.disk)) wrong = "Damaged disk image, or out of memory";
+	}
+	if (wrong) {
+		rm_rom_free(file);
+		return wrong;
+	}
+	d.file = *file;
+	g_disks.push_back(d);
+	return nullptr;
+}
+
+// All disks of a game: the ones in its zip, in the order of their names
+const char* load_disks(const char* path) {
+	const rm_system_info_t* sys = rm_system_by_id("atarist");
+	std::vector<std::string> names;
+	const char* dot = strrchr(path, '.');
+	if (dot && !strcasecmp(dot, ".zip"))
+		rm_rom_list_zip(path, [](const char* m, void* v) {
+			const char* e = strrchr(m, '.');
+			if (e && (!strcasecmp(e, ".st") || !strcasecmp(e, ".msa") || !strcasecmp(e, ".stx")))
+				((std::vector<std::string>*)v)->push_back(m);
+		}, &names);
+	std::sort(names.begin(), names.end());
+	rm_rom_t f;
+	if (names.size() < 2) {
+		const rm_rom_status_t st = rm_rom_load(path, sys, MAX_DISK, &f);
+		return st == RM_ROM_OK ? add_disk(&f) : rm_rom_status_str(st);
+	}
+	for (const std::string& n : names) {
+		if (g_disks.size() >= MAX_DISKS) break;
+		const rm_rom_status_t st = rm_rom_load_member(path, n.c_str(), MAX_DISK, &f);
+		const char* wrong = st == RM_ROM_OK ? add_disk(&f) : rm_rom_status_str(st);
+		if (wrong) return wrong;
+	}
+	return nullptr;
+}
+
+void stop() {
+	st_stop();
+	for (Disk& d : g_disks) {
+		st_disk_close(&d.disk);
+		rm_rom_free(&d.file);
+	}
+	g_disks.clear();
+	g_running = false;
+}
+
+bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t cap) {
+	if (g_running) stop();
+	if (const char* wrong = load_disks(path)) {
+		snprintf(err, cap, "%s", wrong);
+		stop();
+		return false;
+	}
+
+	const std::string p = path;
+	const size_t at = p.rfind("/roms/");
+	const std::string bios = (at == std::string::npos ? std::string("/sdcard") : p.substr(0, at)) + "/bios/";
+	rm_rom_t tos = {};
+	for (const char* n : TOS_NAMES) {
+		if (rm_rom_load((bios + n).c_str(), nullptr, 1024 * 1024, &tos) != RM_ROM_OK) continue;
+		snprintf(g_tos, sizeof(g_tos), "%s", n);
+		break;
+	}
+	if (!tos.data) {
+		snprintf(err, cap, "Needs the Atari's TOS on the card: /bios/tos.img (or EmuTOS: etos192uk.img)");
+		stop();
+		return false;
+	}
+	const st_config_t c = {tos.data, tos.size, RAM, rate};
+	const bool ok = st_start(&c);
+	rm_rom_free(&tos);
+	if (!ok) {
+		snprintf(err, cap, "/bios/%s is not a TOS for the ST, or out of memory", g_tos);
+		stop();
+		return false;
+	}
+	st_insert(&g_disks[g_in = 0].disk);
+	g_buttons = g_before = 0;
+	g_select = g_escape = 0;
+	memset(g_keys, 0, sizeof(g_keys));
+	g_speed = 0;
+	g_joystick = false;
+	g_draw = true;
+	g_running = true;
+	return true;
+}
+
+// ---- Keys -----------------------------------------------------------------------------
+
+void hold(uint8_t* want, uint8_t scancode) {
+	want[scancode >> 3] |= 1 << (scancode & 7);
+}
+
+// The ST numbers its keys as the first PC did, by place. Letters are taken by
+// what is printed on the key, so that a German keyboard's Z is a Z.
+void hold_keyboard(uint8_t* want) {
+	static const uint8_t LETTERS[26] = {0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+	                                    0x31, 0x18, 0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c};
+	// From usage 0x1e: 1-0, Return, Esc, Backspace, Tab, Space, - = [ ] \ (twice) ; ' ` , . / Caps Lock,
+	// F1-F10, -, -, -, -, -, Insert, Home, Page Up (Help), Delete, End (Undo), -, the cursor keys,
+	// and the number pad: Num Lock, / * - + Enter 1-9 0 . and the key next to the left Shift
+	static const uint8_t OTHERS[] = {0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0a, 0x0b, 0x1c, 0x01, 0x0e, 0x0f,
+	                                 0x39, 0x0c, 0x0d, 0x1a, 0x1b, 0x2b, 0x2b, 0x27, 0x28, 0x29, 0x33, 0x34, 0x35, 0x3a,
+	                                 0x3b, 0x3c, 0x3d, 0x3e, 0x3f, 0x40, 0x41, 0x42, 0x43, 0x44, 0,    0,    0,    0,
+	                                 0,    0x52, 0,    0x62, 0x53, 0x61, 0,    0x4d, 0x4b, 0x50, 0x48, 0,    0x65, 0x66,
+	                                 0x4a, 0x4e, 0x72, 0x6d, 0x6e, 0x6f, 0x6a, 0x6b, 0x6c, 0x67, 0x68, 0x69, 0x70, 0x71,
+	                                 0x60};
+	const uint64_t k = g_kbd.load();
+	for (int i = 0; i < 6; i++) {
+		const uint8_t u = (uint8_t)(k >> (8 * i));
+		const char c = u ? rm_keyboard_char(u, 0, g_layout) : 0;
+		if (c >= 'a' && c <= 'z')
+			hold(want, LETTERS[c - 'a']);
+		else if (u >= 0x1e && u < 0x1e + sizeof(OTHERS) && OTHERS[u - 0x1e])
+			hold(want, OTHERS[u - 0x1e]);
+	}
+	const uint8_t mods = (uint8_t)(k >> 48);
+	if (mods & 0x11) hold(want, 0x1d);  // Control
+	if (mods & 0x02) hold(want, 0x2a);  // Shift
+	if (mods & 0x20) hold(want, 0x36);
+	if (mods & 0x44) hold(want, 0x38);  // Alternate
+}
+
+void press_keys(const uint8_t* want) {
+	for (int i = 0; i < 128; i++) {
+		const bool down = want[i >> 3] >> (i & 7) & 1, was = g_keys[i >> 3] >> (i & 7) & 1;
+		if (down != was) st_key((uint8_t)i, down);
+	}
+	memcpy(g_keys, want, sizeof(g_keys));
+}
+
+void controls() {
+	uint32_t b = g_buttons;
+	uint8_t want[16] = {};
+	hold_keyboard(want);
+	if (g_escape) g_escape--;
+	if (b & RM_BTN_SELECT) {  // the digits; alone, Escape when it is let go
+		static const uint32_t ORDER[] = {RM_BTN_UP, RM_BTN_RIGHT, RM_BTN_DOWN, RM_BTN_LEFT, RM_BTN_A,
+		                                 RM_BTN_B,  RM_BTN_X,     RM_BTN_Y,    RM_BTN_L,    RM_BTN_R};
+		if (!g_select) g_select = 1;
+		for (int i = 0; i < 10; i++)
+			if (b & ORDER[i]) {
+				hold(want, (uint8_t)(2 + i));
+				g_select = 2;
+			}
+		b = 0;
+	} else if (g_select) {
+		if (g_select == 1) g_escape = 6;
+		g_select = 0;
+	}
+	if (g_escape) hold(want, 0x01);
+	const uint32_t changed = b ^ g_before;
+	g_before = b;
+	if (changed & b & RM_BTN_R) {
+		g_joystick = !g_joystick;
+		st_joystick(0);
+		st_mouse(0, 0, false, false);
+	}
+	if ((changed & b & RM_BTN_L) && g_disks.size() > 1) {
+		g_in = (g_in + 1) % g_disks.size();
+		st_insert(&g_disks[g_in].disk);
+		printf("st: disk %u of %u, %s\n", (unsigned)g_in + 1, (unsigned)g_disks.size(), g_disks[g_in].file.name);
+	}
+	if (g_joystick) {
+		uint8_t j = 0;
+		if (b & RM_BTN_UP) j |= ST_JOY_UP;
+		if (b & RM_BTN_DOWN) j |= ST_JOY_DOWN;
+		if (b & RM_BTN_LEFT) j |= ST_JOY_LEFT;
+		if (b & RM_BTN_RIGHT) j |= ST_JOY_RIGHT;
+		if (b & RM_BTN_A) j |= ST_JOY_FIRE;
+		st_joystick(j);
+	} else {
+		const int x = !!(b & RM_BTN_RIGHT) - !!(b & RM_BTN_LEFT), y = !!(b & RM_BTN_DOWN) - !!(b & RM_BTN_UP);
+		g_speed = x || y ? g_speed + 1 : 0;  // faster the longer it is held
+		const int step = g_speed < 8 ? 1 : g_speed < 20 ? 2 : 4;
+		st_mouse(x * step, y * step, b & RM_BTN_A, b & RM_BTN_B);
+	}
+	static const struct {
+		uint32_t button;
+		uint8_t scancode;
+	} KEYS[] = {{RM_BTN_X, 0x39}, {RM_BTN_Y, 0x1c}, {RM_BTN_START, 0x3b}};
+	for (const auto& k : KEYS)
+		if (b & k.button) hold(want, k.scancode);
+	press_keys(want);
+}
+
+const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '3'};
+
+bool put(void* f, void* data, size_t n) {
+	return fwrite(data, 1, n, (FILE*)f) == n;
+}
+bool get(void* f, void* data, size_t n) {
+	return fread(data, 1, n, (FILE*)f) == n;
+}
+
+bool state_save(const char* path) {
+	if (!g_running || !path) return false;
+	const std::string file = path, tmp = file + ".tmp";
+	for (size_t i = 1; (i = file.find('/', i)) != std::string::npos; i++) mkdir(file.substr(0, i).c_str(), 0755);
+	FILE* f = fopen(tmp.c_str(), "wb");
+	if (!f) return false;
+	char magic[8];
+	memcpy(magic, MAGIC, 8);
+	bool ok = put(f, magic, 8) && put(f, &g_joystick, 1) && put(f, &g_in, sizeof(g_in)) && st_state(put, f, false);
+	for (Disk& d : g_disks) {  // the disks that the game has written to
+		ok = ok && put(f, &d.disk.written, 1);
+		if (ok && d.disk.written) ok = put(f, d.file.data, d.file.size);
+	}
+	ok = fclose(f) == 0 && ok;
+	if (!ok) return remove(tmp.c_str()), false;
+	remove(path);  // FAT's rename won't overwrite
+	return rename(tmp.c_str(), path) == 0;
+}
+
+bool state_load(const char* path) {
+	if (!g_running || !path) return false;
+	FILE* f = fopen(path, "rb");
+	if (!f) return false;
+	char magic[8];
+	bool ok = get(f, magic, 8) && !memcmp(magic, MAGIC, 8);
+	if (ok) {
+		uint32_t in = 0;
+		ok = get(f, &g_joystick, 1) && get(f, &in, sizeof(in)) && in < g_disks.size() && st_state(get, f, true);
+		for (Disk& d : g_disks) {
+			bool written = false;
+			ok = ok && get(f, &written, 1);
+			if (ok && written) ok = get(f, d.file.data, d.file.size);
+			d.disk.written = d.disk.written || written;
+		}
+		if (ok) st_change_disk(&g_disks[g_in = in].disk);
+		if (!ok) st_reset();  // half of a state is none
+	}
+	fclose(f);
+	return ok;
+}
+
+const char* info() {
+	static char s[80];
+	snprintf(s, sizeof(s), "%u KB, %s, %u disk%s", (unsigned)(RAM / 1024), g_tos, (unsigned)g_disks.size(),
+	         g_disks.size() == 1 ? "" : "s");
+	return s;
+}
+
+const rm_machine_t ST_M = {
+	"Atari ST",
+	320,
+	200,
+	ST_FPS,
+	nullptr,  // start: start_file instead
+	stop,
+	[](uint32_t b) { g_buttons = b; },
+	[]() {
+		if (!g_running) return;
+		controls();
+		st_run_frame(g_draw);
+	},
+	[]() -> const uint16_t* {
+		uint16_t w, h;
+		return st_frame(&w, &h);
+	},
+	st_audio,
+	[]() { return false; },  // has_battery
+	[]() { return false; },  // save
+	state_save,
+	state_load,
+	[]() {
+		if (g_running) st_reset();
+	},
+	info,
+	[](const char*) { g_layout = rm_settings_get("input.keyboard"); },
+	[]() -> const rm_video_format_t* {
+		st_frame(&g_format.w, &g_format.h);
+		return &g_format;
+	},
+	start_file,
+	[](bool skip) { g_draw = !skip; },
+};
+
+}  // namespace
+
+const rm_machine_t* rm_st_machine(void) {
+	return &ST_M;
+}
+
+void rm_st_keyboard(uint8_t modifiers, const uint8_t u[6]) {
+	uint64_t k = (uint64_t)modifiers << 48;
+	for (int i = 0; i < 6; i++) k |= (uint64_t)u[i] << (8 * i);
+	g_kbd = k;
+}

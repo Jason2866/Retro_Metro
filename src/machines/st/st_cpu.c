@@ -1,0 +1,305 @@
+// SPDX-FileCopyrightText: 2026 Retro_Metro contributors
+//
+// SPDX-License-Identifier: MIT
+
+// The ST's 68000: Musashi (core/VENDORED.md), all in this one file, so that the
+// compiler can put the memory accesses into the instructions, and no name of it
+// meets the Genesis core's older copy.
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "machines/st/st.h"
+
+#pragma GCC diagnostic ignored "-Wunused-function"
+#pragma GCC diagnostic ignored "-Wunused-variable"
+#pragma GCC diagnostic ignored "-Wunused-parameter"
+#pragma GCC diagnostic ignored "-Wsign-compare"
+
+#include "machines/st/core/st_prefix.h"
+
+uint16_t* st_ram;
+uint32_t st_ram_size;
+uint16_t* st_rom;
+uint32_t st_rom_base, st_rom_size;
+
+// ---- Memory -------------------------------------------------------------------------
+
+static void bus_error(unsigned address, bool write);
+static void address_error(unsigned address, bool write);
+static unsigned next_pc(void);
+static void overwritten(void);
+
+#define SLOW __attribute__((noinline, cold))
+
+// macOS's setjmp also saves the signal mask, which takes longer than a line of the picture
+#ifdef __APPLE__
+#define SET_JUMP _setjmp
+#define LONG_JUMP _longjmp
+#else
+#define SET_JUMP setjmp
+#define LONG_JUMP longjmp
+#endif
+
+// Anything but RAM and ROM
+static SLOW unsigned read_other(unsigned a, bool word) {
+	uint32_t v;
+	if (word && (a & 1)) address_error(a, false);
+	if (a >= 0xff8000) {
+		if (!st_io_read(a, word, &v)) bus_error(a, false);
+		return v;
+	}
+	// Up to 4 MB the memory controller answers, and the cartridge port always does
+	if (a >= 0x400000 && !(a >= 0xfa0000 && a < 0xfc0000)) bus_error(a, false);
+	return word ? 0xffff : 0xff;
+}
+
+static SLOW void write_other(unsigned a, bool word, unsigned v) {
+	if (word && (a & 1)) address_error(a, true);
+	if (a >= 0xff8000) {
+		if (!st_io_write(a, word, v)) bus_error(a, true);
+	} else if (a >= 0x400000) {
+		bus_error(a, true);
+	}
+}
+
+static inline unsigned m68k_read_memory_16(unsigned a) {
+	if (a & 1) return read_other(a, true);
+	if (a < st_ram_size) return st_ram[a >> 1];
+	if (a - st_rom_base < st_rom_size) return st_rom[(a - st_rom_base) >> 1];
+	return read_other(a, true);
+}
+
+static inline unsigned m68k_read_memory_8(unsigned a) {
+	if (a < st_ram_size) return ((const uint8_t*)st_ram)[a ^ 1];
+	if (a - st_rom_base < st_rom_size) return ((const uint8_t*)st_rom)[(a - st_rom_base) ^ 1];
+	return read_other(a, false);
+}
+
+static inline unsigned m68k_read_memory_32(unsigned a) {
+	const unsigned high = m68k_read_memory_16(a);
+	return high << 16 | m68k_read_memory_16((a + 2) & 0xffffff);
+}
+
+// The first 8 bytes show the ROM's (the reset vector) and can't be written.
+static inline void m68k_write_memory_16(unsigned a, unsigned v) {
+	if (a < st_ram_size && !(a & 1)) {
+		if (__builtin_expect(a == next_pc(), 0)) overwritten();
+		if (a >= 8) st_ram[a >> 1] = (uint16_t)v;
+	} else {
+		write_other(a, true, v & 0xffff);
+	}
+}
+
+static inline void m68k_write_memory_8(unsigned a, unsigned v) {
+	if (a < st_ram_size) {
+		if (__builtin_expect((a & ~1u) == next_pc(), 0)) overwritten();
+		if (a >= 8) ((uint8_t*)st_ram)[a ^ 1] = (uint8_t)v;
+	} else {
+		write_other(a, false, v & 0xff);
+	}
+}
+
+static inline void m68k_write_memory_32(unsigned a, unsigned v) {
+	m68k_write_memory_16(a, v >> 16);
+	m68k_write_memory_16((a + 2) & 0xffffff, v & 0xffff);
+}
+
+// ---- The core -----------------------------------------------------------------------
+
+// Musashi's own tables take 320 KB, more than the board's cache has. Here an
+// opcode's number leads to its line in a small table, where both the function
+// and the cycles are. m68ki_cycles is left for exceptions, which are rare.
+typedef struct {
+	void (*handler)(void);
+	uint32_t cycles;
+} instruction_t;
+static instruction_t* g_instructions;
+static uint16_t* g_number;  // of every opcode
+
+static unsigned char (*m68ki_cycles)[0x10000];
+static void (**m68ki_instruction_jump_table)(void);  // never set: only m68k_execute() uses it, which nothing calls
+static void m68ki_build_opcode_table(void);
+
+#include "machines/st/core/m68kcpu.inc"
+// The other trace bit, which branches look at, is the 68020's
+#undef m68ki_trace_t0
+#define m68ki_trace_t0()
+#include "machines/st/core/m68kops.inc"
+
+#define INSTRUCTIONS (sizeof(OPCODES) / sizeof(OPCODES[0]))
+
+static void m68ki_build_opcode_table(void) {
+	g_instructions[0] = (instruction_t){m68k_op_illegal, 4};
+	memset(g_number, 0, 0x10000 * sizeof(*g_number));
+	memset(m68ki_cycles, 4, 0x10000);
+	for (size_t i = 0; i < INSTRUCTIONS; i++) {
+		const opcode_t* o = &OPCODES[i];
+		g_instructions[i + 1] = (instruction_t){o->handler, o->cycles};
+		const unsigned open = ~o->mask & 0xffff;
+		unsigned bits = open;
+		for (;;) {  // every value of the bits that the mask leaves open
+			g_number[o->match | bits] = (uint16_t)(i + 1);
+			m68ki_cycles[0][o->match | bits] = o->cycles;
+			if (!bits) break;
+			bits = (bits - 1) & open;
+		}
+	}
+}
+
+// Musashi has the 68010's bus error only. The 68000's frame is shorter, and the
+// instruction isn't undone. TOS finds out what hardware there is this way.
+static SLOW void access_error(unsigned address, bool write, unsigned vector) {
+	if (CPU_RUN_MODE == RUN_MODE_BERR_AERR_RESET_WSF) {  // while writing the frame: the CPU stops
+		CPU_STOPPED = STOP_LEVEL_HALT;
+		SET_CYCLES(0);
+		LONG_JUMP(m68ki_bus_error_jmp_buf, 1);
+	}
+	CPU_RUN_MODE = RUN_MODE_BERR_AERR_RESET_WSF;
+	m68ki_aerr_address = address;
+	m68ki_aerr_write_mode = write ? MODE_WRITE : MODE_READ;
+	m68ki_aerr_fc = FLAG_S | FUNCTION_CODE_USER_DATA;
+	const uint sr = m68ki_init_exception();
+	m68ki_stack_frame_buserr(sr);
+	m68ki_jump_vector(vector);
+	CPU_RUN_MODE = RUN_MODE_NORMAL;
+	USE_CYCLES(CYC_EXCEPTION[vector]);
+	LONG_JUMP(m68ki_bus_error_jmp_buf, 1);
+}
+
+static SLOW void bus_error(unsigned address, bool write) {
+	access_error(address, write, EXCEPTION_BUS_ERROR);
+}
+
+// Words are at even addresses only. Some copy protections do it on purpose.
+static SLOW void address_error(unsigned address, bool write) {
+	access_error(address, write, EXCEPTION_ADDRESS_ERROR);
+}
+
+static inline unsigned next_pc(void) {
+	return REG_PC;
+}
+
+// The 68000 has already fetched the next instruction when this one writes. Who
+// overwrites it still gets the old one, which copy protections use to find
+// debuggers. st_cpu_run() is left, so that it needn't look for this every time.
+static struct {
+	unsigned pc;  // 1: none
+	uint16_t opcode;
+} g_fetched = {1, 0};
+
+static SLOW void overwritten(void) {
+	if (g_fetched.pc == REG_PC) return;  // the second half of the word
+	g_fetched.pc = REG_PC;
+	g_fetched.opcode = st_ram[REG_PC >> 1];
+	st_cpu_cut();
+}
+
+static inline void execute(unsigned opcode) {
+	REG_IR = opcode;
+	const instruction_t* i = &g_instructions[g_number[opcode]];
+	i->handler();
+	USE_CYCLES(i->cycles);
+}
+
+static inline void step(void) {
+	const unsigned pc = REG_PC, a = ADDRESS_68K(pc);
+	REG_PPC = pc;
+	REG_PC = pc + 2;
+	execute(__builtin_expect(a < st_ram_size && !(a & 1), 1) ? st_ram[a >> 1] : m68k_read_memory_16(a));
+}
+
+// An exception after every instruction, for debuggers, and for copy protections
+// that decrypt themselves this way
+static SLOW void step_traced(void) {
+	m68ki_tracing = FLAG_T1;
+	step();
+	m68ki_exception_if_trace();  // not after one that raised an exception itself
+	m68ki_tracing = 0;
+}
+
+bool st_cpu_init(void) {
+	g_instructions = malloc((INSTRUCTIONS + 1) * sizeof(*g_instructions));
+	g_number = malloc(0x10000 * sizeof(*g_number));
+	m68ki_cycles = malloc(0x10000);
+	if (!g_instructions || !g_number || !m68ki_cycles) return st_cpu_free(), false;
+	m68ki_build_opcode_table();
+	m68k_set_cpu_type(M68K_CPU_TYPE_68000);
+	return true;
+}
+
+void st_cpu_free(void) {
+	free(g_instructions);
+	free(g_number);
+	free(m68ki_cycles);
+	g_instructions = NULL;
+	g_number = NULL;
+	m68ki_cycles = NULL;
+}
+
+void st_cpu_reset(void) {
+	m68k_pulse_reset();
+	g_fetched.pc = 1;
+	RESET_CYCLES = 0;
+}
+
+int st_cpu_run(int cycles) {
+	SET_CYCLES(cycles);
+	m68ki_initial_cycles = cycles;
+	// A bus error comes back here
+	(void)SET_JUMP(m68ki_bus_error_jmp_buf);
+	if (GET_CYCLES() > 0) m68ki_check_interrupts();
+	if (CPU_STOPPED) {
+		if (GET_CYCLES() > 0) SET_CYCLES(0);
+	} else {
+		if (g_fetched.pc != 1 && GET_CYCLES() > 0) {
+			const bool next = g_fetched.pc == REG_PC;  // no interrupt came between
+			g_fetched.pc = 1;
+			if (next) {
+				REG_PPC = REG_PC;
+				REG_PC += 2;
+				execute(g_fetched.opcode);
+			}
+		}
+		while (GET_CYCLES() > 0) {
+			if (__builtin_expect(FLAG_T1 != 0, 0))
+				step_traced();
+			else
+				step();
+		}
+	}
+	return m68ki_initial_cycles - GET_CYCLES();
+}
+
+void st_cpu_done(void) {
+	m68ki_initial_cycles = 0;
+	SET_CYCLES(0);
+}
+
+int st_cpu_elapsed(void) {
+	return m68ki_initial_cycles - GET_CYCLES();
+}
+
+void st_cpu_cut(void) {
+	const int left = GET_CYCLES();
+	if (left <= 0) return;
+	m68ki_initial_cycles -= left;
+	SET_CYCLES(0);
+}
+
+void st_cpu_irq(unsigned level) {
+	CPU_INT_LEVEL = level << 8;
+}
+
+size_t st_cpu_context(void* data, bool load) {
+	if (data && load) {
+		const m68ki_cpu_core now = m68ki_cpu;
+		memcpy(&m68ki_cpu, data, sizeof(m68ki_cpu));
+		m68ki_cpu.cyc_instruction = now.cyc_instruction;  // the pointers are this run's
+		m68ki_cpu.cyc_exception = now.cyc_exception;
+		g_fetched.pc = 1;
+	} else if (data) {
+		memcpy(data, &m68ki_cpu, sizeof(m68ki_cpu));
+	}
+	return sizeof(m68ki_cpu);
+}

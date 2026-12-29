@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "machines/rm_machine.h"
+#include "machines/st/rm_st.h"
 #include "machines/zx/rm_zx.h"
 
 namespace {
@@ -80,6 +81,7 @@ uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, 
 		was = mode;
 		wait_release = true;
 		rm_zx_keyboard(0, NONE.usages);
+		rm_st_keyboard(0, NONE.usages);
 	}
 	if (wait_release) {
 		before = *keys;
@@ -91,6 +93,12 @@ uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, 
 		rm_zx_keyboard(keys->modifiers, keys->usages);
 		for (uint8_t u : keys->usages)
 			if (u == HOME || u == F1) m = RM_BTN_MENU;
+		return m;
+	}
+	if (mode == RM_KEYBOARD_ATARI_ST) {
+		rm_st_keyboard(keys->modifiers, keys->usages);
+		for (uint8_t u : keys->usages)
+			if (u == HOME || u == 0x45) m = RM_BTN_MENU;  // F12
 		return m;
 	}
 	if (mode == RM_KEYBOARD_TEXT) {

@@ -251,8 +251,9 @@ static uint32_t pads_held() {
 		for (uint8_t u : s.keys.usages)
 			if (u && n < sizeof(keys.usages) && !memchr(keys.usages, u, n)) keys.usages[n++] = u;
 	}
-	const bool spectrum = rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum");
-	const rm_keyboard_mode_t mode = spectrum                 ? RM_KEYBOARD_SPECTRUM
+	const char* playing = rm_game_runner_playing() ? rm_game_system() : "";
+	const rm_keyboard_mode_t mode = !strcmp(playing, "zxspectrum") ? RM_KEYBOARD_SPECTRUM
+	                                : !strcmp(playing, "atarist") ? RM_KEYBOARD_ATARI_ST
 	                                : launcher_keyboard_open() ? RM_KEYBOARD_TEXT
 	                                                           : RM_KEYBOARD_PAD;
 	return m | rm_keyboard_update(&keys, mode, rm_settings_get("input.keyboard"), launcher_type);

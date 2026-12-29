@@ -14,12 +14,14 @@ idf_component_register(
 
 # The firmware is built with -msave-restore to save space. In the GBA core those
 # calls took a tenth of the time, so it saves its registers inline. So do the SNES
-# and Genesis cores, which gain 2-6 % (JIT_EVALUATION.md), and the Spectrum's.
+# and Genesis cores, which gain 2-6 % (JIT_EVALUATION.md), the Spectrum's and the
+# Atari ST's.
 file(GLOB_RECURSE inline_save_sources
   "${CMAKE_SOURCE_DIR}/src/machines/gba/core/src/*.c"
   "${CMAKE_SOURCE_DIR}/src/machines/md/*.c"
   "${CMAKE_SOURCE_DIR}/src/machines/snes/*.c"
   "${CMAKE_SOURCE_DIR}/src/machines/zx/*.cpp"
+  "${CMAKE_SOURCE_DIR}/src/machines/st/*.c"
 )
 set_source_files_properties(${inline_save_sources} PROPERTIES COMPILE_OPTIONS "-mno-save-restore")
 

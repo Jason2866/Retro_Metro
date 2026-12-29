@@ -1,0 +1,1261 @@
+// SPDX-FileCopyrightText: 2026 Retro_Metro contributors
+//
+// SPDX-License-Identifier: MIT
+
+// The Atari ST around the 68000 (see st.h): timing, shifter, MFP 68901, the
+// keyboard processor (its commands, not its program), WD1772 and DMA, YM2149.
+//
+// Time is counted in CPU cycles since the start. The CPU runs up to the next
+// thing that happens; a register write that changes what happens next ends its
+// run early (st_cpu_cut).
+
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "machines/st/st.h"
+
+// The MFP's timers have a clock of their own, 2457600 Hz. In units of 1/9600
+// CPU cycle one of its ticks is a whole number.
+#define UNITS 9600
+#define MFP_TICK 31333  // 8021248 / 2457600 * 9600
+
+#define FIRST_LINE 63  // of the picture
+#define PICTURE_LINES 200
+#define DRAW_AT 240       // cycle in the line: after an interrupt at its start has set colors
+#define LINE_END_AT 400   // the picture's right edge, where timer B counts
+#define KEYBOARD_BYTE 10240  // cycles to send one, at 7812.5 baud
+#define NEVER INT64_MAX
+
+enum {  // MFP interrupt channels
+	MFP_ACIA = 6,
+	MFP_FDC = 7,
+	MFP_TIMER_D = 4,
+	MFP_TIMER_C = 5,
+	MFP_TIMER_B = 8,
+	MFP_TIMER_A = 13,
+};
+
+typedef struct {
+	uint8_t mode;  // as in the control register: 0 stopped, 1-7 a prescaler, 8 counts events
+	uint8_t data;  // what it starts again from
+	uint8_t count;  // when stopped or counting events
+	int64_t next;   // in units, when it gets to 0
+	int64_t at;     // the same in cycles, rounded up: the board divides 64 bits slowly
+} mfp_timer_t;
+
+typedef struct {
+	int64_t now;  // when the CPU's current run began
+	int64_t line_start;
+	int line;
+	bool vbl, hbl;  // waiting interrupts
+
+	// MFP
+	uint8_t gpip_out, aer, ddr, vr, tcdcr;
+	uint16_t ier, ipr, isr, imr;
+	mfp_timer_t timer[4];
+
+	// Keyboard: ACIA and processor
+	uint8_t acia_ctrl, acia_data;
+	bool acia_full;
+	uint8_t out[256];  // bytes on their way to the ST
+	uint8_t out_head, out_tail;
+	bool mouse_absolute;  // the program asks where it is, instead of being told
+	uint8_t mouse_clicks;
+	int16_t mouse_x, mouse_y, mouse_max_x, mouse_max_y;
+	int64_t out_next;
+	uint8_t cmd[8], cmd_len, cmd_need;
+	uint16_t cmd_skip;
+	bool mouse_on, mouse_y_up, joy_events, paused;
+	uint8_t mouse_action;
+	uint8_t joy, joy_sent, mouse_buttons;
+
+	// Shifter
+	uint32_t video_base, video_at;
+	uint8_t sync, res, mmu;
+	uint16_t palette[16];
+
+	// DMA and floppy controller
+	uint16_t dma_mode, dma_count;
+	uint32_t dma_at;
+	uint8_t dma_fifo[16], dma_fill;
+	uint16_t dma_bytes;  // of the current 512
+	uint8_t fdc_cmd, fdc_status, fdc_track, fdc_sector, fdc_data, head_track;
+	bool fdc_irq, fdc_type1, dma_error;
+	int64_t fdc_next, motor_off;
+	int fdc_step;       // what the command does next
+	int fdc_found;      // the sector it reads, in the track's list
+	int fdc_at;         // how much of it has been read
+	int8_t fdc_dir;
+	int64_t disk_from;  // when the disk last put in is there
+	uint32_t random;
+
+	// YM2149
+	uint8_t psg_reg, psg[16];
+	uint32_t tone_pos[3], noise_pos, env_pos, noise;
+	uint8_t tone_out;
+	int env_step;
+	int64_t psg_at;     // cycles, how far the sound is made
+	uint32_t psg_frac;  // of a sample
+	uint32_t step_frac;
+	int32_t dc;
+} st_t;
+
+static st_t g;
+static st_disk_t* g_disk;
+static uint32_t g_rate;
+static uint16_t* g_frame;
+static uint16_t g_w = 320;
+static int16_t g_audio[2048];
+static uint32_t g_audio_n;
+static uint32_t g_planes[256];  // a byte of one bit plane, its 8 pixels as 4 bits each
+static int32_t g_volume[32];
+
+static int64_t now(void) {
+	return g.now + st_cpu_elapsed();
+}
+
+// ---- Interrupts and the MFP ---------------------------------------------------------
+
+static int highest(uint16_t bits) {
+	return bits ? 31 - __builtin_clz(bits) : -1;
+}
+
+static void update_irq(void) {
+	const int waiting = highest(g.ipr & g.imr);
+	st_cpu_irq(waiting > highest(g.isr) ? 6 : g.vbl ? 4 : g.hbl ? 2 : 0);
+}
+
+int st_int_ack(int level) {
+	int vector = -1;
+	if (level == 6) {
+		const int ch = highest(g.ipr & g.imr);
+		if (ch < 0) return 24;  // spurious
+		g.ipr &= (uint16_t) ~(1u << ch);
+		if (g.vr & 8) g.isr |= (uint16_t)(1u << ch);
+		vector = (g.vr & 0xf0) | ch;
+	} else if (level == 4) {
+		g.vbl = false;
+	} else {
+		g.hbl = false;
+	}
+	update_irq();
+	return vector;
+}
+
+static void mfp_raise(int channel) {
+	if (g.ier & (1u << channel)) g.ipr |= (uint16_t)(1u << channel);
+}
+
+static bool acia_irq(void) {
+	return g.acia_full && (g.acia_ctrl & 0x80);
+}
+
+static uint8_t gpip(void) {
+	uint8_t in = 0xff;  // bit 7: a color monitor
+	if (g.fdc_irq) in &= (uint8_t)~0x20;
+	if (acia_irq()) in &= (uint8_t)~0x10;
+	in &= (uint8_t)~0x01;  // printer: not busy
+	return (uint8_t)((in & ~g.ddr) | (g.gpip_out & g.ddr));
+}
+
+// After a change of one of the two inputs in use: the edge the program chose
+// raises the interrupt.
+static void gpip_edge(uint8_t before) {
+	const uint8_t after = gpip(), changed = before ^ after;
+	if ((changed & 0x20) && !!(after & 0x20) == !!(g.aer & 0x20)) mfp_raise(MFP_FDC);
+	if ((changed & 0x10) && !!(after & 0x10) == !!(g.aer & 0x10)) mfp_raise(MFP_ACIA);
+}
+
+static const uint8_t PRESCALE[8] = {0, 4, 10, 16, 50, 64, 100, 200};
+static const uint8_t TIMER_CHANNEL[4] = {MFP_TIMER_A, MFP_TIMER_B, MFP_TIMER_C, MFP_TIMER_D};
+
+static int64_t timer_tick(const mfp_timer_t* t) {
+	return (int64_t)PRESCALE[t->mode & 7] * MFP_TICK;
+}
+
+static bool timer_runs(const mfp_timer_t* t) {
+	return (t->mode & 7) != 0;
+}
+
+static void timer_next(mfp_timer_t* t, int64_t next) {
+	t->next = next;
+	t->at = (next + UNITS - 1) / UNITS;
+}
+
+// A timer whose interrupt is off (as TOS leaves timer D, the serial port's
+// clock, which ends every 26 cycles) doesn't stop the CPU. This catches up on
+// what it has missed, before anything looks at it or changes it.
+static void timer_catch_up(int i) {
+	mfp_timer_t* t = &g.timer[i];
+	const int64_t n = now();
+	if (!timer_runs(t) || t->at > n || (g.ier & (1u << TIMER_CHANNEL[i]))) return;
+	const int64_t period = (t->data ? t->data : 256) * timer_tick(t);
+	timer_next(t, t->next + ((n * UNITS - t->next) / period + 1) * period);
+}
+
+static uint8_t timer_count(int i) {
+	timer_catch_up(i);
+	const mfp_timer_t* t = &g.timer[i];
+	if (!timer_runs(t)) return t->count;
+	const int64_t left = t->next - now() * UNITS, tick = timer_tick(t);
+	return left <= 0 ? 1 : (uint8_t)((left + tick - 1) / tick);
+}
+
+static void timer_mode(int i, uint8_t mode) {
+	mfp_timer_t* t = &g.timer[i];
+	mode &= 15;
+	if (mode == t->mode) return;
+	t->count = timer_count(i);
+	t->mode = mode;
+	if (timer_runs(t)) timer_next(t, now() * UNITS + (t->count ? t->count : 256) * timer_tick(t));
+	st_cpu_cut();
+}
+
+static void timer_data(int i, uint8_t v) {
+	mfp_timer_t* t = &g.timer[i];
+	timer_catch_up(i);  // with the old value
+	t->data = v;
+	if (!t->mode) t->count = v;
+}
+
+static void timers_due(void) {
+	for (int i = 0; i < 4; i++) {
+		mfp_timer_t* t = &g.timer[i];
+		if (!timer_runs(t) || t->at > g.now || !(g.ier & (1u << TIMER_CHANNEL[i]))) continue;
+		mfp_raise(TIMER_CHANNEL[i]);
+		const int64_t period = (t->data ? t->data : 256) * timer_tick(t);
+		do timer_next(t, t->next + period);
+		while (t->at <= g.now);
+	}
+}
+
+static void timer_b_event(void) {
+	mfp_timer_t* t = &g.timer[1];
+	if (t->mode != 8) return;
+	if (--t->count == 0) {
+		t->count = t->data;
+		mfp_raise(MFP_TIMER_B);
+	}
+}
+
+static uint8_t mfp_read(int reg) {
+	switch (reg) {
+		case 0: return gpip();
+		case 1: return g.aer;
+		case 2: return g.ddr;
+		case 3: return g.ier >> 8;
+		case 4: return (uint8_t)g.ier;
+		case 5: return g.ipr >> 8;
+		case 6: return (uint8_t)g.ipr;
+		case 7: return g.isr >> 8;
+		case 8: return (uint8_t)g.isr;
+		case 9: return g.imr >> 8;
+		case 10: return (uint8_t)g.imr;
+		case 11: return g.vr;
+		case 12: return g.timer[0].mode;
+		case 13: return g.timer[1].mode;
+		case 14: return g.tcdcr;
+		case 15:
+		case 16:
+		case 17:
+		case 18: return timer_count(reg - 15);
+		case 22: return 0x80;  // serial port: ready to send
+		default: return 0;
+	}
+}
+
+static uint16_t with_byte(uint16_t old, bool high, uint8_t v) {
+	return high ? (uint16_t)((old & 0x00ff) | v << 8) : (uint16_t)((old & 0xff00) | v);
+}
+
+static void mfp_write(int reg, uint8_t v) {
+	const uint8_t before = gpip();
+	switch (reg) {
+		case 0: g.gpip_out = v; break;
+		case 1: g.aer = v; break;
+		case 2: g.ddr = v; break;
+		case 3:
+		case 4:
+			for (int i = 0; i < 4; i++) timer_catch_up(i);  // what ended while it was off raises nothing
+			g.ier = with_byte(g.ier, reg == 3, v);
+			g.ipr &= g.ier;
+			break;
+		case 5: g.ipr &= (uint16_t)(v << 8 | 0xff); break;
+		case 6: g.ipr &= (uint16_t)(0xff00 | v); break;
+		case 7: g.isr &= (uint16_t)(v << 8 | 0xff); break;
+		case 8: g.isr &= (uint16_t)(0xff00 | v); break;
+		case 9:
+		case 10: g.imr = with_byte(g.imr, reg == 9, v); break;
+		case 11:
+			g.vr = v;
+			if (!(v & 8)) g.isr = 0;
+			break;
+		case 12: timer_mode(0, v); break;
+		case 13: timer_mode(1, v); break;
+		case 14:
+			g.tcdcr = v;
+			timer_mode(2, v >> 4 & 7);
+			timer_mode(3, v & 7);
+			break;
+		case 15:
+		case 16:
+		case 17:
+		case 18: timer_data(reg - 15, v); break;
+		default: break;
+	}
+	if (reg <= 2) gpip_edge(before);
+	update_irq();
+	st_cpu_cut();
+}
+
+// ---- Keyboard, mouse, joystick --------------------------------------------------------
+
+static void to_st(uint8_t b) {
+	if ((uint8_t)(g.out_tail + 1) == g.out_head) return;  // full: lost
+	if (g.out_head == g.out_tail && g.out_next < now() + KEYBOARD_BYTE) g.out_next = now() + KEYBOARD_BYTE;
+	g.out[g.out_tail++] = b;
+	st_cpu_cut();
+}
+
+static bool out_room(int n) {
+	return 255 - (uint8_t)(g.out_tail - g.out_head) >= n;
+}
+
+static void keyboard_due(void) {
+	if (g.out_head == g.out_tail || g.now < g.out_next) return;
+	g.out_next = g.now + KEYBOARD_BYTE;
+	if (g.acia_full) return;  // not read yet; a real one would lose the old byte
+	const uint8_t before = gpip();
+	g.acia_data = g.out[g.out_head++];
+	g.acia_full = true;
+	gpip_edge(before);
+}
+
+static void keyboard_reset(void) {
+	g.mouse_on = g.joy_events = true;
+	g.mouse_y_up = g.paused = false;
+	g.mouse_action = 0;
+	g.mouse_absolute = false;
+	g.joy_sent = g.joy;
+}
+
+// How many bytes follow a command
+static int cmd_length(uint8_t c) {
+	switch (c) {
+		case 0x07:
+		case 0x17:
+		case 0x80: return 1;
+		case 0x0a:
+		case 0x0b:
+		case 0x0c:
+		case 0x21:
+		case 0x22: return 2;
+		case 0x20: return 3;
+		case 0x09: return 4;
+		case 0x0e: return 5;
+		case 0x19:
+		case 0x1b: return 6;
+		default: return 0;
+	}
+}
+
+static void keyboard_command(void) {
+	const uint8_t* c = g.cmd;
+	if (c[0] != 0x13) g.paused = false;
+	switch (c[0]) {
+		case 0x80:
+			if (c[1] != 1) break;
+			keyboard_reset();
+			g.out_head = g.out_tail = 0;
+			g.out_next = now() + ST_CLOCK / 20;
+			to_st(0xf1);
+			break;
+		case 0x07: g.mouse_action = c[1]; break;
+		case 0x08:
+		case 0x0a:
+			g.mouse_on = true;
+			g.mouse_absolute = false;
+			break;
+		case 0x09:
+			g.mouse_on = g.mouse_absolute = true;
+			g.mouse_max_x = (int16_t)(c[1] << 8 | c[2]);
+			g.mouse_max_y = (int16_t)(c[3] << 8 | c[4]);
+			break;
+		case 0x0d:
+			to_st(0xf7);
+			to_st(g.mouse_clicks);  // since it was last asked
+			to_st((uint8_t)(g.mouse_x >> 8));
+			to_st((uint8_t)g.mouse_x);
+			to_st((uint8_t)(g.mouse_y >> 8));
+			to_st((uint8_t)g.mouse_y);
+			g.mouse_clicks = 0;
+			break;
+		case 0x0e:
+			g.mouse_x = (int16_t)(c[2] << 8 | c[3]);
+			g.mouse_y = (int16_t)(c[4] << 8 | c[5]);
+			break;
+		case 0x0f: g.mouse_y_up = true; break;
+		case 0x10: g.mouse_y_up = false; break;
+		case 0x12: g.mouse_on = false; break;
+		case 0x13: g.paused = true; break;
+		case 0x14:
+			g.joy_events = true;
+			g.mouse_on = false;
+			break;
+		case 0x15:
+			g.joy_events = false;
+			g.mouse_on = false;
+			break;
+		case 0x16:
+			to_st(0xfd);
+			to_st(0);
+			to_st(g.joy);
+			break;
+		case 0x1a: g.joy_events = false; break;
+		case 0x1c:  // the clock
+			to_st(0xfc);
+			for (int i = 0; i < 6; i++) to_st(i == 1 || i == 2 ? 1 : 0);
+			break;
+		case 0x20: g.cmd_skip = c[3]; break;
+		default: break;
+	}
+}
+
+static void from_st(uint8_t b) {
+	if (g.cmd_skip) {
+		g.cmd_skip--;
+		return;
+	}
+	if (!g.cmd_len) g.cmd_need = (uint8_t)(1 + cmd_length(b));
+	g.cmd[g.cmd_len++] = b;
+	if (g.cmd_len < g.cmd_need) return;
+	g.cmd_len = 0;
+	keyboard_command();
+}
+
+void st_key(uint8_t scancode, bool down) {
+	to_st((uint8_t)(scancode | (down ? 0 : 0x80)));
+}
+
+void st_joystick(uint8_t bits) {
+	g.joy = bits;
+	if (!g.joy_events || g.paused || bits == g.joy_sent || !out_room(8)) return;
+	g.joy_sent = bits;
+	to_st(0xff);
+	to_st(bits);
+}
+
+void st_mouse(int dx, int dy, bool left, bool right) {
+	const uint8_t buttons = (uint8_t)((left ? 2 : 0) | (right ? 1 : 0));
+	const uint8_t changed = buttons ^ g.mouse_buttons;
+	if (!g.mouse_on || g.paused || (!dx && !dy && !changed) || !out_room(8)) return;
+	g.mouse_buttons = buttons;
+	if (g.mouse_absolute) {
+		const int x = g.mouse_x + dx, y = g.mouse_y + (g.mouse_y_up ? -dy : dy);
+		g.mouse_x = (int16_t)(x < 0 ? 0 : x > g.mouse_max_x ? g.mouse_max_x : x);
+		g.mouse_y = (int16_t)(y < 0 ? 0 : y > g.mouse_max_y ? g.mouse_max_y : y);
+		if (changed & 1) g.mouse_clicks |= right ? 1 : 2;
+		if (changed & 2) g.mouse_clicks |= left ? 4 : 8;
+	}
+	if (g.mouse_action & 4) {  // the buttons are keys
+		if (changed & 2) st_key(0x74, left);
+		if (changed & 1) st_key(0x75, right);
+		if (!dx && !dy) return;
+	}
+	if (g.mouse_absolute) return;
+	to_st((uint8_t)(0xf8 | (g.mouse_action & 4 ? 0 : buttons)));
+	to_st((uint8_t)(int8_t)dx);
+	to_st((uint8_t)(int8_t)(g.mouse_y_up ? -dy : dy));
+}
+
+// ---- Floppy ---------------------------------------------------------------------------
+
+#define TURN 1604250     // cycles for a turn of the disk: 5 a second
+#define MS (ST_CLOCK / 1000)
+#define FAST_SECTOR 20000  // plain images don't turn: reading them takes a tenth of the time
+
+static bool drive_a(void) {
+	return !(g.psg[14] & 2) && g_disk && g.now >= g.disk_from;
+}
+
+static const st_track_t* head_track(void) {
+	return &g_disk->track[g.head_track * 2 + (g.psg[14] & 1 ? 0 : 1)];
+}
+
+static bool turns(void) {
+	return g_disk && !g_disk->spt;
+}
+
+static void fdc_irq(bool on) {
+	const uint8_t before = gpip();
+	g.fdc_irq = on;
+	gpip_edge(before);
+}
+
+// The DMA chip writes to memory only when it has 16 bytes. What is left of a
+// shorter transfer stays in it.
+static void dma_to_ram(const uint8_t* p, int n) {
+	for (int i = 0; i < n; i++) {
+		if (!g.dma_count) return;
+		g.dma_fifo[g.dma_fill++] = p[i];
+		if (g.dma_fill < 16) continue;
+		g.dma_fill = 0;
+		for (int k = 0; k < 16; k += 2, g.dma_at += 2)
+			if (g.dma_at < st_ram_size && g.dma_at >= 8)
+				st_ram[g.dma_at >> 1] = (uint16_t)(g.dma_fifo[k] << 8 | g.dma_fifo[k + 1]);
+		g.dma_bytes += 16;
+		if (g.dma_bytes >= 512) {
+			g.dma_bytes = 0;
+			g.dma_count--;
+		}
+	}
+}
+
+static void dma_from_ram(uint8_t* p, int n) {
+	for (int i = 0; i + 1 < n; i += 2, g.dma_at += 2) {
+		const uint16_t v = g.dma_at < st_ram_size ? st_ram[g.dma_at >> 1] : 0xffff;
+		p[i] = v >> 8;
+		p[i + 1] = (uint8_t)v;
+	}
+	if (g.dma_count) g.dma_count--;
+}
+
+static void fdc_finish(uint8_t status) {
+	g.fdc_status = status;
+	g.fdc_next = NEVER;
+	g.motor_off = g.now + 2 * (int64_t)ST_CLOCK;
+	fdc_irq(true);
+}
+
+// Cycles until a place on the track comes under the head. The place right
+// under it has just gone by.
+static int until(const st_track_t* t, int at) {
+	const int place = (int)((int64_t)at * TURN / t->length), here = (int)(g.now % TURN);
+	return place > here ? place - here : place + TURN - here;
+}
+
+// The next sector header; number < 0: any, else with this number and the
+// track register's track. -1: there is none.
+static int next_sector(int number, int* wait) {
+	if (!drive_a()) return -1;
+	const st_track_t* t = head_track();
+	int best = -1;
+	for (int i = 0; i < t->count; i++) {
+		const st_sector_t* s = &t->sector[i];
+		if (number >= 0 && (s->id[2] != number || s->id[0] != g.fdc_track || !s->data)) continue;
+		const int w = turns() ? until(t, s->at) : i * 100;
+		if (best >= 0 && w >= *wait) continue;
+		best = i;
+		*wait = w;
+	}
+	return best;
+}
+
+static void fdc_give_up(void) {  // five turns without finding it
+	g.fdc_step = 9;
+	g.fdc_next = g.now + (turns() ? 5 * (int64_t)TURN : FAST_SECTOR);
+}
+
+static uint8_t random_byte(void) {
+	g.random = g.random * 1103515245 + 12345;
+	return (uint8_t)(g.random >> 16);
+}
+
+static void read_sector_data(const st_sector_t* s, int from, int n) {
+	uint8_t b[1024];
+	memcpy(b, s->data + from, n);
+	if (s->fuzzy)
+		for (int i = 0; i < n; i++) b[i] = (uint8_t)((b[i] & s->fuzzy[from + i]) | (random_byte() & ~s->fuzzy[from + i]));
+	dma_to_ram(b, n);
+}
+
+// A track as it is read, made from its sectors if the image doesn't have it
+static void read_whole_track(const st_track_t* t) {
+	int at = 0;
+	const uint8_t gap = 0x4e, zero = 0, sync = 0xa1, id = 0xfe, data = 0xfb;
+	for (int i = 0; i < t->count; i++) {
+		const st_sector_t* s = &t->sector[i];
+		for (; at < s->at - 16; at++) dma_to_ram(&gap, 1);
+		for (int k = 0; k < 12; k++) dma_to_ram(&zero, 1);
+		for (int k = 0; k < 3; k++) dma_to_ram(&sync, 1);
+		dma_to_ram(&id, 1);
+		dma_to_ram(s->id, 6);
+		for (int k = 0; k < 22; k++) dma_to_ram(&gap, 1);
+		for (int k = 0; k < 12; k++) dma_to_ram(&zero, 1);
+		for (int k = 0; k < 3; k++) dma_to_ram(&sync, 1);
+		dma_to_ram(&data, 1);
+		if (s->data) dma_to_ram(s->data, st_sector_size(s));
+		dma_to_ram(&gap, 1);
+		dma_to_ram(&gap, 1);
+		at += 62 + st_sector_size(s);
+	}
+	for (; at < t->length; at++) dma_to_ram(&gap, 1);
+}
+
+static int piece_time(const st_sector_t* s) {  // cycles for 16 bytes
+	const int64_t us = s->time ? s->time : st_sector_size(s) * 32;
+	return (int)(us * MS / 1000 * 16 / st_sector_size(s));
+}
+
+static void fdc_due(void) {
+	if (g.now < g.fdc_next) return;
+	const uint8_t c = g.fdc_cmd;
+	if (g.fdc_step == 9) return fdc_finish(0x10);
+	if (!(c & 0x80)) {  // the head has moved
+		if (!(c & 4)) return fdc_finish(0);
+		int wait = 0;  // is it where it should be?
+		const int i = next_sector(-1, &wait);
+		if (i < 0 || head_track()->sector[i].id[0] != g.fdc_track) return fdc_give_up();
+		return fdc_finish(0);
+	}
+	if (!drive_a()) return fdc_give_up();
+	const st_track_t* t = head_track();
+	switch (c & 0xf0) {
+		case 0x80:
+		case 0x90:
+		case 0xa0:
+		case 0xb0: {
+			int wait = 0;
+			if (g.fdc_step == 0) {
+				g.fdc_found = next_sector(g.fdc_sector, &wait);
+				if (g.fdc_found < 0) return fdc_give_up();
+				const st_sector_t* s = &t->sector[g.fdc_found];
+				g.fdc_step = 1;
+				g.fdc_at = 0;
+				// The header and the gap after it, at 32 us a byte
+				g.fdc_next = g.now + (turns() ? wait + 50 * 32 * MS / 1000 + piece_time(s) : FAST_SECTOR);
+				return;
+			}
+			if (g.fdc_found >= t->count) return fdc_give_up();
+			const st_sector_t* s = &t->sector[g.fdc_found];
+			if (c & 0x20) {
+				dma_from_ram(s->data, st_sector_size(s));
+				g_disk->written = true;
+			} else if (turns()) {
+				// Piece by piece: copy protections measure how fast the data comes
+				read_sector_data(s, g.fdc_at, 16);
+				g.fdc_at += 16;
+				if (g.fdc_at < st_sector_size(s)) {
+					g.fdc_next += piece_time(s);
+					return;
+				}
+			} else {
+				read_sector_data(s, 0, st_sector_size(s));
+			}
+			if ((s->status & 8) || !(c & 0x10)) return fdc_finish(s->status);
+			g.fdc_sector++;
+			g.fdc_step = 0;
+			g.fdc_next = g.now;  // goes on until there is no such sector
+			return fdc_due();
+		}
+		case 0xc0: {
+			int wait = 0;
+			if (g.fdc_step == 0) {
+				g.fdc_found = next_sector(-1, &wait);
+				if (g.fdc_found < 0) return fdc_give_up();
+				g.fdc_step = 1;
+				g.fdc_next = g.now + (turns() ? wait + 10 * 32 * MS / 1000 : 2000);
+				return;
+			}
+			if (g.fdc_found >= t->count) return fdc_give_up();
+			dma_to_ram(t->sector[g.fdc_found].id, 6);
+			g.fdc_sector = t->sector[g.fdc_found].id[0];
+			return fdc_finish(0);
+		}
+		case 0xe0:
+			if (g.fdc_step == 0) {
+				g.fdc_step = 1;
+				g.fdc_at = 0;
+				g.fdc_next = g.now + (!turns() ? FAST_SECTOR : until(t, 0) + (t->image ? 0 : TURN));
+				return;
+			}
+			if (t->image && g.fdc_at < t->image_size) {
+				const int n = t->image_size - g.fdc_at < 16 ? t->image_size - g.fdc_at : 16;
+				dma_to_ram(t->image + g.fdc_at, n);
+				g.fdc_at += n;
+				g.fdc_next += (int64_t)TURN * n / t->image_size;
+				return;
+			}
+			if (t->image) return fdc_finish(0);
+			read_whole_track(t);
+			return fdc_finish(0);
+		default: return fdc_finish(0x40);  // formatting: write protected
+	}
+}
+
+static void fdc_command(uint8_t c) {
+	fdc_irq(false);
+	if ((c & 0xf0) == 0xd0) {  // stop
+		if (g.fdc_next == NEVER) g.fdc_type1 = true;
+		g.fdc_next = NEVER;
+		g.fdc_status &= 0xfe;
+		g.motor_off = now() + 2 * (int64_t)ST_CLOCK;
+		if (c & 0x0f) fdc_irq(true);
+		return;
+	}
+	const bool spins = now() < g.motor_off;
+	g.motor_off = NEVER;
+	g.fdc_cmd = c;
+	g.fdc_status = 1;
+	g.fdc_type1 = !(c & 0x80);
+	g.fdc_step = 0;
+	int64_t time = 0;
+	if (g.fdc_type1) {
+		const int from = g.head_track;
+		int to = from;
+		switch (c & 0xe0) {
+			case 0x00:
+				to = c & 0x10 ? from + g.fdc_data - g.fdc_track : 0;
+				g.fdc_track = c & 0x10 ? g.fdc_data : 0;
+				break;
+			case 0x20: to = from + g.fdc_dir; break;
+			case 0x40: to = from + (g.fdc_dir = 1); break;
+			default: to = from + (g.fdc_dir = -1); break;
+		}
+		if ((c & 0xe0) && (c & 0x10)) g.fdc_track = (uint8_t)(g.fdc_track + g.fdc_dir);
+		g.head_track = (uint8_t)(to < 0 ? 0 : to >= ST_DISK_TRACKS ? ST_DISK_TRACKS - 1 : to);
+		static const uint8_t RATE[4] = {6, 12, 2, 3};
+		const int steps = abs(g.head_track - from);
+		time = turns() ? (int64_t)(steps * RATE[c & 3] + (c & 4 ? 15 : 0)) * MS + 1000 : 4000 + 2000 * steps;
+	} else if (turns()) {
+		time = c & 4 ? 15 * MS : 200;
+	} else {
+		time = 200;
+	}
+	if (!spins && !(c & 8) && turns()) time += 6 * (int64_t)TURN;  // the motor gets up to speed
+	g.fdc_next = now() + time;
+	st_cpu_cut();
+}
+
+static uint8_t fdc_status(void) {
+	uint8_t s = g.fdc_status;
+	const int64_t t = now();
+	if (t < g.motor_off) s |= 0x80;
+	if (g.fdc_type1) {
+		s |= 0x20;
+		if (!(g.psg[14] & 2) && !g.head_track) s |= 0x04;
+		if (t < g.motor_off && t % TURN < 4 * MS) s |= 0x02;  // the index hole
+		// While a disk is changed the slot is covered, which looks like write
+		// protection. This is how TOS notices.
+		if (!(g.psg[14] & 2) && t < g.disk_from) s |= 0x40;
+	}
+	return s;
+}
+
+void st_change_disk(st_disk_t* d) {
+	g_disk = d;
+}
+
+void st_insert(st_disk_t* d) {
+	g_disk = d;
+	g.disk_from = g.now + ST_CLOCK / 2;
+	if (g.fdc_next != NEVER && !g.fdc_type1) fdc_give_up();
+}
+
+static uint16_t dma_read_data(void) {
+	if (g.dma_mode & 0x10) return g.dma_count;
+	if (g.dma_mode & 0x08) return 0xff;  // no hard disk
+	switch (g.dma_mode >> 1 & 3) {
+		case 0:
+			fdc_irq(false);
+			update_irq();
+			return fdc_status();
+		case 1: return g.fdc_track;
+		case 2: return g.fdc_sector;
+		default: return g.fdc_data;
+	}
+}
+
+static void dma_write_data(uint16_t v) {
+	if (g.dma_mode & 0x10) {
+		g.dma_count = v & 0xff;
+		return;
+	}
+	if (g.dma_mode & 0x08) return;
+	switch (g.dma_mode >> 1 & 3) {
+		case 0: fdc_command((uint8_t)v); break;
+		case 1: g.fdc_track = (uint8_t)v; break;
+		case 2: g.fdc_sector = (uint8_t)v; break;
+		default: g.fdc_data = (uint8_t)v; break;
+	}
+	update_irq();
+}
+
+// ---- Sound ------------------------------------------------------------------------------
+
+// The envelope's level now: 32 steps, then by the shape bits, in a loop of 64.
+static int envelope(void) {
+	const uint8_t shape = g.psg[13] & 15;
+	const int half = g.env_step >> 5, at = g.env_step & 31;
+	const bool up = shape & 4;
+	if (half == 0) return up ? at : 31 - at;
+	if (!(shape & 8)) return 0;                                              // once, then silent
+	if (shape & 1) return (up != !!(shape & 2)) ? 31 : 0;                    // hold
+	if (!(shape & 2)) return up ? at : 31 - at;                              // again
+	return (half & 1 ? !up : up) ? at : 31 - at;                             // back and forth
+}
+
+static int32_t psg_level(void) {
+	const uint8_t mix = g.psg[7];
+	int32_t sum = 0;
+	for (int c = 0; c < 3; c++) {
+		const bool on = ((mix >> c | g.tone_out >> c) & 1) && ((mix >> (c + 3) | g.noise) & 1);
+		if (!on) continue;
+		const uint8_t v = g.psg[8 + c];
+		sum += v & 16 ? g_volume[envelope()] : v & 15 ? g_volume[(v & 15) * 2 + 1] : 0;
+	}
+	return sum;
+}
+
+// The chip counts in steps of 8 of its 2 MHz cycles, 32 CPU cycles. Three tones,
+// the noise and the envelope each do something at the end of their period.
+enum { PSG_NOISE = 3, PSG_ENVELOPE = 4, PSG_PARTS = 5 };
+
+static uint32_t* psg_pos(int part) {
+	return part < 3 ? &g.tone_pos[part] : part == PSG_NOISE ? &g.noise_pos : &g.env_pos;
+}
+
+static void psg_event(int part, uint32_t times) {
+	if (part < 3) {
+		g.tone_out ^= (uint8_t)((times & 1) << part);
+	} else if (part == PSG_NOISE) {
+		uint32_t noise = g.noise;
+		while (times--) noise = noise >> 1 | ((noise ^ noise >> 3) & 1) << 16;
+		g.noise = noise;
+	} else {
+		const uint32_t to = (uint32_t)g.env_step + times;
+		g.env_step = (int)(to < 96 ? to : 32 + (to & 31) + ((to >> 5) - 1) % 2 * 32);
+	}
+}
+
+// Makes the sound up to a time, with the registers as they are. Only the parts
+// that can be heard are followed step by step, from one event to the next; the
+// others are brought up to date at the end.
+static void psg_until(int64_t t) {
+	static const uint32_t STEP = 32;
+	const uint32_t per_sample = (uint32_t)(((uint64_t)ST_CLOCK << 8) / g_rate);  // cycles * 256
+	const uint8_t* r = g.psg;
+	uint32_t cycles = (g.psg_frac + per_sample) >> 8;
+	if (g.psg_at + cycles > t) return;
+
+	uint32_t period[PSG_PARTS];
+	for (int c = 0; c < 3; c++) period[c] = (uint32_t)(r[2 * c] | (r[2 * c + 1] & 15) << 8);
+	period[PSG_NOISE] = (r[6] & 31) * 2u;
+	period[PSG_ENVELOPE] = (uint32_t)(r[11] | r[12] << 8);
+	if (!period[PSG_NOISE]) period[PSG_NOISE] = 2;
+	for (int i = 0; i < PSG_PARTS; i++)
+		if (!period[i]) period[i] = 1;
+	unsigned heard = 0;
+	for (int c = 0; c < 3; c++) {
+		if (!(r[8 + c] & 31)) continue;
+		if (!(r[7] >> c & 1)) heard |= 1u << c;
+		if (!(r[7] >> (c + 3) & 1)) heard |= 1u << PSG_NOISE;
+		if (r[8 + c] & 16) heard |= 1u << PSG_ENVELOPE;
+	}
+
+	uint32_t all = 0;     // steps made here
+	uint32_t behind = 0;  // of them, since the heard parts were last counted on
+	uint32_t next = 0;    // steps to the next event of a heard part, from there
+	int32_t level = psg_level();
+	int32_t dc = g.dc;
+	uint32_t frac = g.step_frac, n_audio = g_audio_n;
+#define PSG_NEXT()                                                                  \
+	do {                                                                            \
+		next = UINT32_MAX;                                                          \
+		for (int i = 0; i < PSG_PARTS; i++) {                                       \
+			if (!(heard >> i & 1)) continue;                                        \
+			const uint32_t pos = *psg_pos(i), to = pos < period[i] ? period[i] - pos : 1; \
+			if (to < next) next = to;                                               \
+		}                                                                           \
+	} while (0)
+	PSG_NEXT();
+	do {
+		g.psg_at += cycles;
+		g.psg_frac = (g.psg_frac + per_sample) & 255;
+		frac += cycles;
+		uint32_t steps = frac / STEP;
+		frac %= STEP;
+		all += steps;
+		int32_t v = level;
+		if (behind + steps < next) {
+			behind += steps;
+		} else {
+			const int32_t n = (int32_t)steps;
+			int32_t sum = 0;
+			while (behind + steps >= next) {
+				const uint32_t to = next - behind;  // the event is in the last of these steps
+				sum += level * (int32_t)(to - 1);
+				for (int i = 0; i < PSG_PARTS; i++) {
+					if (!(heard >> i & 1)) continue;
+					uint32_t* pos = psg_pos(i);
+					*pos += next;
+					if (*pos >= period[i]) {
+						*pos = 0;
+						psg_event(i, 1);
+					}
+				}
+				level = psg_level();
+				sum += level;
+				steps -= to;
+				behind = 0;
+				PSG_NEXT();
+			}
+			sum += level * (int32_t)steps;
+			behind = steps;
+			v = sum / n;
+		}
+		dc += ((v << 8) - dc) >> 10;
+		const int32_t out = v - (dc >> 8);
+		if (n_audio < sizeof(g_audio) / sizeof(g_audio[0]))
+			g_audio[n_audio++] = (int16_t)(out > 32767 ? 32767 : out < -32768 ? -32768 : out);
+		cycles = (g.psg_frac + per_sample) >> 8;
+	} while (g.psg_at + cycles <= t);
+#undef PSG_NEXT
+	for (int i = 0; i < PSG_PARTS; i++) {
+		uint32_t* pos = psg_pos(i);
+		if (heard >> i & 1) {
+			*pos += behind;
+			continue;
+		}
+		const uint32_t to = *pos < period[i] ? period[i] - *pos : 1;
+		if (all < to) {
+			*pos += all;
+		} else {
+			psg_event(i, 1 + (all - to) / period[i]);
+			*pos = (all - to) % period[i];
+		}
+	}
+	g.dc = dc;
+	g.step_frac = frac;
+	g_audio_n = n_audio;
+}
+
+static void psg_write(uint8_t v) {
+	const uint8_t r = g.psg_reg;
+	if (r > 15) return;
+	if (r < 14) psg_until(now());
+	g.psg[r] = v;
+	if (r == 13) g.env_step = 0, g.env_pos = 0;
+}
+
+// ---- Registers in memory ------------------------------------------------------------------
+
+static bool io_answers(uint32_t a) {
+	return a < 0xff8010 || (a >= 0xff8200 && a < 0xff8210) || (a >= 0xff8240 && a < 0xff8280) ||
+	       (a >= 0xff8600 && a < 0xff8610) || (a >= 0xff8800 && a < 0xff8900) || (a >= 0xfffa00 && a < 0xfffa40) ||
+	       (a >= 0xfffc00 && a < 0xfffe00);
+}
+
+static uint32_t video_counter(void) {
+	const int y = g.line - FIRST_LINE;
+	if (y < 0 || y >= PICTURE_LINES) return g.video_at;
+	int64_t x = now() - g.line_start - 56;
+	x = x < 0 ? 0 : x > 320 ? 320 : x;
+	// video_at is already a line on once the line has been drawn
+	const bool drawn = now() - g.line_start >= DRAW_AT;
+	return g.video_at + (uint32_t)(x / 4 * 2) - (drawn ? 160 : 0);
+}
+
+static uint8_t read8(uint32_t a) {
+	if (a >= 0xff8240 && a < 0xff8260) {
+		const uint16_t c = g.palette[(a - 0xff8240) >> 1];
+		return a & 1 ? (uint8_t)c : c >> 8;
+	}
+	if (a >= 0xff8800 && a < 0xff8900) return !(a & 3) && g.psg_reg < 16 ? g.psg[g.psg_reg] : 0xff;
+	if (a >= 0xfffa00 && a < 0xfffa40) return a & 1 ? mfp_read((int)(a - 0xfffa01) >> 1) : 0xff;
+	switch (a) {
+		case 0xff8001: return g.mmu;
+		case 0xff8201: return g.video_base >> 16;
+		case 0xff8203: return (uint8_t)(g.video_base >> 8);
+		case 0xff8205: return video_counter() >> 16;
+		case 0xff8207: return (uint8_t)(video_counter() >> 8);
+		case 0xff8209: return (uint8_t)video_counter();
+		case 0xff820a: return g.sync;
+		case 0xff8260: return g.res;
+		case 0xff8609: return g.dma_at >> 16;
+		case 0xff860b: return (uint8_t)(g.dma_at >> 8);
+		case 0xff860d: return (uint8_t)g.dma_at;
+		case 0xfffc00: return (uint8_t)(2 | (g.acia_full ? 1 : 0) | (acia_irq() ? 0x80 : 0));
+		case 0xfffc02: {
+			const uint8_t before = gpip();
+			g.acia_full = false;
+			gpip_edge(before);
+			update_irq();
+			return g.acia_data;
+		}
+		case 0xfffc04: return 2;  // MIDI: ready to send, nothing comes
+		case 0xfffc06: return 0;
+		default: return 0xff;
+	}
+}
+
+static void write8(uint32_t a, uint8_t v) {
+	if (a >= 0xff8800 && a < 0xff8900) {
+		if (!(a & 3)) g.psg_reg = v;
+		if ((a & 3) == 2) psg_write(v);
+		return;
+	}
+	if (a >= 0xfffa00 && a < 0xfffa40) {
+		if (a & 1) mfp_write((int)(a - 0xfffa01) >> 1, v);
+		return;
+	}
+	switch (a) {
+		case 0xff8001: g.mmu = v; break;
+		case 0xff8201: g.video_base = (g.video_base & 0x00ff00) | (uint32_t)(v & 0x3f) << 16; break;
+		case 0xff8203: g.video_base = (g.video_base & 0xff0000) | (uint32_t)v << 8; break;
+		case 0xff820a: g.sync = v; break;
+		case 0xff8260: g.res = v & 3; break;
+		case 0xff8609: g.dma_at = (g.dma_at & 0x00ffff) | (uint32_t)(v & 0x3f) << 16; break;
+		case 0xff860b: g.dma_at = (g.dma_at & 0xff00ff) | (uint32_t)v << 8; break;
+		case 0xff860d: g.dma_at = (g.dma_at & 0xffff00) | (v & 0xfe); break;
+		case 0xfffc00: {
+			const uint8_t before = gpip();
+			if ((v & 3) == 3) g.acia_full = false;
+			g.acia_ctrl = v;
+			gpip_edge(before);
+			update_irq();
+			break;
+		}
+		case 0xfffc02: from_st(v); break;
+		default: break;
+	}
+}
+
+bool st_io_read(uint32_t a, bool word, uint32_t* v) {
+	if (!io_answers(a)) return false;
+	if ((a & ~1u) == 0xff8604) {
+		const uint16_t d = dma_read_data();
+		*v = word ? d : a & 1 ? d & 0xff : d >> 8;
+	} else if ((a & ~1u) == 0xff8606) {
+		const uint16_t d = (uint16_t)(1 | (g.dma_count ? 2 : 0));
+		*v = word ? d : a & 1 ? d : 0;
+	} else {
+		*v = word ? (uint32_t)(read8(a) << 8 | read8(a + 1)) : read8(a);
+	}
+	return true;
+}
+
+bool st_io_write(uint32_t a, bool word, uint32_t v) {
+	if (!io_answers(a)) return false;
+	if (a >= 0xff8240 && a < 0xff8260) {  // a byte goes to both halves
+		g.palette[(a - 0xff8240) >> 1] = (uint16_t)((word ? v : v << 8 | v) & 0x777);
+	} else if ((a & ~1u) == 0xff8604) {
+		if (word || (a & 1)) dma_write_data((uint16_t)v);
+	} else if ((a & ~1u) == 0xff8606) {
+		if (!word && !(a & 1)) return true;
+		if ((g.dma_mode ^ v) & 0x100) g.dma_count = g.dma_fill = g.dma_bytes = 0;
+		g.dma_mode = (uint16_t)v;
+	} else if (word) {
+		write8(a, (uint8_t)(v >> 8));
+		write8(a + 1, (uint8_t)v);
+	} else {
+		write8(a, (uint8_t)v);
+	}
+	return true;
+}
+
+// ---- The picture ----------------------------------------------------------------------------
+
+static uint16_t rgb565(uint16_t c) {
+	const unsigned r = c >> 8 & 7, gr = c >> 4 & 7, b = c & 7;
+	return (uint16_t)((r << 2 | r >> 1) << 11 | (gr << 3 | gr) << 5 | (b << 2 | b >> 1));
+}
+
+// Two pixels at a time: their colors by both numbers, the left one's in the high bits
+static uint32_t g_pairs[256];
+static uint16_t g_pairs_of[16];  // the palette they are made from
+
+static void make_pairs(void) {
+	uint16_t colors[16];
+	for (int i = 0; i < 16; i++) colors[i] = rgb565(g.palette[i]);
+	for (int i = 0; i < 256; i++) g_pairs[i] = (uint32_t)colors[i & 15] << 16 | colors[i >> 4];
+	memcpy(g_pairs_of, g.palette, sizeof(g_pairs_of));
+}
+
+static void draw_line(int y) {
+	if (memcmp(g_pairs_of, g.palette, sizeof(g_pairs_of))) make_pairs();
+	uint16_t* out = g_frame + y * g_w;
+	const uint32_t at = g.video_at & 0x3ffffe;
+	if (at + 160 > st_ram_size) {
+		memset(out, 0, g_w * sizeof(uint16_t));
+		return;
+	}
+	const uint16_t* p = st_ram + (at >> 1);
+	if (g.res == 0) {
+		uint32_t* two = (uint32_t*)out;
+		for (int x = 0; x < 20; x++, p += 4) {
+			for (int half = 8; half >= 0; half -= 8) {
+				const uint32_t eight = g_planes[p[0] >> half & 255] | g_planes[p[1] >> half & 255] << 1 |
+				                       g_planes[p[2] >> half & 255] << 2 | g_planes[p[3] >> half & 255] << 3;
+				if (g_w == 320) {
+					two[0] = g_pairs[eight >> 24];
+					two[1] = g_pairs[eight >> 16 & 255];
+					two[2] = g_pairs[eight >> 8 & 255];
+					two[3] = g_pairs[eight & 255];
+					two += 4;
+				} else {
+					for (int s = 28; s >= 0; s -= 4) *two++ = g_pairs[(eight >> s & 15) * 17];
+				}
+			}
+		}
+	} else {  // 640 wide; the monochrome mode doesn't exist on a color monitor
+		const int step = g_w == 640 ? 1 : 2;
+		for (int x = 0; x < 40; x++, p += 2) {
+			for (int half = 8; half >= 0; half -= 8) {
+				const uint32_t two = g_planes[p[0] >> half & 255] | g_planes[p[1] >> half & 255] << 1;
+				for (int s = 28; s >= 0; s -= 4 * step) *out++ = (uint16_t)g_pairs[(two >> s & 3) * 17];
+			}
+		}
+	}
+}
+
+// ---- Running ---------------------------------------------------------------------------------
+
+static void run_until(int64_t end) {
+	while (g.now < end) {
+		int64_t to = end;
+		for (int i = 0; i < 4; i++) {
+			if (timer_runs(&g.timer[i]) && (g.ier & (1u << TIMER_CHANNEL[i])) && g.timer[i].at < to) to = g.timer[i].at;
+		}
+		if (g.out_head != g.out_tail && g.out_next < to) to = g.out_next;
+		if (g.fdc_next < to) to = g.fdc_next;
+		if (to > g.now) {
+			update_irq();
+			const int used = st_cpu_run((int)(to - g.now));
+			g.now += used;
+			st_cpu_done();
+		}
+		timers_due();
+		keyboard_due();
+		fdc_due();
+	}
+}
+
+void st_run_frame(bool draw) {
+	g_audio_n = 0;
+	g.video_at = g.video_base;
+	g.vbl = true;
+	const uint16_t w = g.res ? 640 : 320;
+	if (w != g_w) {
+		g_w = w;
+		memset(g_frame, 0, 640 * PICTURE_LINES * sizeof(uint16_t));
+	}
+	for (g.line = 0; g.line < ST_LINES; g.line++) {
+		if (g.line) g.hbl = true;
+		const int y = g.line - FIRST_LINE;
+		if (y >= 0 && y < PICTURE_LINES) {
+			run_until(g.line_start + DRAW_AT);
+			if (draw) draw_line(y);
+			g.video_at += 160;
+			run_until(g.line_start + LINE_END_AT);
+			timer_b_event();
+		}
+		run_until(g.line_start + ST_LINE_CYCLES);
+		g.line_start += ST_LINE_CYCLES;
+	}
+	psg_until(g.line_start);
+}
+
+const uint16_t* st_frame(uint16_t* w, uint16_t* h) {
+	*w = g_w;
+	*h = PICTURE_LINES;
+	return g_frame;
+}
+
+uint32_t st_audio(int16_t* out, uint32_t cap) {
+	const uint32_t n = g_audio_n < cap ? g_audio_n : cap;
+	memcpy(out, g_audio, n * sizeof(*out));
+	return n;
+}
+
+// The 68000's RESET instruction, and part of a reset
+void st_reset_devices(void) {
+	g.ier = g.ipr = g.isr = g.imr = 0;
+	g.aer = g.ddr = g.vr = g.tcdcr = g.gpip_out = 0;
+	memset(g.timer, 0, sizeof(g.timer));
+	memset(g.psg, 0, sizeof(g.psg));
+	g.psg[7] = 0xff;
+	g.psg[14] = 0xff;
+	g.sync = g.res = 0;
+	g.acia_ctrl = 0;
+	g.acia_full = false;
+	g.fdc_irq = false;
+	g.fdc_next = NEVER;
+	g.fdc_status = 0;
+	g.fdc_type1 = true;
+	g.dma_count = g.dma_fill = g.dma_bytes = 0;
+}
+
+static void poke32(uint32_t a, uint32_t v) {
+	st_ram[a >> 1] = v >> 16;
+	st_ram[(a >> 1) + 1] = (uint16_t)v;
+}
+
+void st_reset(void) {
+	memset(&g, 0, sizeof(g));
+	st_reset_devices();
+	keyboard_reset();
+	g.noise = 1;
+	g.random = 1;
+	g.fdc_dir = 1;
+	memset(st_ram, 0, st_ram_size);
+	memset(g_frame, 0, 640 * PICTURE_LINES * sizeof(uint16_t));
+	g_audio_n = 0;
+	for (int i = 0; i < 4; i++) st_ram[i] = st_rom[i];
+	// What TOS leaves after it has measured the memory, so that it doesn't. The
+	// test needs a memory controller that maps the banks as it is told.
+	g.mmu = st_ram_size > 0x200000 ? 0x0a : st_ram_size > 0x100000 ? 0x08 : st_ram_size > 0x80000 ? 0x05 : 0x04;
+	poke32(0x420, 0x752019f3);
+	poke32(0x43a, 0x237698aa);
+	poke32(0x51a, 0x5555aaaa);
+	poke32(0x42e, st_ram_size);
+	st_ram[0x424 >> 1] = (uint16_t)(g.mmu << 8);
+	st_cpu_reset();
+	st_cpu_run(0);
+}
+
+bool st_start(const st_config_t* c) {
+	st_stop();
+	if (c->tos_size < 0x20000 || c->tos_size > 0x100000) return false;
+	st_rom_base = (uint32_t)(c->tos[8] << 24 | c->tos[9] << 16 | c->tos[10] << 8 | c->tos[11]);
+	if (st_rom_base != 0xfc0000 && st_rom_base != 0xe00000) return false;
+	st_rom_size = (uint32_t)c->tos_size & ~1u;
+	st_ram_size = c->ram_size;
+	st_rom = malloc(st_rom_size);
+	st_ram = malloc(st_ram_size);
+	g_frame = malloc(640 * PICTURE_LINES * sizeof(uint16_t));
+	if (!st_rom || !st_ram || !g_frame || !st_cpu_init()) return st_stop(), false;
+	for (uint32_t i = 0; i < st_rom_size; i += 2) st_rom[i >> 1] = (uint16_t)(c->tos[i] << 8 | c->tos[i + 1]);
+	g_rate = c->sample_rate;
+	make_pairs();
+	for (int i = 0; i < 256; i++) {
+		g_planes[i] = 0;
+		for (int b = 0; b < 8; b++)
+			if (i & 1 << b) g_planes[i] |= 1u << (4 * b);
+	}
+	for (int i = 0; i < 32; i++) g_volume[i] = i ? (int32_t)(10000 * pow(2, (i - 31) / 4.0)) : 0;
+	st_reset();
+	return true;
+}
+
+void st_stop(void) {
+	st_cpu_free();
+	free(st_ram);
+	free(st_rom);
+	free(g_frame);
+	st_ram = st_rom = g_frame = NULL;
+	st_ram_size = st_rom_size = 0;
+	g_disk = NULL;
+}
+
+bool st_state(st_io_t io, void* ctx, bool load) {
+	const size_t n = st_cpu_context(NULL, false);
+	void* cpu = malloc(n);
+	if (!cpu) return false;
+	if (!load) st_cpu_context(cpu, false);
+	bool ok = io(ctx, cpu, n) && io(ctx, &g, sizeof(g)) && io(ctx, st_ram, st_ram_size);
+	if (ok && load) st_cpu_context(cpu, true);
+	free(cpu);
+	return ok;
+}

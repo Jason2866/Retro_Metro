@@ -65,7 +65,7 @@ uint32_t accent_for(const char* id) {
 	} map[] = {
 		{"nes", 0xD9453B},      {"snes", 0x7B5FD3},      {"gb", 0x8DB43A},           {"gbc", 0xE0A526},
 		{"gba", 0x4C6FD8},      {"megadrive", 0x3F7FE0}, {"mastersystem", 0x29A3A3}, {"gamegear", 0x2E6EB0},
-		{"pcengine", 0xE07B2B}, {"atari2600", 0xB5651D}, {"zxspectrum", 0xD7263D}, {"atarilynx", 0xC9A227},    {"coleco", 0x5577AA},
+		{"pcengine", 0xE07B2B}, {"atari2600", 0xB5651D}, {"zxspectrum", 0xD7263D}, {"atarist", 0x3FA34D}, {"atarilynx", 0xC9A227},    {"coleco", 0x5577AA},
 		{"doom", 0xA3231F},
 	};
 	for (auto& m : map)

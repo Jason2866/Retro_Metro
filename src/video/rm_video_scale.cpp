@@ -23,6 +23,7 @@ const SystemFormat FORMATS[] = {
 	{"coleco", {256, 192, 4, 3, 0, 0, 0, 0}},
 	{"atari2600", {160, 192, 4, 3, 0, 0, 0, 0}},
 	{"zxspectrum", {320, 240, 4, 3, 0, 0, 0, 0}},  // the border included
+	{"atarist", {320, 200, 4, 3, 0, 0, 0, 0}},     // without the border
 	{"arcade", {224, 288, 3, 4, 0, 0, 0, 0}},  // Pac-Man upright; each game reports its own
 	{"gb", {160, 144, 0, 0, 0, 0, 0, 0}},
 	{"gbc", {160, 144, 0, 0, 0, 0, 0, 0}},
