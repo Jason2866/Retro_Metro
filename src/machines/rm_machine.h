@@ -89,8 +89,8 @@ typedef struct {
 } rm_machine_t;
 
 // The machine for a Retro_Metro system id ("nes", "gb", "gbc", "mastersystem",
-// "gamegear", "pcengine", "megadrive", "snes", "atari2600", "arcade"), or NULL if
-// that system has no core yet.
+// "gamegear", "pcengine", "megadrive", "snes", "atari2600", "arcade",
+// "zxspectrum"), or NULL if that system has no core yet.
 const rm_machine_t* rm_machine_for(const char* system_id);
 
 #ifdef __cplusplus

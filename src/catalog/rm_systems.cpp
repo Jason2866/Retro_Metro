@@ -22,6 +22,7 @@ const rm_system_info_t RM_SYSTEMS[] = {
 	{"pcengine", "pcengine", "tg16", "PC Engine / TurboGrafx-16", "PC Engine", ".pce .zip"},
 	{"atari2600", "atari2600", "", "Atari 2600", "Atari 2600", ".a26 .bin .zip"},
 	{"arcade", "arcade", "mame mame-libretro fbneo", "Arcade", "Arcade", ".zip"},
+	{"zxspectrum", "zxspectrum", "spectrum zx", "Sinclair ZX Spectrum", "ZX Spectrum", ".tap .tzx .z80 .sna .zip"},
 	{"atarilynx", "atarilynx", "", "Atari Lynx", "Lynx", ".lnx .zip"},
 	{"coleco", "coleco", "colecovision", "ColecoVision", "ColecoVision", ".col .rom .zip"},
 	{"doom", "ports/doom", "doom", "Doom", "Doom", ".wad"},

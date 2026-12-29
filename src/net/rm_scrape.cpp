@@ -49,6 +49,7 @@ const Source SOURCES[] = {
 	{"gamegear", "Sega - Game Gear"},
 	{"pcengine", "NEC - PC Engine - TurboGrafx 16"},
 	{"atari2600", "Atari - 2600"},
+	{"zxspectrum", "Sinclair - ZX Spectrum"},
 	{"atarilynx", "Atari - Lynx"},
 	{"coleco", "Coleco - ColecoVision"},
 };

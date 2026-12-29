@@ -47,12 +47,78 @@ Folder names are matched case-insensitively. The aliases are other frontends' na
 | `gamegear` | Sega Game Gear | `gg` | .gg |
 | `pcengine` | PC Engine / TurboGrafx-16 | `tg16` | .pce |
 | `atari2600` | Atari 2600 | | .a26 .bin |
+| `zxspectrum` | Sinclair ZX Spectrum (see below) | `spectrum` `zx` | .tap .tzx .z80 .sna |
 | `arcade` | Arcade (MAME ROM sets; see below) | `mame` `mame-libretro` `fbneo` | .zip |
 | `atarilynx` | Atari Lynx | | .lnx |
 | `coleco` | ColecoVision | `colecovision` | .col .rom |
 | `ports/doom` | Doom (shareware or your own WADs) | `doom` | .wad |
 
 Every system except Doom and Arcade also takes a `.zip` holding one ROM. `.7z` is not supported (too slow to unpack on the board), so unpack 7z sets on a computer first. Files with other extensions are skipped, and the scanner reports how many were skipped per system. The list lives in `src/catalog/rm_systems.cpp`.
+
+## ZX Spectrum
+
+The Spectrum's system ROMs are not included. Put them on the card:
+
+```
+/bios/spectrum48.rom     16 KB, the 48K Spectrum
+/bios/spectrum128.rom    32 KB, the Spectrum 128, only for 128K games
+```
+
+- **Tapes** (`.tap`, `.tzx`) load by themselves: no `LOAD ""` to type and no Play or Stop. Blocks in the ROM's own format load at once, a game's own loader as fast as the board can (about 4.5 times the real speed), without sound and with a stuttering picture.
+- **48K or 128K:** a tape runs on the 48K, or on the 128K if its file name (or the zip's) has `128` in it or the tape itself is made for both; `48K` in the name keeps it on the 48K, whatever else is in it. Without the 128's ROM, a tape made for both runs on the 48K, but one with `128` in its name doesn't start. A snapshot (`.z80`, `.sna`) says which it is of. Snapshots of a +2A, +3 or Pentagon don't work.
+- **Two sides:** a zip with `... Side A.tzx` and `... Side B.tzx` plays as one tape.
+- **Controller:** a Kempston joystick, plus the keys that games ask for most. See [the buttons](#zx-spectrum-controller) and [how to start a game](#zx-spectrum-starting-a-game) below.
+- **Keyboard:** a USB keyboard is the Spectrum's. Shift is Caps Shift, Ctrl is Symbol Shift, Esc is Break, the arrows and Alt are the joystick and its button, and F1 or Home opens the in-game menu. Not yet tried with a real keyboard. Plug it in directly, not through a USB 2.0 hub.
+- Saving to tape is not emulated. Use save states.
+
+### ZX Spectrum: controller
+
+Buttons as on a PlayStation controller, with the console's own names in brackets. **Create** is the small button to the left of the touchpad (Share on a PS4 controller), **Options** the one to the right.
+
+| Button | Alone | With Create (Select) held | With L1 and R1 held |
+|---|---|---|---|
+| D-pad up | Joystick up | 1 | Q |
+| D-pad right | Joystick right | 2 | P |
+| D-pad down | Joystick down | 3 | A |
+| D-pad left | Joystick left | 4 | O |
+| Circle (A) | Fire | 5 | Y |
+| Cross (B) | Space | 6 | N |
+| Triangle (X) | 3 | 7 | J |
+| Square (Y) | 0 | 8 | K |
+| L1 (L) | 1 | 9 | |
+| R1 (R) | 2 | 0 | |
+| Options (Start) | Enter | *opens the in-game menu* | S |
+
+This is with the Button layout setting on Nintendo, the default. On Xbox, Circle and Cross change places, and so do Triangle and Square.
+
+### ZX Spectrum: starting a game
+
+Most games first ask how you want to play. Choose **Kempston**, or the D-pad does nothing in the game.
+
+> **Watch closely: the screen may hardly change when you choose.** Some games don't highlight your choice or say that they took it. In Commando the list of joysticks stays exactly as it was after you press 1. The only sign is the green text that starts to scroll along the bottom again: "PRESS S TO START GAME". So press a key once, briefly, wait a second or two, and look for small changes anywhere on the screen before you try again.
+>
+> If a game seems to hang at a text, it may be waiting for a key, and fire is not a key. Press Cross (Space) or Options (Enter).
+
+| Game | Buttons, in order |
+|---|---|
+| Atic Atac | R1 (Kempston), then Square (start) |
+| Chase H.Q. (48K) | Cross at "Press any key", Triangle (Kempston), then hold L1 and R1 and press Circle (Y, yes). Circle starts the game. |
+| Chase H.Q. (128K) | Options (the options), Triangle (Kempston), then Circle (start) |
+| Commando | See below |
+| Donkey Kong (Ocean) | Create + left (Kempston), then Square (start) |
+| Jetpac | Create + left (Kempston), then Create + Circle (start) |
+| Manic Miner (Bug-Byte) | Options (start). Circle jumps. |
+| R-Type | Cross at "Rewind side 2" and again at "Stop tape", then Circle (start). There is nothing to rewind or stop: the tape is wound for you. |
+| RoboCop (128K) | Triangle (Kempston), then Cross when all four prime directives are on the screen. The game waits there without saying so, and Circle does nothing. |
+
+**Commando, step by step:**
+
+1. Hold L1 and R1 and press Triangle (J). The list of joysticks appears. Let go of all buttons.
+2. Press L1 alone (1, Kempston). The list does not change.
+3. Wait for the green text at the bottom: "PRESS S TO START GAME". It means that Kempston is chosen. If it doesn't come, press L1 again.
+4. Hold L1 and R1 and press Options (S). The game starts.
+
+After a long load, save a state from the in-game menu (Create and Options together). Next time, load it instead of waiting for the tape.
 
 ## Arcade
 

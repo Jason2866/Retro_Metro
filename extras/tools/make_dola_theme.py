@@ -62,6 +62,7 @@ SCENES = {
     "nes": 4, "snes": 8, "gb": 10, "gbc": 12, "gba": 14, "megadrive": 16,
     "mastersystem": 18, "gamegear": 20, "pcengine": 22, "atari2600": 24,
     "arcade": 26, "atarilynx": 27, "coleco": 29, "doom": 30,
+    "zxspectrum": 25,
     "favorites": 6,  # the Favorites category (not a console)
 }
 
@@ -71,6 +72,7 @@ LABELS = {
     "gba": "GAME BOY ADVANCE", "megadrive": "GENESIS", "mastersystem": "MASTER SYSTEM",
     "gamegear": "GAME GEAR", "pcengine": "PC ENGINE", "atari2600": "ATARI 2600", "arcade": "ARCADE",
     "atarilynx": "LYNX", "coleco": "COLECOVISION", "doom": "DOOM",
+    "zxspectrum": "ZX SPECTRUM",
     "favorites": "FAVORITES",
 }
 

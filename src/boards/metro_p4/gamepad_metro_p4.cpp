@@ -3,9 +3,11 @@
 // SPDX-License-Identifier: MIT
 
 // hal_gamepad_* for ESP32-P4: HID gamepads (DualSense / Edge, DualShock 4,
-// generic) and wired Xbox 360 (XInput), on the high-speed OTG host port,
-// directly or through hubs, using ESP-IDF's USB host library. Hub support
-// is enabled in the project sdkconfig.
+// generic), wired Xbox 360 (XInput) and keyboards (boot protocol), on the
+// high-speed OTG host port, directly or through hubs, using ESP-IDF's USB
+// host library. Hub support is enabled in the project sdkconfig; the library
+// has no transaction translator, so a full- or low-speed device behind a
+// high-speed hub is refused.
 //
 // Two FreeRTOS tasks:
 //   usb_lib     runs usb_host_lib_handle_events() -- enumeration, hubs
@@ -18,6 +20,7 @@
 
 #include "hal/rm_hal_gamepad.h"
 #include "boards/board_config.h"
+#include "input/rm_keyboard.h"
 #include "input/usb_gamepad_decode.h"
 
 #include <stdarg.h>
@@ -47,6 +50,7 @@ typedef struct {
 	uint8_t ep_in;
 	uint8_t ep_out;  // XInput: the LED and rumble endpoint
 	bool xinput;
+	bool keyboard;
 	uint16_t mps;
 	uint16_t report_desc_len;
 	usb_transfer_t* xfer_in;
@@ -128,6 +132,7 @@ static void in_done_cb(usb_transfer_t* x) {
 		if (n > HAL_GAMEPAD_REPORT_MAX) n = HAL_GAMEPAD_REPORT_MAX;
 		portENTER_CRITICAL(&s_lock);
 		if (ok) p->st.buttons = buttons;
+		if (p->keyboard) rm_keyboard_decode(x->data_buffer, n, &p->st.keys);
 		memcpy(p->st.report, x->data_buffer, n);
 		p->st.report_len = n;
 		p->st.report_count++;
@@ -168,6 +173,18 @@ static void xinput_set_led(pad_t* p, int slot) {
 	p->xfer_out->context = p;
 	if (usb_host_transfer_submit(p->xfer_out) == ESP_OK) p->out_busy = true;
 	else logf_("[usb] slot %d: could not send the XInput LED command", slot);
+}
+
+// SET_PROTOCOL is through. A keyboard that refused it most likely sends the
+// boot report anyway, so go on either way.
+static void keyboard_ready_cb(usb_transfer_t* x) {
+	pad_t* p = (pad_t*)x->context;
+	if (x != p->xfer_ctrl) return;
+	p->ctrl_busy = false;
+	if (p->closing) return;
+	if (x->status != USB_TRANSFER_STATUS_COMPLETED)
+		logf_("[usb] slot %d: keyboard refused the boot protocol (status %d)", (int)(p - s_pads), (int)x->status);
+	start_in(p);
 }
 
 static void ctrl_done_cb(usb_transfer_t* x) {
@@ -236,17 +253,22 @@ static void open_device(uint8_t addr) {
 
 	// First HID interface (alt 0) with an interrupt IN endpoint, or an
 	// XInput one (Xbox 360 wired: vendor class 0xFF, subclass 0x5D, protocol
-	// 0x01; its other interfaces, headset and security, are skipped).
+	// 0x01; its other interfaces, headset and security, are skipped). A boot
+	// keyboard says so in its interface (subclass 1, protocol 1); a boot
+	// mouse (protocol 2) is passed over, for the keyboard beside it in a
+	// wireless set's receiver.
 	int off = 0;
 	const usb_standard_desc_t* d = (const usb_standard_desc_t*)cd;
 	int iface = -1, ep_in = -1, ep_out = 0, mps = 0, rlen = 0, cur_iface = -1;
 	bool cur_is_hid = false, cur_is_xinput = false, xinput = false;
+	bool cur_is_keyboard = false, keyboard = false;
 	while ((d = usb_parse_next_descriptor(d, cd->wTotalLength, &off)) != NULL) {
 		const uint8_t* b = (const uint8_t*)d;
 		if (d->bDescriptorType == USB_B_DESCRIPTOR_TYPE_INTERFACE) {
 			if (iface >= 0) break;  // already found one
 			cur_iface = b[2];
-			cur_is_hid = (b[5] == USB_CLASS_HID) && (b[3] == 0);
+			cur_is_hid = (b[5] == USB_CLASS_HID) && (b[3] == 0) && !(b[6] == 1 && b[7] == 2);
+			cur_is_keyboard = cur_is_hid && b[6] == 1 && b[7] == 1;
 			cur_is_xinput = b[5] == 0xFF && b[6] == 0x5D && b[7] == 0x01 && b[3] == 0;
 			rlen = 0;
 		} else if (cur_is_hid && d->bDescriptorType == HID_DESC_TYPE_HID && d->bLength >= 9) {
@@ -260,6 +282,7 @@ static void open_device(uint8_t addr) {
 					ep_in = ep->bEndpointAddress;
 					mps = ep->wMaxPacketSize & 0x7FF;
 					xinput = cur_is_xinput;
+					keyboard = cur_is_keyboard;
 				}
 			} else if (cur_is_xinput) {
 				ep_out = ep->bEndpointAddress;
@@ -317,6 +340,7 @@ static void open_device(uint8_t addr) {
 	p->ep_in = (uint8_t)ep_in;
 	p->ep_out = (uint8_t)ep_out;
 	p->xinput = xinput;
+	p->keyboard = keyboard;
 	p->mps = (uint16_t)mps;
 	p->report_desc_len = (uint16_t)rlen;
 	p->xfer_in = xfer_in;
@@ -337,7 +361,7 @@ static void open_device(uint8_t addr) {
 	portEXIT_CRITICAL(&s_lock);
 	p->used = true;
 	logf_("[usb] addr %u -> player %d: %s interface %d, EP 0x%02X, %d-byte packets", addr, slot + 1,
-	      xinput ? "XInput" : "HID", iface, ep_in, mps);
+	      xinput ? "XInput" : keyboard ? "keyboard" : "HID", iface, ep_in, mps);
 
 	if (xinput) {  // a fixed report and no descriptor to read
 		usb_pad_layout_xinput(&p->layout);
@@ -347,6 +371,27 @@ static void open_device(uint8_t addr) {
 		portEXIT_CRITICAL(&s_lock);
 		xinput_set_led(p, slot);
 		start_in(p);
+		return;
+	}
+
+	if (keyboard) {  // the boot protocol: 8 bytes, the same for every keyboard
+		portENTER_CRITICAL(&s_lock);
+		p->st.keyboard = true;
+		p->st.kind = "keyboard";
+		portEXIT_CRITICAL(&s_lock);
+		usb_setup_packet_t* kp = (usb_setup_packet_t*)p->xfer_ctrl->data_buffer;
+		kp->bmRequestType = 0x21;  // host-to-device, class, interface
+		kp->bRequest = 0x0B;       // SET_PROTOCOL
+		kp->wValue = 0;            // boot
+		kp->wIndex = (uint16_t)iface;
+		kp->wLength = 0;
+		p->xfer_ctrl->device_handle = dev;
+		p->xfer_ctrl->bEndpointAddress = 0;
+		p->xfer_ctrl->num_bytes = USB_SETUP_PACKET_SIZE;
+		p->xfer_ctrl->callback = keyboard_ready_cb;
+		p->xfer_ctrl->context = p;
+		if (usb_host_transfer_submit_control(s_client, p->xfer_ctrl) == ESP_OK) p->ctrl_busy = true;
+		else start_in(p);
 		return;
 	}
 

@@ -211,7 +211,7 @@ int main(int argc, char **argv) {
   }
   M = rm_machine_for(sys.c_str());
   if (!M) {
-    fprintf(stderr, "no core for system \"%s\" (use --system nes|gb|gbc|mastersystem|gamegear|pcengine|megadrive|snes|atari2600|arcade)\n", sys.c_str());
+    fprintf(stderr, "no core for system \"%s\" (use --system nes|gb|gbc|mastersystem|gamegear|pcengine|megadrive|snes|atari2600|zxspectrum|arcade)\n", sys.c_str());
     return 2;
   }
   rm_rom_t rom = {};

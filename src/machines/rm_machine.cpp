@@ -16,6 +16,7 @@
 #include "machines/md/rm_md.h"
 #include "machines/snes/rm_snes.h"
 #include "machines/sms/rm_sms.h"
+#include "machines/zx/rm_zx.h"
 #include "settings/rm_settings.h"
 
 namespace {
@@ -326,5 +327,6 @@ const rm_machine_t* rm_machine_for(const char* id) {
 	if (!strcmp(id, "atari2600")) return &A2600_M;
 	if (!strcmp(id, "gba")) return rm_gba_machine();
 	if (!strcmp(id, "arcade")) return rm_arcade_machine();
+	if (!strcmp(id, "zxspectrum")) return rm_zx_machine();
 	return nullptr;
 }
