@@ -9,8 +9,11 @@
 // memory: what a game writes to them is gone when the game ends.
 //
 // The operating system isn't part of Retro_Metro. It is read from the card:
-// /bios/tos.img, or one of the names in rm_st.cpp. TOS 1.0x and 2.06 work, and
-// so does the free EmuTOS (its 192 KB images, etos192uk.img).
+// /bios, whatever the file's name: TOS 1.04 UK if it is there. The in-game menu
+// lists all that were found ("TOS version"), and the choice is kept for the game,
+// beside its saves (<game>.tos). Oxyd, for one, needs a German one. TOS 1.0x and
+// 2.06 work, and so does the free EmuTOS (its 192 KB images, etos192uk.img).
+// A save state only continues properly with the TOS that it was saved with.
 //
 // The controller is the mouse at first: the D-pad moves it, A and B are its
 // buttons. R changes to the joystick in port 1 and back. X is Space, Y is

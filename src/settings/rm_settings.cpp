@@ -44,6 +44,8 @@ const char* const GB_PALETTE[] = {
 const char* const ARCADE_ROTATION[] = {"0 Degrees", "90 Degrees", "180 Degrees", "270 Degrees", nullptr};
 // Bezel sets in <card>/bezels (src/video/rm_bezel), replaced at runtime.
 const char* const BEZELS_BUILTIN[] = {"Off", nullptr};
+// The Atari ST's TOS versions on the card, replaced when a game starts (src/machines/st).
+const char* const ST_TOS[] = {"None", nullptr};
 const char* const SCRAPE_SHOT[] = {"In-game", "Title screen", nullptr};
 const char* const CLOCK[] = {"Off", "12-hour", "24-hour", nullptr};
 const char* const SORT[] = {"Name, A-Z", "Name, Z-A", "Release year", "Rating", "Developer", nullptr};
@@ -59,6 +61,7 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"game.snes_late", RM_SET_BOOL, 1, 0, 1, 1, nullptr, nullptr},  // faster, a frame's delay (src/machines/snes)
 	{"game.gba_bios", RM_SET_BOOL, 1, 0, 1, 1, nullptr, nullptr},  // the BIOS file on the card, if there is one
 	{"game.bezel", RM_SET_CHOICE, 0, 0, 0, 0, BEZELS_BUILTIN, nullptr},
+	{"game.st_tos", RM_SET_CHOICE, 0, 0, 0, 0, ST_TOS, nullptr},  // the running game's; it is kept beside its saves
 	{"game.slot", RM_SET_RANGE, 1, 1, 4, 1, nullptr,
 	 nullptr},     // save-state slot  // crop overscan (NES: 8 lines top and bottom)
 	{"game.show_fps", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},
@@ -387,6 +390,12 @@ bool rm_settings_load(const char* path) {
 		if (d && parse_value(*d, val, &v)) rm_settings_set(d->key, v);
 	}
 	return true;
+}
+
+const char* const* rm_settings_choices(const char* key) {
+	ensure_init();
+	const int i = index_of(key);
+	return i < 0 || RM_SETTINGS[i].type != RM_SET_CHOICE ? nullptr : choices_of(RM_SETTINGS[i]);
 }
 
 void rm_settings_set_choices(const char* key, const char* const* choices) {

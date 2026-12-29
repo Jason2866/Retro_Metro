@@ -1387,18 +1387,34 @@ void st_reset(void) {
 	st_cpu_run(0);
 }
 
+static bool set_tos(const uint8_t* tos, size_t size) {
+	if (size < 0x20000 || size > 0x100000) return false;
+	const uint32_t base = (uint32_t)tos[8] << 24 | tos[9] << 16 | tos[10] << 8 | tos[11];
+	if (base != 0xfc0000 && base != 0xe00000) return false;
+	size &= ~(size_t)1;
+	uint16_t* rom = malloc(size);
+	if (!rom) return false;
+	for (size_t i = 0; i < size; i += 2) rom[i >> 1] = (uint16_t)(tos[i] << 8 | tos[i + 1]);
+	free(st_rom);
+	st_rom = rom;
+	st_rom_base = base;
+	st_rom_size = (uint32_t)size;
+	return true;
+}
+
+bool st_change_tos(const uint8_t* tos, size_t size) {
+	if (!st_ram || !set_tos(tos, size)) return false;
+	st_reset();
+	return true;
+}
+
 bool st_start(const st_config_t* c) {
 	st_stop();
-	if (c->tos_size < 0x20000 || c->tos_size > 0x100000) return false;
-	st_rom_base = (uint32_t)(c->tos[8] << 24 | c->tos[9] << 16 | c->tos[10] << 8 | c->tos[11]);
-	if (st_rom_base != 0xfc0000 && st_rom_base != 0xe00000) return false;
-	st_rom_size = (uint32_t)c->tos_size & ~1u;
+	if (!set_tos(c->tos, c->tos_size)) return false;
 	st_ram_size = c->ram_size;
-	st_rom = malloc(st_rom_size);
 	st_ram = malloc(st_ram_size);
 	g_frame = malloc(640 * PICTURE_LINES * sizeof(uint16_t));
-	if (!st_rom || !st_ram || !g_frame || !st_cpu_init()) return st_stop(), false;
-	for (uint32_t i = 0; i < st_rom_size; i += 2) st_rom[i >> 1] = (uint16_t)(c->tos[i] << 8 | c->tos[i + 1]);
+	if (!st_ram || !g_frame || !st_cpu_init()) return st_stop(), false;
 	g_rate = c->sample_rate;
 	make_pairs();
 	for (int i = 0; i < 256; i++) {

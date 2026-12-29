@@ -4,6 +4,7 @@
 
 #include "machines/st/rm_st.h"
 
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,8 +27,6 @@ namespace {
 const size_t MAX_DISK = 4 * 1024 * 1024;
 const size_t MAX_DISKS = 6;
 const uint32_t RAM = 2048 * 1024;  // Oxyd is content with 2 MB, but not with 1
-const char* const TOS_NAMES[] = {"tos.img",    "tos102.img", "tos104.img",    "tos100.img",
-                                 "tos206.img", "emutos.img", "etos192uk.img", "etos192us.img"};
 
 bool g_running, g_joystick, g_draw = true;
 bool g_by_hand;        // the player has chosen: no more switching by itself
@@ -46,10 +45,15 @@ std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one 
 int g_layout;                 // the USB keyboard's ("input.keyboard")
 uint8_t g_keys[16];           // held, a bit for each scancode
 uint8_t g_select, g_escape;   // Select: 1 held, 2 used for a digit; frames that Escape stays down
-char g_tos[80];
-bool g_own_tos;     // it is there for this game only
-uint32_t g_tos_sum;  // tells one from another
-const char* g_state_error;
+// The TOS versions in <card>/bios, the preferred one first
+struct Tos {
+	std::string file, name;  // "tos104uk.img", "TOS 1.04 UK"
+	int rank;
+};
+std::vector<Tos> g_toses;
+std::vector<const char*> g_tos_names;  // for the menu: "game.st_tos"
+size_t g_tos;                          // the one that runs
+std::string g_bios, g_choice_file;     // the folder; where the game's choice is kept ("" if nowhere)
 uint16_t g_spt, g_sides;
 rm_video_format_t g_format = {320, 200, 4, 3, 0, 0, 0, 0};
 
@@ -200,7 +204,117 @@ void stop() {
 	g_running = false;
 }
 
-bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t cap) {
+// ---- TOS versions ----------------------------------------------------------------------
+
+const char TOS_SETTING[] = "game.st_tos";
+const char* const COUNTRIES[] = {"US",      "German",  "French", "UK",     "Spanish", "Italian",      "Swedish",     "Swiss French",
+                                 "Swiss German", "Turkish", "Finnish", "Norwegian", "Danish", "Saudi", "Dutch", "Czech", "Hungarian"};
+
+// Names a file from its header. False: it isn't a TOS for this computer.
+bool identify(const std::string& path, Tos* t) {
+	struct stat st;
+	if (stat(path.c_str(), &st) || st.st_size < 0x20000 - 1 || st.st_size > 0x100000) return false;
+	uint8_t h[0x30];
+	FILE* f = fopen(path.c_str(), "rb");
+	if (!f) return false;
+	const bool read = fread(h, 1, sizeof(h), f) == sizeof(h);
+	fclose(f);
+	const int base = be16(h + 8);
+	if (!read || h[0] != 0x60 || (base != 0xfc && base != 0xe0) || be16(h + 10)) return false;
+	const int version = be16(h + 2);
+	const size_t country = be16(h + 0x1c) >> 1;
+	const bool emutos = !memcmp(h + 0x2c, "ETOS", 4);
+	// These look for hardware that an ST doesn't have, and stop.
+	const char* other = emutos ? "" : version == 0x106 || version == 0x162 ? " (STE only)" : version >= 0x300 ? " (not for the ST)" : "";
+	char name[80];
+	int n = emutos ? snprintf(name, sizeof(name), "EmuTOS")
+	               : snprintf(name, sizeof(name), "TOS %x.%02x", version >> 8, version & 0xff);
+	snprintf(name + n, sizeof(name) - n, " %s%s",
+	         country < sizeof(COUNTRIES) / sizeof(COUNTRIES[0]) ? COUNTRIES[country] : "international", other);
+	t->name = name;
+	t->rank = *other ? 900 : emutos ? 600 : version == 0x104 ? 0 : version == 0x102 ? 100 : version < 0x200 ? 200 : 300;
+	t->rank += country == 3 ? 0 : country == 0 ? 1 : 2 + (int)country;  // UK, US, the others
+	return true;
+}
+
+void find_toses() {
+	g_toses.clear();
+	if (DIR* d = opendir(g_bios.c_str())) {
+		while (const dirent* e = readdir(d)) {
+			Tos t;
+			if (e->d_name[0] == '.' || !identify(g_bios + e->d_name, &t)) continue;
+			t.file = e->d_name;
+			g_toses.push_back(t);
+		}
+		closedir(d);
+	}
+	std::sort(g_toses.begin(), g_toses.end(),
+	          [](const Tos& a, const Tos& b) { return a.rank != b.rank ? a.rank < b.rank : a.file < b.file; });
+	for (size_t i = 1; i < g_toses.size(); i++) {  // the same one twice: tell them apart
+		size_t first = i;
+		while (first && g_toses[first - 1].rank == g_toses[i].rank) first--;
+		for (size_t k = first; k < i; k++)
+			if (g_toses[k].name == g_toses[i].name) {
+				g_toses[i].name += ", " + g_toses[i].file;
+				break;
+			}
+	}
+	g_tos_names.clear();
+	for (const Tos& t : g_toses) g_tos_names.push_back(t.name.c_str());
+	if (g_toses.empty()) g_tos_names.push_back("None");
+	g_tos_names.push_back(nullptr);
+	rm_settings_set_choices(TOS_SETTING, g_tos_names.data());
+}
+
+// The player's choice for this game, by name: a file may be renamed. Else the first.
+size_t chosen_tos() {
+	char name[128] = "";
+	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
+		if (!fgets(name, sizeof(name), f)) name[0] = 0;
+		fclose(f);
+		name[strcspn(name, "\r\n")] = 0;
+	}
+	for (size_t i = 0; i < g_toses.size(); i++)
+		if (g_toses[i].name == name) return i;
+	return 0;
+}
+
+void keep_choice() {
+	if (g_choice_file.empty()) return;
+	for (size_t i = 1; (i = g_choice_file.find('/', i)) != std::string::npos; i++)
+		mkdir(g_choice_file.substr(0, i).c_str(), 0755);
+	if (FILE* f = fopen(g_choice_file.c_str(), "w")) {
+		fprintf(f, "%s\n", g_toses[g_tos].name.c_str());
+		fclose(f);
+	}
+}
+
+bool read_tos(size_t i, rm_rom_t* tos) {
+	return i < g_toses.size() && rm_rom_load((g_bios + g_toses[i].file).c_str(), nullptr, 1024 * 1024, tos) == RM_ROM_OK;
+}
+
+void restart_controls() {
+	g_joystick = g_by_hand = false;
+	g_disagree = 0;
+	g_notice = 0;
+}
+
+// After the menu: starts the computer again if another TOS was chosen there.
+void configure(const char*) {
+	g_layout = rm_settings_get("input.keyboard");
+	const size_t want = (size_t)rm_settings_get(TOS_SETTING);
+	if (!g_running || want == g_tos) return;
+	rm_rom_t tos = {};
+	if (read_tos(want, &tos) && st_change_tos(tos.data, tos.size)) {
+		g_tos = want;
+		restart_controls();
+		keep_choice();
+	}
+	rm_rom_free(&tos);
+	rm_settings_set(TOS_SETTING, (int)g_tos);
+}
+
+bool start_file(const char* path, uint32_t rate, const char* save, char* err, size_t cap) {
 	if (g_running) stop();
 	if (const char* wrong = load_disks(path)) {
 		snprintf(err, cap, "%s", wrong);
@@ -210,31 +324,24 @@ bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t 
 
 	const std::string p = path;
 	const size_t at = p.rfind("/roms/");
-	const std::string bios = (at == std::string::npos ? std::string("/sdcard") : p.substr(0, at)) + "/bios/";
-	// One named as the game comes first: Oxyd fills its levels with a single
-	// stone if the TOS isn't a German one.
-	const std::string file = p.substr(p.rfind('/') + 1);
-	std::vector<std::string> names = {file.substr(0, file.rfind('.')) + ".img"};
-	names.insert(names.end(), std::begin(TOS_NAMES), std::end(TOS_NAMES));
+	g_bios = (at == std::string::npos ? std::string("/sdcard") : p.substr(0, at)) + "/bios/";
+	g_choice_file = save ? save : "";
+	if (save) g_choice_file = g_choice_file.substr(0, g_choice_file.rfind('.')) + ".tos";
+	find_toses();
 	rm_rom_t tos = {};
-	for (const std::string& n : names) {
-		if (rm_rom_load((bios + n).c_str(), nullptr, 1024 * 1024, &tos) != RM_ROM_OK) continue;
-		snprintf(g_tos, sizeof(g_tos), "%s", n.c_str());
-		g_own_tos = &n == &names[0];
-		g_tos_sum = 2166136261u;
-		for (size_t i = 0; i < tos.size; i++) g_tos_sum = (g_tos_sum ^ tos.data[i]) * 16777619u;
-		break;
-	}
+	g_tos = chosen_tos();
+	if (!read_tos(g_tos, &tos)) read_tos(g_tos = 0, &tos);
 	if (!tos.data) {
-		snprintf(err, cap, "Needs the Atari's TOS on the card: /bios/tos.img (or EmuTOS: etos192uk.img)");
+		snprintf(err, cap, "Needs the Atari's TOS on the card, in /bios: TOS 1.04 UK, or EmuTOS (etos192uk.img)");
 		stop();
 		return false;
 	}
+	rm_settings_set(TOS_SETTING, (int)g_tos);
 	const st_config_t c = {tos.data, tos.size, RAM, rate};
 	const bool ok = st_start(&c);
 	rm_rom_free(&tos);
 	if (!ok) {
-		snprintf(err, cap, "/bios/%s is not a TOS for the ST, or out of memory", g_tos);
+		snprintf(err, cap, "/bios/%s is not a TOS for the ST, or out of memory", g_toses[g_tos].file.c_str());
 		stop();
 		return false;
 	}
@@ -243,9 +350,8 @@ bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t 
 	g_select = g_escape = 0;
 	memset(g_keys, 0, sizeof(g_keys));
 	g_speed = 0;
-	g_joystick = g_by_hand = g_f11 = false;
-	g_disagree = 0;
-	g_notice = 0;
+	g_f11 = false;
+	restart_controls();
 	g_draw = true;
 	g_running = true;
 	return true;
@@ -402,8 +508,6 @@ void controls() {
 
 const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '4'};
 
-const char STATE_END[4] = {'T', 'O', 'S', ':'};  // and its sum; older states don't have it
-
 bool put(void* f, void* data, size_t n) {
 	return fwrite(data, 1, n, (FILE*)f) == n;
 }
@@ -425,34 +529,16 @@ bool state_save(const char* path) {
 		ok = ok && put(f, &d.disk.written, 1);
 		if (ok && d.disk.written) ok = put(f, d.file.data, d.file.size);
 	}
-	char end[4];
-	memcpy(end, STATE_END, 4);
-	ok = ok && put(f, end, 4) && put(f, &g_tos_sum, 4);
 	ok = fclose(f) == 0 && ok;
 	if (!ok) return remove(tmp.c_str()), false;
 	remove(path);  // FAT's rename won't overwrite
 	return rename(tmp.c_str(), path) == 0;
 }
 
-// A state goes on in the middle of the TOS, so it needs the same one.
-bool same_tos(FILE* f) {
-	char end[4];
-	uint32_t sum = 0;
-	const bool known = !fseek(f, -8, SEEK_END) && get(f, end, 4) && get(f, &sum, 4) && !memcmp(end, STATE_END, 4);
-	rewind(f);
-	return known ? sum == g_tos_sum : !g_own_tos;
-}
-
 bool state_load(const char* path) {
-	g_state_error = nullptr;
 	if (!g_running || !path) return false;
 	FILE* f = fopen(path, "rb");
 	if (!f) return false;
-	if (!same_tos(f)) {
-		g_state_error = "saved with another TOS";
-		fclose(f);
-		return false;
-	}
 	char magic[8];
 	bool ok = get(f, magic, 8) && !memcmp(magic, MAGIC, 8);
 	if (ok) {
@@ -481,7 +567,7 @@ bool state_load(const char* path) {
 
 const char* info() {
 	static char s[80];
-	snprintf(s, sizeof(s), "%u KB, %s, %u disk%s", (unsigned)(RAM / 1024), g_tos, (unsigned)g_disks.size(),
+	snprintf(s, sizeof(s), "%u KB, %s, %u disk%s", (unsigned)(RAM / 1024), g_toses[g_tos].name.c_str(), (unsigned)g_disks.size(),
 	         g_disks.size() == 1 ? "" : "s");
 	return s;
 }
@@ -515,19 +601,16 @@ const rm_machine_t ST_M = {
 	[]() {
 		if (!g_running) return;
 		st_reset();
-		g_joystick = g_by_hand = false;
-		g_disagree = 0;
-		g_notice = 0;
+		restart_controls();
 	},
 	info,
-	[](const char*) { g_layout = rm_settings_get("input.keyboard"); },
+	configure,
 	[]() -> const rm_video_format_t* {
 		st_frame(&g_format.w, &g_format.h);
 		return &g_format;
 	},
 	start_file,
 	[](bool skip) { g_draw = !skip; },
-	[]() { return g_state_error; },
 };
 
 }  // namespace

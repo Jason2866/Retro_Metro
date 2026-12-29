@@ -39,6 +39,9 @@ typedef struct {
 } st_config_t;
 
 bool st_start(const st_config_t* c);  // false: out of memory, or not a TOS
+// Another TOS, and the reset that goes with it; the disk stays in the drive.
+// False: nothing has changed.
+bool st_change_tos(const uint8_t* tos, size_t size);
 void st_stop(void);
 void st_reset(void);
 void st_insert(st_disk_t* d);  // changes the disk in drive A; NULL: takes it out
