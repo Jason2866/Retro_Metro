@@ -107,6 +107,7 @@ src/catalog/ src/net/ ...      the card scan, Wi-Fi, scraper, web page, settings
 RetroMetro/                    the console
 examples/SelfTest/             one sketch per part
 extras/tools/                  computer tools: preview, card preparation, theme and bezel converters, release_bin.sh
+extras/EMULATOR_TEST.md        testing the firmware in an emulator, without a board (for people and AI agents)
 extras/themes/                 themes to copy to the card
 ```
 
