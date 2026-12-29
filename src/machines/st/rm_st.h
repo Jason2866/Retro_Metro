@@ -44,6 +44,8 @@ void rm_st_keyboard(uint8_t modifiers, const uint8_t usages[6]);
 // A USB mouse: how far it has moved since the last call, and its buttons: 1 left,
 // 2 right. From any thread; the buttons stay until the next call.
 void rm_st_mouse(int dx, int dy, uint8_t buttons);
+// While the menu is open: nothing of it is left for when the game goes on.
+void rm_st_mouse_forget(void);
 
 #ifdef __cplusplus
 }

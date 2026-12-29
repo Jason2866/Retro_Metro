@@ -46,6 +46,7 @@ const uint32_t NO_DISK = 0xffffffff;
 // The USB mouse's: moved and not yet taken over, held, and pressed since then
 std::atomic<int> g_usb_dx, g_usb_dy;
 std::atomic<uint8_t> g_usb_held, g_usb_pressed;
+std::atomic<bool> g_usb_forget;  // also what is in these two:
 int g_usb_x, g_usb_y;  // moved and not yet told to the ST, in 1/8 of its pixels
 int g_usb_speed = 2;   // 1/8 of its pixels for each step of the mouse ("input.mouse")
 std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one whole report
@@ -496,8 +497,7 @@ void use_joystick(bool on) {
 	g_joystick = on;
 	g_disagree = 0;
 	notice(on ? "JOYSTICK" : "MOUSE");
-	st_joystick(0);
-	st_mouse(0, 0, false, false);
+	st_joystick(0);  // move_mouse() lets go of the controller's buttons, but not of a USB mouse's
 }
 
 bool key_held(uint8_t usage) {
@@ -550,6 +550,7 @@ void draw_notice() {
 
 // The mouse, from the controller's step and buttons and from a USB mouse
 void move_mouse(int dx, int dy, bool left, bool right) {
+	if (g_usb_forget.exchange(false)) g_usb_x = g_usb_y = 0;
 	const int speed = g_usb_speed * (g_mono ? 2 : 1), most = 2 * 127 * 8;  // no more, or it would lag behind
 	g_usb_x = std::clamp(g_usb_x + g_usb_dx.exchange(0) * speed, -most, most);
 	g_usb_y = std::clamp(g_usb_y + g_usb_dy.exchange(0) * speed, -most, most);
@@ -826,4 +827,10 @@ void rm_st_mouse(int dx, int dy, uint8_t buttons) {
 	g_usb_dy += dy;
 	g_usb_held = buttons;
 	g_usb_pressed |= buttons;
+}
+
+void rm_st_mouse_forget(void) {
+	g_usb_dx = g_usb_dy = 0;
+	g_usb_held = g_usb_pressed = 0;
+	g_usb_forget = true;
 }

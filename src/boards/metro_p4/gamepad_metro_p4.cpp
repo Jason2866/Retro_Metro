@@ -834,9 +834,11 @@ bool hal_mouse_take(hal_mouse_t* out) {
 		connected = true;
 		out->buttons |= m.buttons;
 	}
-	out->buttons |= s_mouse_pressed;
-	out->dx = s_mouse_dx;
-	out->dy = s_mouse_dy;
+	if (connected) {  // not what one did just before it was unplugged
+		out->buttons |= s_mouse_pressed;
+		out->dx = s_mouse_dx;
+		out->dy = s_mouse_dy;
+	}
 	s_mouse_dx = s_mouse_dy = 0;
 	s_mouse_pressed = 0;
 	portEXIT_CRITICAL(&s_lock);

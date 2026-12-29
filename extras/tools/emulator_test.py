@@ -39,7 +39,8 @@ SECONDS:WHAT, in emulated seconds since then:
     5:key:28          press a key (USB HID usage in hex) for 120 ms;
     5:key:4f:1500     or for that many ms
     5:move:40:-10     move the USB mouse by 40 to the right and 10 up;
-    5:click:1         press its left button for 120 ms (2: the right one)
+    5:click:1         press its left button for 120 ms (2: the right one);
+    5:click:1:1500    or for that many ms, also while it moves
     5:tap:512,300     touch the panel (1024x600)
     5:shot:NAME       save the display as NAME.png
 
@@ -91,8 +92,8 @@ def parse_steps(text):
 					raise ValueError
 			elif what == "move" and len(args) == 2:
 				args = (int(args[0]), int(args[1]))
-			elif what == "click" and args in (["1"], ["2"]):
-				args = (int(args[0]),)
+			elif what == "click" and len(args) in (1, 2) and args[0] in ("1", "2"):
+				args = (int(args[0]), int(args[1]) if len(args) == 2 else 120)
 			elif what == "tap" and len(args) == 1:
 				x, y = args[0].split(",")
 				args = (int(x), int(y))
@@ -205,15 +206,17 @@ def board(repo, port, out, steps):
 			super().__init__(SimpleNamespace())
 			self.todo, self.later = list(steps), []
 			self.ready_at, self.next_look, self.done = None, 0, False
+			self.held = 0  # the mouse's buttons
 
 		def keys(self, code):
 			keyboard.gadget.reports.append(bytes([0, 0, code, 0, 0, 0, 0, 0]))
 			keyboard.serve()
 
-		def mouse(self, buttons, dx=0, dy=0):
+		def mouse(self, dx=0, dy=0, press=0, release=0):
+			self.held = (self.held | press) & ~release
 			while True:
 				x, y = max(-127, min(127, dx)), max(-127, min(127, dy))
-				keyboard.gadget.mouse.append(struct.pack("<Bbb", buttons, x, y))
+				keyboard.gadget.mouse.append(struct.pack("<Bbb", self.held, x, y))
 				dx, dy = dx - x, dy - y
 				if not dx and not dy:
 					break
@@ -241,10 +244,10 @@ def board(repo, port, out, steps):
 					self.keys(args[0])
 					self.later.append((now + args[1] / 1000, lambda: self.keys(0)))
 				elif what == "move":
-					self.mouse(0, *args)
+					self.mouse(*args)
 				elif what == "click":
-					self.mouse(args[0])
-					self.later.append((now + 0.12, lambda: self.mouse(0)))
+					self.mouse(press=args[0])
+					self.later.append((now + args[1] / 1000, lambda button=args[0]: self.mouse(release=button)))
 				elif what == "tap":
 					self.touch(args)
 					self.later.append((now + 0.12, lambda: self.touch(None)))

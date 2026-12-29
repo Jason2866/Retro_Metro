@@ -278,8 +278,8 @@ static uint32_t pads_held() {
 	                                                           : RM_KEYBOARD_PAD;
 	hal_mouse_t mouse;
 	hal_mouse_take(&mouse);
-	if (mode != RM_KEYBOARD_ATARI_ST) mouse = {};  // nothing else uses it
-	rm_st_mouse(mouse.dx, mouse.dy, mouse.buttons);
+	if (mode == RM_KEYBOARD_ATARI_ST) rm_st_mouse(mouse.dx, mouse.dy, mouse.buttons);
+	else rm_st_mouse_forget();  // nothing else uses it
 	return m | rm_keyboard_update(&keys, mode, rm_settings_get("input.keyboard"), launcher_type);
 }
 
