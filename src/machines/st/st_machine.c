@@ -1005,6 +1005,7 @@ static bool io_answers(uint32_t a) {
 }
 
 static void video_until(int64_t t);
+static void video_steps(int64_t t, bool draw);
 
 // When the current instruction is at its register. Close enough for the ones
 // that programs use for this.
@@ -1020,7 +1021,7 @@ static uint32_t video_counter(void) {
 		const int64_t in = access_time() - g.line_start;
 		return g.video_at + (uint32_t)(line * MONO_LINE_BYTES + (in < MONO_PICTURE_CYCLES ? (int)in / 4 * 2 : MONO_LINE_BYTES));
 	}
-	video_until(access_time());
+	video_steps(access_time(), false);
 	const int seen = g.video_cycle - 8;  // it is a little late
 	if (!g.video_on || g.video_from < 0 || seen <= g.video_from) return g.video_at;
 	const int end = g.video_to >= 0 && g.video_to < seen ? g.video_to : seen;
@@ -1289,22 +1290,39 @@ static void video_line_end(void) {
 	g.video_drawn = LEFT;
 }
 
-// Makes the picture up to a time, with the registers as they are. What is
-// changed at a cycle counts at that cycle.
-static void video_until(int64_t t) {
+static const int16_t STEPS[] = {4, 52, LEFT, 164, 372, RIGHT, 464, 504, INT16_MAX};
+static uint8_t g_next_step[ST_LINE_CYCLES / 4 + 1];  // the first one from a cycle on, by the cycle / 4
+
+static void find_steps(void) {
+	for (int i = 0, c = 0; c <= ST_LINE_CYCLES; c += 4) {
+		while (STEPS[i] < c) i++;
+		g_next_step[c / 4] = (uint8_t)i;
+	}
+}
+
+// Goes on to a time, with the registers as they are. What is changed at a cycle
+// counts at that cycle. A line is drawn when it ends. Before that it only has to
+// be when something is about to change, not when a program looks where the
+// picture is: Xenon II does that all the time while it waits.
+static void video_steps(int64_t t, bool draw) {
 	if (g_more.mono) return;  // draw_mono()
-	static const int16_t STEPS[] = {4, 52, LEFT, 164, 372, RIGHT, 464, 504};
 	while (true) {
 		const int64_t left = t - g.video_line_start;
 		const int to = left >= ST_LINE_CYCLES ? ST_LINE_CYCLES : (int)left;
-		if (to <= g.video_cycle && to < ST_LINE_CYCLES) return;
-		for (size_t i = 0; i < sizeof(STEPS) / sizeof(STEPS[0]); i++)
-			if (STEPS[i] >= g.video_cycle && STEPS[i] < to) video_step(STEPS[i]);
+		if (to <= g.video_cycle && to < ST_LINE_CYCLES) {
+			if (draw) draw_until(g.video_cycle);
+			return;
+		}
+		for (int i = g_next_step[(g.video_cycle + 3) / 4]; STEPS[i] < to; i++) video_step(STEPS[i]);
 		g.video_cycle = to;
-		draw_until(to);
+		if (draw || to == ST_LINE_CYCLES) draw_until(to);
 		if (to < ST_LINE_CYCLES) return;
 		video_line_end();
 	}
+}
+
+static void video_until(int64_t t) {
+	video_steps(t, true);
 }
 
 // The monochrome monitor's picture, whole, as the memory is when its last line
@@ -1503,6 +1521,7 @@ bool st_start(const st_config_t* c) {
 	if (!st_ram || !g_frame || !st_cpu_init()) return st_stop(), false;
 	g_rate = c->sample_rate;
 	make_pairs();
+	find_steps();
 	for (int i = 0; i < 256; i++) {
 		g_planes[i] = 0;
 		for (int b = 0; b < 8; b++)
