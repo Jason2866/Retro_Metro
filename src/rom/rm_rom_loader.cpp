@@ -10,6 +10,7 @@
 #include <strings.h>
 
 #include <chrono>
+#include <string>
 
 // The board: esp_rom/include/miniz.h, whose functions live in the P4's mask
 // ROM. The host: extras/tools/host_common/miniz.
@@ -399,12 +400,9 @@ static rm_rom_status_t list_zip(const char* zip_path, bool paths, void (*fn)(con
 	if (st != RM_ROM_OK) return st;
 	st = for_each_member(cd, cd_size, count, [&](const Member& m) {
 		size_t leaf = paths ? 0 : leaf_offset(m.name, m.name_len);
-		char name[256];
-		size_t at = paths, n = m.name_len - leaf < sizeof(name) - 1 - at ? m.name_len - leaf : sizeof(name) - 1 - at;
-		name[0] = '/';
-		memcpy(name + at, m.name + leaf, n);
-		name[at + n] = 0;
-		fn(name, ctx);
+		std::string name = paths ? "/" : "";
+		name.append(m.name + leaf, m.name_len - leaf);
+		fn(name.c_str(), ctx);
 		return false;
 	});
 	free(cd);

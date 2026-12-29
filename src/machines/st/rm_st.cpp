@@ -669,6 +669,15 @@ void put_back(Disk* d, const uint8_t* saved) {
 	}
 }
 
+// Whether the file goes on with this section. It may end here, as older states
+// do. False: something else follows, or only a part.
+bool find_section(FILE* f, const char tag[4], bool* there) {
+	char got[4];
+	const size_t n = fread(got, 1, sizeof(got), f);
+	*there = n == sizeof(got) && !memcmp(got, tag, sizeof(got));
+	return *there || (!n && feof(f));
+}
+
 bool state_load(const char* path) {
 	if (!g_running || !path) return false;
 	FILE* f = fopen(path, "rb");
@@ -682,15 +691,16 @@ bool state_load(const char* path) {
 	const long machine = ftell(f);
 	ok = ok && read_disks(f, &saved);
 	uint8_t keys[sizeof(g_keys)];
-	const bool has_keys = ok && get(f, magic, 4) && !memcmp(magic, KEYS_HELD, 4) && get(f, keys, sizeof(keys));
+	bool has_keys = false, has_more = false;
+	ok = ok && find_section(f, KEYS_HELD, &has_keys) && (!has_keys || get(f, keys, sizeof(keys)));
 	st_more_t more = {};  // an older state: a color monitor
 	uint32_t in_b = 0;
-	const bool has_more = has_keys && get(f, magic, 4) && !memcmp(magic, MORE, 4) && get(f, &in_b, sizeof(in_b)) &&
-	                      get(f, &more, sizeof(more)) && (in_b < g_disks.size() ? in_b != in : in_b == NO_DISK);
-	if (!has_more) {
-		more = {};
+	ok = ok && find_section(f, MORE, &has_more);
+	if (has_more)
+		ok = ok && get(f, &in_b, sizeof(in_b)) && get(f, &more, sizeof(more)) &&
+		     (in_b < g_disks.size() ? in_b != in : in_b == NO_DISK);
+	else
 		in_b = other_disk(in);
-	}
 	if (ok) {
 		ok = !fseek(f, machine, SEEK_SET) && st_state(get, f, true);
 		if (!ok) {  // half of a state is none
