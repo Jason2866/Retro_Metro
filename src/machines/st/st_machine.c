@@ -122,6 +122,7 @@ static st_more_t g_more;  // the rest of the state, which older save states lack
 static st_disk_t* g_disk[2];  // in drives A and B
 static uint32_t g_rate;
 static uint16_t* g_frame;
+static uint16_t* g_mono_frame;  // st_frame_1bit()
 static uint16_t g_w = 320;
 static bool g_draw;
 static int g_first_line = FIRST_LINE;  // of the monitor's, at the top of the picture
@@ -1330,18 +1331,12 @@ static void video_until(int64_t t) {
 static void draw_mono(void) {
 	const uint32_t at = g.video_at & 0x3ffffe;
 	if (at + MONO_PICTURE_LINES * MONO_LINE_BYTES > st_ram_size) {
-		memset(g_frame, 0, FRAME_SIZE);
+		memset(g_mono_frame, 0, MONO_PICTURE_LINES * MONO_LINE_BYTES);
 		return;
 	}
-	// Color 0's lowest bit: whether a 0 is white. Pairs of pixels, the left one's bit is the high one
-	const uint32_t zero = g.palette[0] & 1 ? 0xffff : 0, one = zero ^ 0xffff;
-	const uint32_t pairs[4] = {zero << 16 | zero, one << 16 | zero, zero << 16 | one, one << 16 | one};
-	uint32_t* out = (uint32_t*)g_frame;
+	const uint16_t flip = g.palette[0] & 1 ? 0xffff : 0;  // color 0's lowest bit: whether a 0 is white
 	const uint16_t* p = st_ram + (at >> 1);
-	for (int i = 0; i < MONO_PICTURE_LINES * MONO_LINE_BYTES / 2; i++) {
-		const uint32_t w = p[i];
-		for (int s = 14; s >= 0; s -= 2) *out++ = pairs[w >> s & 3];
-	}
+	for (int i = 0; i < MONO_PICTURE_LINES * MONO_LINE_BYTES / 2; i++) g_mono_frame[i] = p[i] ^ flip;
 }
 
 // ---- Running ---------------------------------------------------------------------------------
@@ -1421,10 +1416,25 @@ void st_run_frame(bool draw) {
 	psg_until(g.line_start);
 }
 
-const uint16_t* st_frame(uint16_t* w, uint16_t* h) {
+void st_frame_size(uint16_t* w, uint16_t* h) {
 	*w = g_more.mono ? 640 : g_w;
 	*h = g_more.mono ? MONO_PICTURE_LINES : PICTURE_LINES;
+}
+
+const uint16_t* st_frame(uint16_t* w, uint16_t* h) {
+	st_frame_size(w, h);
+	if (g_more.mono) {
+		// Pairs of pixels, the left one's bit is the high one
+		static const uint32_t PAIRS[4] = {0, 0xffff0000, 0x0000ffff, 0xffffffff};
+		uint32_t* out = (uint32_t*)g_frame;
+		for (int i = 0; i < MONO_PICTURE_LINES * MONO_LINE_BYTES / 2; i++)
+			for (int s = 14; s >= 0; s -= 2) *out++ = PAIRS[g_mono_frame[i] >> s & 3];
+	}
 	return g_frame;
+}
+
+uint16_t* st_frame_1bit(void) {
+	return g_more.mono ? g_mono_frame : NULL;
 }
 
 uint32_t st_audio(int16_t* out, uint32_t cap) {
@@ -1470,6 +1480,7 @@ void st_reset(void) {
 	g.video_drawn = LEFT;
 	memset(st_ram, 0, st_ram_size);
 	memset(g_frame, 0, FRAME_SIZE);
+	memset(g_mono_frame, 0, MONO_PICTURE_LINES * MONO_LINE_BYTES);
 	g_audio_n = 0;
 	for (int i = 0; i < 4; i++) st_ram[i] = st_rom[i];
 	// What TOS leaves after it has measured the memory, so that it doesn't. The
@@ -1518,7 +1529,8 @@ bool st_start(const st_config_t* c) {
 	st_ram_size = c->ram_size;
 	st_ram = malloc(st_ram_size);
 	g_frame = malloc(FRAME_SIZE);
-	if (!st_ram || !g_frame || !st_cpu_init()) return st_stop(), false;
+	g_mono_frame = malloc(MONO_PICTURE_LINES * MONO_LINE_BYTES);
+	if (!st_ram || !g_frame || !g_mono_frame || !st_cpu_init()) return st_stop(), false;
 	g_rate = c->sample_rate;
 	make_pairs();
 	find_steps();
@@ -1537,7 +1549,8 @@ void st_stop(void) {
 	free(st_ram);
 	free(st_rom);
 	free(g_frame);
-	st_ram = st_rom = g_frame = NULL;
+	free(g_mono_frame);
+	st_ram = st_rom = g_frame = g_mono_frame = NULL;
 	st_ram_size = st_rom_size = 0;
 	g_disk[0] = g_disk[1] = NULL;
 }

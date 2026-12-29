@@ -517,18 +517,24 @@ void draw_notice() {
 	};
 	const char* const text = g_notice_text;
 	uint16_t w, h;
-	uint16_t* const frame = const_cast<uint16_t*>(st_frame(&w, &h));  // drawn anew each time
+	st_frame_size(&w, &h);
+	uint16_t* const bits = st_frame_1bit();  // drawn anew each time, like the other one
+	uint16_t* const frame = bits ? nullptr : const_cast<uint16_t*>(st_frame(&w, &h));
 	const int wide = w / 320, tall = h / 200, width = (int)strlen(text) * 6 + 5, height = 13, left = (320 - width) / 2, top = 6;
 	for (int line = 0; line < height * tall; line++) {
 		const int y = line / tall;
-		uint16_t* out = frame + (top * tall + line) * w + left * wide;
+		uint32_t out = (uint32_t)((top * tall + line) * w + left * wide);
 		for (int x = 0; x < width; x++) {
 			const int at = x - 3, row = y - 3;
 			bool ink = false;
 			if (at >= 0 && at / 6 < (int)strlen(text) && at % 6 < 5 && row >= 0 && row < 7)
 				for (const auto& f : FONT)
 					if (f.c == text[at / 6]) ink = f.rows[row] >> (4 - at % 6) & 1;
-			for (int i = 0; i < wide; i++) *out++ = ink ? 0xffff : 0x0000;
+			for (int i = 0; i < wide; i++, out++) {
+				if (!bits) frame[out] = ink ? 0xffff : 0x0000;
+				else if (ink) bits[out / 16] |= 0x8000 >> out % 16;
+				else bits[out / 16] &= ~(0x8000 >> out % 16);
+			}
 		}
 	}
 }
@@ -767,11 +773,15 @@ rm_machine_t g_machine = {
 	info,
 	configure,
 	[]() -> const rm_video_format_t* {
-		st_frame(&g_format.w, &g_format.h);
+		st_frame_size(&g_format.w, &g_format.h);
 		return &g_format;
 	},
 	start_file,
 	[](bool skip) { g_draw = !skip; },
+	nullptr,  // state_load_error
+	nullptr,  // program_save
+	nullptr,  // program_ext
+	[]() -> const uint16_t* { return st_frame_1bit(); },
 };
 
 }  // namespace

@@ -39,6 +39,17 @@ const char* hal_blit_last_error(void);
 bool hal_blit_rgb565(const uint16_t* src, uint16_t src_w, uint16_t src_h, uint16_t sx, uint16_t sy, uint16_t sw,
                      uint16_t sh, uint16_t* dst, uint16_t dx, uint16_t dy, uint16_t dw, uint16_t dh);
 
+// The same for a black and white picture of 16 pixels a word (the leftmost in
+// bit 15, 1 is white), by the CPU: the PPA can't read these, and as RGB565
+// 640x400 pixels take it too long for a frame. Scaled to exactly this size
+// (nearest neighbour; at 1.5x, with grays in between). `was`, if not NULL, is
+// the picture, of the same size and place, that `dst` shows now: only rows that
+// differ are written. Only if hal_blit_1bit_fits(): on a panel that isn't
+// rotated, and up to 1024 pixels wide.
+bool hal_blit_1bit_fits(uint16_t sx, uint16_t sw, uint16_t sh, uint16_t dx, uint16_t dy, uint16_t dw, uint16_t dh);
+bool hal_blit_1bit(const uint16_t* src, uint16_t src_w, uint16_t sx, uint16_t sy, uint16_t sw, uint16_t sh,
+                   uint16_t* dst, uint16_t dx, uint16_t dy, uint16_t dw, uint16_t dh, const uint16_t* was);
+
 // The landscape rectangle (x, y, w, h) of `dst` filled with one RGB565 color.
 bool hal_blit_fill(uint16_t* dst, uint16_t x, uint16_t y, uint16_t w, uint16_t h, uint16_t color);
 

@@ -63,6 +63,12 @@ std::string slot_path() {
 	return g.stem + ".state" + std::to_string(rm_settings_get("game.slot"));
 }
 
+void present(bool refit) {
+	const uint16_t* bits = g.p.present_1bit && g.m->frame_1bit ? g.m->frame_1bit() : nullptr;
+	if (bits && g.p.present_1bit(bits, &g.fmt, &g.rect, refit, g.p.ctx)) return;
+	if (g.p.present) g.p.present(g.m->frame(), &g.fmt, &g.rect, refit, g.p.ctx);
+}
+
 // The picture's size and shape this frame, fitted with this system's video settings.
 void fit() {
 	const char* id = g.sys.c_str();
@@ -218,7 +224,7 @@ rm_game_event_t rm_game_tick(uint32_t held) {
 	if (catchup > 1) s_catchup_frames += catchup - 1;
 	if (ran) {
 		if (m->video_format && memcmp(m->video_format(), &g.fmt, sizeof(g.fmt))) fit();  // the game changed video mode
-		if (g.p.present) g.p.present(m->frame(), &g.fmt, &g.rect, g.refit, g.p.ctx);
+		present(g.refit);
 		g.refit = false;
 		// Keep the battery save current: a power cut loses at most a few seconds.
 		if ((g.frames - g.last_battery) * 1000.0 / m->fps >= RM_GAME_BATTERY_SAVE_MS) {
@@ -245,7 +251,7 @@ void rm_game_resume(void) {
 	restart_pacing();  // carry on from the paused frame, not from the clock
 	if (g.p.audio_resume) g.p.audio_resume(g.p.ctx);
 	// Show the picture again at once (the menu covered it).
-	if (g.p.present) g.p.present(g.m->frame(), &g.fmt, &g.rect, true, g.p.ctx);
+	present(true);
 	g.refit = false;
 }
 

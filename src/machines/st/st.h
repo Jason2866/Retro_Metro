@@ -53,7 +53,9 @@ void st_set_monitor(bool mono);  // and the reset that goes with it, since TOS o
 void st_insert(int drive, st_disk_t* d);  // changes the disk in drive A (0) or B (1); NULL: takes it out
 void st_change_disk(int drive, st_disk_t* d);  // the same unseen, for a loaded state
 void st_run_frame(bool draw);
-const uint16_t* st_frame(uint16_t* w, uint16_t* h);  // RGB565; 320x200, 640x200 or, in monochrome, 640x400
+void st_frame_size(uint16_t* w, uint16_t* h);        // 320x200, 640x200 or, in monochrome, 640x400
+const uint16_t* st_frame(uint16_t* w, uint16_t* h);  // RGB565
+uint16_t* st_frame_1bit(void);  // in monochrome, 16 pixels a word, the leftmost in bit 15, 1 is white; else NULL
 uint32_t st_audio(int16_t* out, uint32_t cap);
 
 #define ST_JOY_UP 0x01

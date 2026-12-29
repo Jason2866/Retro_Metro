@@ -28,6 +28,7 @@
 #include <sys/time.h>
 
 #include <string>
+#include <utility>
 
 #include "audio/rm_audio_ring.h"
 #include "audio/rm_audio_tone.h"
@@ -114,6 +115,19 @@ static uint16_t* g_canvas;  // the canvas: RM_SCREEN_W x RM_SCREEN_H, LVGL draws
 static bool g_panel_scaled; // non-1280x720 landscape panel (e.g. EV-Board 1024x600)
 static uint16_t g_disp_w = RM_SCREEN_W, g_disp_h = RM_SCREEN_H;  // logical-orientation panel size
 static uint16_t g_ui_dx = 0, g_ui_dy = 0, g_ui_dw = RM_SCREEN_W, g_ui_dh = RM_SCREEN_H;
+// The launcher's picture can be smaller than the panel, and a game's larger: in
+// how many framebuffers what a game left around the launcher has to go.
+static uint8_t g_clear_edges = 0;
+
+static void clear_edges(uint16_t* fb) {
+	// The PPA's steps of 1/16 can leave the picture a pixel short of its rectangle.
+	const uint16_t right = g_ui_dx + RM_SCREEN_W * (g_ui_dw * 16 / RM_SCREEN_W) / 16;
+	const uint16_t below = g_ui_dy + RM_SCREEN_H * (g_ui_dh * 16 / RM_SCREEN_H) / 16;
+	if (g_ui_dy) hal_blit_fill(fb, 0, 0, g_disp_w, g_ui_dy, 0);
+	if (below < g_disp_h) hal_blit_fill(fb, 0, below, g_disp_w, g_disp_h - below, 0);
+	if (g_ui_dx) hal_blit_fill(fb, 0, 0, g_ui_dx, g_disp_h, 0);
+	if (right < g_disp_w) hal_blit_fill(fb, right, 0, g_disp_w - right, g_disp_h, 0);
+}
 
 // Launcher frame timing, for bring-up (reported with the memory line):
 // drawing (refresh start to its last flush), the PPA blit, the swap's wait.
@@ -151,6 +165,10 @@ static void flush_cb(lv_display_t* d, const lv_area_t* a, uint8_t*) {
 		bool have = g_have_dirty;
 		if (g_have_prev) area_join(&box, &have, &g_dirty_prev);
 		else box = {0, 0, RM_SCREEN_W - 1, RM_SCREEN_H - 1};  // the first refresh: everything
+		if (g_clear_edges) {
+			g_clear_edges--;
+			clear_edges(hal_display_back_buffer());
+		}
 		if (g_panel_scaled) {
 			int sx = box.x1 & ~15;
 			int sy = box.y1 & ~15;
@@ -400,6 +418,7 @@ struct Session {
 	// The game task's latest frame, for the still: published to the UI task
 	// by the runner's hand-over.
 	const uint16_t* frame = nullptr;
+	bool bits = false;  // it is a frame_1bit()
 	rm_video_format_t fmt{};
 	rm_video_rect_t rect{};
 	uint8_t clear = 0;  // framebuffers whose borders still need drawing
@@ -407,7 +426,7 @@ struct Session {
 };
 static Session g_s;
 // The game's frame rate, for the log: frames presented, and time spent presenting.
-static std::atomic<uint32_t> g_gt_frames{0}, g_gt_present_us{0};
+static std::atomic<uint32_t> g_gt_frames{0}, g_gt_present_us{0}, g_gt_blit_us{0};
 static std::atomic<uint32_t> g_gt_emulated{0};  // frames emulated: the audio hand-off comes once a frame
 static std::atomic<uint32_t> g_gt_skips{0};     // frames dropped because the presenter was still busy
 // Game-task execution vs descheduled time (us): rm_game_runner_step() vs the
@@ -425,20 +444,8 @@ static void center_in_block(uint16_t* pos, uint16_t* size, uint16_t src) {
 	*size -= shift;
 }
 
-// A frame onto the screen: scaled (and turned, on the Pi display) onto the
-// back buffer, then swapped in at the panel's next frame.
-static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* r, bool refit) {
-	hal_display_back_ready();  // the launcher's last switch may still be under way
-	uint16_t* fb = hal_display_back_buffer();
-	if (refit) g_s.clear = 2;  // both framebuffers
-	if (g_s.clear) {  // the borders: the bezel, or black
-		// The bezel goes where the launcher's picture does, which can leave an edge.
-		if (!g_s.has_bezel || g_panel_scaled) hal_blit_fill(fb, 0, 0, g_disp_w, g_disp_h, 0);
-		if (g_s.has_bezel)
-			hal_blit_rgb565(g_s.screen, RM_SCREEN_W, RM_SCREEN_H, 0, 0, RM_SCREEN_W, RM_SCREEN_H, fb, g_ui_dx, g_ui_dy,
-			                g_ui_dw, g_ui_dh);
-		g_s.clear--;
-	}
+// Where the game's picture goes on the panel.
+static void panel_rect(const rm_video_rect_t* r, bool bits, uint16_t* x, uint16_t* y, uint16_t* w, uint16_t* h) {
 	uint16_t dst_x = r->dst_x, dst_y = r->dst_y, dst_w = r->dst_w, dst_h = r->dst_h;
 	if (g_panel_scaled && g_s.has_bezel) {  // into the bezel's window
 		dst_x = (uint16_t)(g_ui_dx + (uint32_t)dst_x * g_ui_dw / RM_SCREEN_W);
@@ -452,13 +459,96 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 		dst_y = (uint16_t)((uint32_t)dst_y * g_disp_h / RM_SCREEN_H);
 		dst_w = (uint16_t)((uint32_t)dst_w * g_disp_w / RM_SCREEN_W);
 		dst_h = (uint16_t)((uint32_t)dst_h * g_disp_h / RM_SCREEN_H);
+		// A large picture at 1x ("Pixel perfect") would lose pixels here, though
+		// the panel has room for all of them.
+		if (dst_w < r->src_w && dst_h < r->src_h && r->src_w <= g_disp_w && r->src_h <= g_disp_h) {
+			dst_w = r->src_w;
+			dst_h = r->src_h;
+			dst_x = (uint16_t)((g_disp_w - dst_w) / 2);
+			dst_y = (uint16_t)((g_disp_h - dst_h) / 2);
+		}
+		// "Original" at half as much again (rm_video_fit()): on this panel, the
+		// monochrome Atari ST has room for that with its square pixels.
+		if (bits && r->dst_h * 2 == r->src_h * 3 && r->src_w * 3 / 2 <= g_disp_w && r->src_h * 3 / 2 <= g_disp_h) {
+			dst_w = (uint16_t)(r->src_w * 3 / 2);
+			dst_h = (uint16_t)(r->src_h * 3 / 2);
+			dst_x = (uint16_t)((g_disp_w - dst_w) / 2);
+			dst_y = (uint16_t)((g_disp_h - dst_h) / 2);
+		}
 	}
-	hal_blit_rgb565(frame, fmt->w, fmt->h, r->src_x, r->src_y, r->src_w, r->src_h, fb, dst_x, dst_y, dst_w, dst_h);
+	*x = dst_x;
+	*y = dst_y;
+	*w = dst_w;
+	*h = dst_h;
+}
+
+// What each framebuffer shows of the last frame_1bit(), to write only rows that
+// have changed: a whole screen of pixels for each frame is much for the memory.
+static struct Shown1bit {
+	uint16_t* bits = nullptr;            // like the frame; without memory, all rows are written
+	const uint16_t* fb = nullptr;        // the framebuffer; NULL: nothing that is still there
+	uint16_t x = 0, y = 0, w = 0, h = 0;  // where
+} g_shown_1bit[2];
+
+static void blit_1bit(const uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* r, uint16_t* fb,
+                      uint16_t x, uint16_t y, uint16_t w, uint16_t h) {
+	Shown1bit* s = g_shown_1bit[1].fb == fb || (g_shown_1bit[0].fb && g_shown_1bit[0].fb != fb) ? &g_shown_1bit[1]
+	                                                                                          : &g_shown_1bit[0];
+	const bool same = s->bits && s->fb == fb && s->x == x && s->y == y && s->w == w && s->h == h;
+	hal_blit_1bit(frame, fmt->w, r->src_x, r->src_y, r->src_w, r->src_h, fb, x, y, w, h, same ? s->bits : nullptr);
+	if (s->bits) memcpy(s->bits, frame, (size_t)fmt->w * fmt->h / 8);
+	s->fb = fb;
+	s->x = x;
+	s->y = y;
+	s->w = w;
+	s->h = h;
+}
+
+// Something else was drawn over these rows of the framebuffer, or over all.
+static void shown_1bit_lost(const uint16_t* fb, const rm_video_format_t* fmt, uint32_t y, uint32_t rows) {
+	for (Shown1bit& s : g_shown_1bit) {
+		if (s.fb != fb) continue;
+		if (!rows || !s.bits || !s.h) {
+			s.fb = nullptr;
+			continue;
+		}
+		const uint32_t from = y > s.y ? (y - s.y) * fmt->h / s.h : 0, to = (y + rows - s.y) * fmt->h / s.h + 1;
+		for (uint32_t i = from; i <= to && i < fmt->h; i++) s.bits[i * (fmt->w / 16)] ^= 0xffff;
+	}
+}
+
+// A frame onto the screen: scaled (and turned, on the Pi display) onto the
+// back buffer, then swapped in at the panel's next frame.
+// `bits`: a frame_1bit(), which only comes here if hal_blit_1bit() can show it
+static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* r, bool refit,
+                        bool bits = false) {
+	hal_display_back_ready();  // the launcher's last switch may still be under way
+	uint16_t* fb = hal_display_back_buffer();
+	if (refit) g_s.clear = 2;  // both framebuffers
+	if (g_s.clear) {  // the borders: the bezel, or black
+		// The bezel goes where the launcher's picture does, which can leave an edge.
+		if (!g_s.has_bezel || g_panel_scaled) hal_blit_fill(fb, 0, 0, g_disp_w, g_disp_h, 0);
+		if (g_s.has_bezel)
+			hal_blit_rgb565(g_s.screen, RM_SCREEN_W, RM_SCREEN_H, 0, 0, RM_SCREEN_W, RM_SCREEN_H, fb, g_ui_dx, g_ui_dy,
+			                g_ui_dw, g_ui_dh);
+		g_s.clear--;
+		shown_1bit_lost(fb, fmt, 0, 0);
+	}
+	uint16_t dst_x, dst_y, dst_w, dst_h;
+	panel_rect(r, bits, &dst_x, &dst_y, &dst_w, &dst_h);
+	const uint32_t t0 = rm_micros();
+	if (bits)
+		blit_1bit(frame, fmt, r, fb, dst_x, dst_y, dst_w, dst_h);
+	else
+		hal_blit_rgb565(frame, fmt->w, fmt->h, r->src_x, r->src_y, r->src_w, r->src_h, fb, dst_x, dst_y, dst_w, dst_h);
+	g_gt_blit_us.fetch_add(rm_micros() - t0, std::memory_order_relaxed);
 	rm_fps_shown();
 	if (rm_settings_get("game.show_fps")) {  // "Show frame rate": over the picture's top-left corner
 		uint16_t w, h;
-		if (const uint16_t* img = rm_fps_image(rm_millis(), &w, &h))
+		if (const uint16_t* img = rm_fps_image(rm_millis(), &w, &h)) {
 			hal_blit_rgb565(img, w, h, 0, 0, w, h, fb, dst_x + RM_FPS_MARGIN, dst_y + RM_FPS_MARGIN, w, h);
+			if (bits) shown_1bit_lost(fb, fmt, dst_y + RM_FPS_MARGIN, h);
+		}
 	}
 	// The switch completes at the panel's next frame, while the game emulates
 	// the next one; the next present (or the launcher) waits for it first.
@@ -471,34 +561,99 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 // frames were shown. Now the game copies its frame into a staging buffer
 // (~0.3 ms) and hands it to this task on core 0, which blits and swaps
 // while the game emulates the next frame. A frame that comes while the last
-// one is still being blitted is skipped; the game never waits. One staging
-// buffer does: it's only written when this task is idle.
+// one is still being blitted goes to a second buffer and is presented right
+// after it; a newer one takes its place there. (Skipped instead, this task
+// would then idle until the next frame, and a system faster than the panel, the
+// monochrome Atari ST with 71 frames/s, showed only every other one.) The game
+// waits for g_pmutex at most, which is never held during a blit. Without memory
+// for the second buffer, such frames are skipped.
 static uint16_t* g_stage;          // the frame being presented
+static uint16_t* g_stage_next;     // the frame waiting, if g_pwaiting
+static bool g_pwaiting;            // g_pmutex guards it, g_pbusy, g_job_next and the buffers' swap
+static SemaphoreHandle_t g_pmutex;
 static const size_t STAGE_CAP = 640 * 400 * 2;  // the largest frame (Atari ST, monochrome)
-static bool g_stage_from_arena;
+static uint16_t* g_stage_arena;    // the one of the two that is in the arena, if any
 static std::atomic<bool> g_pbusy{false};  // a frame handed over and not yet on screen
 static std::atomic<bool> g_pending_refit{false};  // a refit asked for while a frame was skipped
 static SemaphoreHandle_t g_psem;
-static struct {
+struct PresentJob {
 	rm_video_format_t fmt;
 	rm_video_rect_t rect;
 	bool refit;
-} g_job;
+	bool bits;  // a frame_1bit()
+};
+static PresentJob g_job, g_job_next;
 
 static void presenter_task(void*) {
 	for (;;) {
 		xSemaphoreTake(g_psem, portMAX_DELAY);
-		uint32_t t0 = rm_micros();
-		present_now(g_stage, &g_job.fmt, &g_job.rect, g_job.refit);
-		g_gt_present_us.fetch_add(rm_micros() - t0, std::memory_order_relaxed);
-		g_gt_frames.fetch_add(1, std::memory_order_relaxed);
-		g_pbusy = false;
+		for (bool more = true; more;) {
+			uint32_t t0 = rm_micros();
+			present_now(g_stage, &g_job.fmt, &g_job.rect, g_job.refit, g_job.bits);
+			g_gt_present_us.fetch_add(rm_micros() - t0, std::memory_order_relaxed);
+			g_gt_frames.fetch_add(1, std::memory_order_relaxed);
+			xSemaphoreTake(g_pmutex, portMAX_DELAY);
+			more = g_pwaiting;
+			if (more) {
+				std::swap(g_stage, g_stage_next);
+				g_job = g_job_next;
+				g_pwaiting = false;
+				g_s.frame = g_stage;  // the menu's still comes from the frame last presented
+				g_s.bits = g_job.bits;
+				g_s.fmt = g_job.fmt;
+				g_s.rect = g_job.rect;
+			} else {
+				g_pbusy = false;
+			}
+			xSemaphoreGive(g_pmutex);
+		}
+	}
+}
+
+static void free_stages() {
+	if (g_stage != g_stage_arena) free(g_stage);  // (the arena's is given back with it)
+	if (g_stage_next != g_stage_arena) free(g_stage_next);
+	g_stage = g_stage_next = g_stage_arena = nullptr;
+	for (Shown1bit& s : g_shown_1bit) {
+		free(s.bits);
+		s = {};
 	}
 }
 
 // Until the presenter is done with the frame it has (before the UI draws).
 static void present_idle() {
 	while (g_pbusy) vTaskDelay(1);
+}
+
+// Gives the presenter a frame, on the game task.
+static void hand_over(const uint16_t* frame, size_t bytes, const rm_video_format_t* fmt, const rm_video_rect_t* r,
+                      bool refit, bool bits) {
+	if (refit) g_pending_refit = true;
+	xSemaphoreTake(g_pmutex, portMAX_DELAY);
+	if (g_pbusy) {  // still on the last one: this frame is next, or skipped
+		if (g_pwaiting || !g_stage_next) g_gt_skips.fetch_add(1, std::memory_order_relaxed);
+		if (g_stage_next) {
+			memcpy(g_stage_next, frame, bytes);
+			g_job_next = {*fmt, *r, g_pending_refit || (g_pwaiting && g_job_next.refit), bits};
+			g_pending_refit = false;
+			g_pwaiting = true;
+		}
+		xSemaphoreGive(g_pmutex);
+		return;
+	}
+	xSemaphoreGive(g_pmutex);  // the presenter is idle until g_psem
+	memcpy(g_stage, frame, bytes);
+	g_job.fmt = *fmt;
+	g_job.rect = *r;
+	g_job.refit = g_pending_refit;
+	g_job.bits = bits;
+	g_pending_refit = false;
+	g_s.frame = g_stage;  // the menu's still comes from the frame last presented
+	g_s.bits = bits;
+	g_s.fmt = *fmt;
+	g_s.rect = *r;
+	g_pbusy = true;
+	xSemaphoreGive(g_psem);
 }
 
 static const rm_game_platform_t g_game_platform = {
@@ -515,25 +670,12 @@ static const rm_game_platform_t g_game_platform = {
 			g_gt_present_us.fetch_add(rm_micros() - t0, std::memory_order_relaxed);
 			g_gt_frames.fetch_add(1, std::memory_order_relaxed);
 			g_s.frame = frame;
+			g_s.bits = false;
 			g_s.fmt = *fmt;
 			g_s.rect = *r;
 			return;
 		}
-		if (refit) g_pending_refit = true;
-		if (g_pbusy) {  // still on the last one: skip this frame
-			g_gt_skips.fetch_add(1, std::memory_order_relaxed);
-			return;
-		}
-		memcpy(g_stage, frame, bytes);
-		g_job.fmt = *fmt;
-		g_job.rect = *r;
-		g_job.refit = g_pending_refit;
-		g_pending_refit = false;
-		g_s.frame = g_stage;  // the menu's still comes from the frame last presented
-		g_s.fmt = *fmt;
-		g_s.rect = *r;
-		g_pbusy = true;
-		xSemaphoreGive(g_psem);
+		hand_over(frame, bytes, fmt, r, refit, false);
 	},
 	[](const int16_t* samples, uint32_t n, void*) {
 		rm_audio_ring_push(samples, n);
@@ -546,6 +688,16 @@ static const rm_game_platform_t g_game_platform = {
 		rm_audio_ring_restart();
 	},
 	nullptr,
+	[](const uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* r, bool refit, void*) {
+		uint16_t x, y, w, h;
+		panel_rect(r, true, &x, &y, &w, &h);
+		// (The menu's still needs the second buffer.)
+		if (!g_stage || !g_stage_next || !g_psem || (size_t)fmt->w * fmt->h * 2 > STAGE_CAP ||
+		    !hal_blit_1bit_fits(r->src_x, r->src_w, r->src_h, x, y, w, h))
+			return false;
+		hand_over(frame, (size_t)fmt->w * fmt->h / 8, fmt, r, refit, true);
+		return true;
+	},
 };
 
 // A game that runs late doesn't sleep between frames, but the launcher task
@@ -677,8 +829,12 @@ static bool game_start_now(const rm_system_t* sys, const rm_entry_t* entry, char
 	// heap (freed when the game stops); without one, frames present on the
 	// game task as before.
 	g_stage = (uint16_t*)rm_arena_alloc(STAGE_CAP);
-	g_stage_from_arena = g_stage != nullptr;
+	g_stage_arena = g_stage;
 	if (!g_stage) g_stage = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
+	g_stage_next = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
+	if (rm_game_machine()->frame_1bit)
+		for (Shown1bit& s : g_shown_1bit) s.bits = (uint16_t*)heap_caps_malloc(STAGE_CAP / 16, MALLOC_CAP_SPIRAM);
+	g_pwaiting = false;
 	g_pbusy = false;
 	g_pending_refit = false;
 	g_gt_skips = 0;
@@ -730,8 +886,15 @@ static bool game_start(const rm_system_t* sys, const rm_entry_t* entry, char* er
 static rm_video_rect_t g_still_rect;
 static void make_still() {
 	if (!g_s.has_bezel) memset(g_s.screen, 0, (size_t)RM_SCREEN_W * RM_SCREEN_H * 2);
-	if (g_s.frame) rm_video_blit_rgb565(g_s.frame, g_s.fmt.w, g_s.screen, RM_SCREEN_W, &g_s.rect);
+	const uint16_t* frame = g_s.frame;
+	if (frame && g_s.bits) {  // as RGB565, in the buffer that no frame waits in now
+		const size_t n = (size_t)g_s.fmt.w * g_s.fmt.h;
+		for (size_t i = 0; i < n; i++) g_stage_next[i] = frame[i / 16] >> (15 - i % 16) & 1 ? 0xffff : 0;
+		frame = g_stage_next;
+	}
+	if (frame) rm_video_blit_rgb565(frame, g_s.fmt.w, g_s.screen, RM_SCREEN_W, &g_s.rect);
 	g_still_rect = g_s.rect;
+	g_clear_edges = 2;
 	if (g_s.img) lv_obj_invalidate(g_s.img);
 }
 
@@ -749,8 +912,7 @@ static void game_stop() {  // the UI owns the game (from the in-game menu)
 	present_idle();
 	rm_game_stop();  // exit state, battery save
 	rm_game_runner_end();
-	if (!g_stage_from_arena) free(g_stage);  // (an arena's is given back with it, below)
-	g_stage = nullptr;
+	free_stages();
 	g_s.on = false;
 	g_s.has_bezel = false;
 	// Reloading the launcher's city takes a few seconds: say so over the still.
@@ -1058,11 +1220,12 @@ static void app_setup() {
 	// loopTask or driver work while a game is running.
 	if (xTaskCreatePinnedToCore(game_task, "rm_game", GAME_STACK, nullptr, 5, nullptr, 1) != pdPASS)
 		fatal("game", "couldn't start the game task");
+	g_pmutex = xSemaphoreCreateMutex();
 	g_psem = xSemaphoreCreateBinary();
 	// Internal stack on purpose: the PPA blit path hands queue buffers that
 	// live on this stack to the display driver — PSRAM stack memory broke
 	// that (interrupt watchdog in ppa_do_scale_rotate_mirror).
-	if (!g_psem || xTaskCreatePinnedToCore(presenter_task, "rm_present", 4096, nullptr, 4, nullptr, 0) != pdPASS)
+	if (!g_pmutex || !g_psem || xTaskCreatePinnedToCore(presenter_task, "rm_present", 4096, nullptr, 4, nullptr, 0) != pdPASS)
 		g_psem = nullptr;  // presents stay on the game task
 
   // Put small LVGL / catalog / std::string allocations in PSRAM from here on,
@@ -1104,9 +1267,10 @@ static void log_memory() {
 		rm_game_frame_stats(&catchup, &pacing_skips);
 		printf(
 			"game: %.1f frames/s emulated, %.1f shown; catch-up %lu, presenter skips %u, pacing skips %lu; "
-			"task %.0f ms run / %.0f ms idle; per frame shown: %.1f ms presenting\n",
+			"task %.0f ms run / %.0f ms idle; per frame shown: %.1f ms presenting, %.1f ms of it scaling\n",
 			e / 10.0, n / 10.0, (unsigned long)catchup, skips, (unsigned long)pacing_skips, run / 1000.0, dly / 1000.0,
-			g_gt_present_us.load(std::memory_order_relaxed) / 1000.0 / n);
+			g_gt_present_us.load(std::memory_order_relaxed) / 1000.0 / n,
+			g_gt_blit_us.exchange(0, std::memory_order_relaxed) / 1000.0 / n);
 		g_gt_frames.store(0, std::memory_order_relaxed);
 		g_gt_present_us.store(0, std::memory_order_relaxed);
 		g_gt_emulated.store(0, std::memory_order_relaxed);
