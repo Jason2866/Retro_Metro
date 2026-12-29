@@ -22,8 +22,9 @@
 
 #define FIRST_LINE 63  // of the picture
 #define PICTURE_LINES 200
-#define DRAW_AT 240       // cycle in the line: after an interrupt at its start has set colors
-#define LINE_END_AT 400   // the picture's right edge, where timer B counts
+#define LEFT 56           // cycle in the line where the picture begins, and where it ends
+#define RIGHT 376
+#define TIMER_B_AFTER 24  // cycles after the end of the line's picture that timer B counts it
 #define KEYBOARD_BYTE 10240  // cycles to send one, at 7812.5 baud
 #define NEVER INT64_MAX
 
@@ -71,7 +72,14 @@ typedef struct {
 	uint8_t joy, joy_sent, mouse_buttons;
 
 	// Shifter
-	uint32_t video_base, video_at;
+	uint32_t video_base, video_at;  // video_at: where the line begins
+	int64_t video_line_start;  // the line that the picture is made up to; may be a little ahead of line_start
+	int video_line, video_cycle;   // and how far in it
+	int16_t video_from, video_to;  // the cycles where memory is read for it; -1: not decided yet
+	int16_t video_drawn;           // the cycle up to which it is in the picture
+	bool video_on, video_next;     // between the top and the bottom border: this line, the next one
+	bool video_left;               // the next line begins early
+	bool video_60;                 // began at 60 Hz's first line
 	uint8_t sync, res, mmu;
 	uint16_t palette[16];
 
@@ -106,6 +114,8 @@ static st_disk_t* g_disk;
 static uint32_t g_rate;
 static uint16_t* g_frame;
 static uint16_t g_w = 320;
+static bool g_draw;
+static int g_first_line = FIRST_LINE;  // of the monitor's, at the top of the picture
 static int16_t g_audio[2048];
 static uint32_t g_audio_n;
 static uint32_t g_planes[256];  // a byte of one bit plane, its 8 pixels as 4 bits each
@@ -487,6 +497,13 @@ static bool turns(void) {
 	return g_disk && !g_disk->spt;
 }
 
+// Whether a sector comes only when the disk has turned to it. Games that read
+// sector by sector miss the next one each time and load for minutes, so
+// tracks without anything special are read at once.
+static bool sectors_turn(const st_track_t* t) {
+	return turns() && !t->usual;
+}
+
 static void fdc_irq(bool on) {
 	const uint8_t before = gpip();
 	g.fdc_irq = on;
@@ -624,7 +641,7 @@ static void fdc_due(void) {
 				g.fdc_step = 1;
 				g.fdc_at = 0;
 				// The header and the gap after it, at 32 us a byte
-				g.fdc_next = g.now + (turns() ? wait + 50 * 32 * MS / 1000 + piece_time(s) : FAST_SECTOR);
+				g.fdc_next = g.now + (sectors_turn(t) ? wait + 50 * 32 * MS / 1000 + piece_time(s) : FAST_SECTOR);
 				return;
 			}
 			if (g.fdc_found >= t->count) return fdc_give_up();
@@ -632,7 +649,7 @@ static void fdc_due(void) {
 			if (c & 0x20) {
 				dma_from_ram(s->data, st_sector_size(s));
 				g_disk->written = true;
-			} else if (turns()) {
+			} else if (sectors_turn(t)) {
 				// Piece by piece: copy protections measure how fast the data comes
 				read_sector_data(s, g.fdc_at, 16);
 				g.fdc_at += 16;
@@ -947,14 +964,20 @@ static bool io_answers(uint32_t a) {
 	       (a >= 0xfffc00 && a < 0xfffe00);
 }
 
+static void video_until(int64_t t);
+
+// When the current instruction is at its register. Close enough for the ones
+// that programs use for this.
+static int64_t access_time(void) {
+	return g.now + st_cpu_access();
+}
+
 static uint32_t video_counter(void) {
-	const int y = g.line - FIRST_LINE;
-	if (y < 0 || y >= PICTURE_LINES) return g.video_at;
-	int64_t x = now() - g.line_start - 56;
-	x = x < 0 ? 0 : x > 320 ? 320 : x;
-	// video_at is already a line on once the line has been drawn
-	const bool drawn = now() - g.line_start >= DRAW_AT;
-	return g.video_at + (uint32_t)(x / 4 * 2) - (drawn ? 160 : 0);
+	video_until(access_time());
+	const int seen = g.video_cycle - 8;  // it is a little late
+	if (!g.video_on || g.video_from < 0 || seen <= g.video_from) return g.video_at;
+	const int end = g.video_to >= 0 && g.video_to < seen ? g.video_to : seen;
+	return g.video_at + (uint32_t)(end - g.video_from) / 4 * 2;
 }
 
 static uint8_t read8(uint32_t a) {
@@ -1004,8 +1027,14 @@ static void write8(uint32_t a, uint8_t v) {
 		case 0xff8001: g.mmu = v; break;
 		case 0xff8201: g.video_base = (g.video_base & 0x00ff00) | (uint32_t)(v & 0x3f) << 16; break;
 		case 0xff8203: g.video_base = (g.video_base & 0xff0000) | (uint32_t)v << 8; break;
-		case 0xff820a: g.sync = v; break;
-		case 0xff8260: g.res = v & 3; break;
+		case 0xff820a:
+			video_until(access_time());
+			g.sync = v;
+			break;
+		case 0xff8260:
+			video_until(access_time());
+			g.res = v & 3;
+			break;
 		case 0xff8609: g.dma_at = (g.dma_at & 0x00ffff) | (uint32_t)(v & 0x3f) << 16; break;
 		case 0xff860b: g.dma_at = (g.dma_at & 0xff00ff) | (uint32_t)v << 8; break;
 		case 0xff860d: g.dma_at = (g.dma_at & 0xffff00) | (v & 0xfe); break;
@@ -1039,6 +1068,7 @@ bool st_io_read(uint32_t a, bool word, uint32_t* v) {
 bool st_io_write(uint32_t a, bool word, uint32_t v) {
 	if (!io_answers(a)) return false;
 	if (a >= 0xff8240 && a < 0xff8260) {  // a byte goes to both halves
+		video_until(access_time());
 		g.palette[(a - 0xff8240) >> 1] = (uint16_t)((word ? v : v << 8 | v) & 0x777);
 	} else if ((a & ~1u) == 0xff8604) {
 		if (word || (a & 1)) dma_write_data((uint16_t)v);
@@ -1073,15 +1103,8 @@ static void make_pairs(void) {
 	memcpy(g_pairs_of, g.palette, sizeof(g_pairs_of));
 }
 
-static void draw_line(int y) {
-	if (memcmp(g_pairs_of, g.palette, sizeof(g_pairs_of))) make_pairs();
-	uint16_t* out = g_frame + y * g_w;
-	const uint32_t at = g.video_at & 0x3ffffe;
-	if (at + 160 > st_ram_size) {
-		memset(out, 0, g_w * sizeof(uint16_t));
-		return;
-	}
-	const uint16_t* p = st_ram + (at >> 1);
+// A whole line of the picture without tricks
+static void draw_line(uint16_t* out, const uint16_t* p) {
 	if (g.res == 0) {
 		uint32_t* two = (uint32_t*)out;
 		for (int x = 0; x < 20; x++, p += 4) {
@@ -1110,6 +1133,132 @@ static void draw_line(int y) {
 	}
 }
 
+// Part of a line, between two cycles, each a pixel of the low resolution. The
+// memory's words come in groups, counted from where the line began to read.
+static void draw_part(uint16_t* out, const uint16_t* p, int from, int to) {
+	const uint16_t border = (uint16_t)g_pairs[0];
+	const int wide = g_w / 320, group = g.res == 1 ? 8 : 16;  // cycles that a group lasts
+	int have = -1;
+	uint16_t pixel[16];
+	for (int c = from; c < to; c++) {
+		uint16_t left = border, right = border;
+		if (g.video_from >= 0 && c >= g.video_from && (g.video_to < 0 || c < g.video_to)) {
+			const int at = c - g.video_from, n = at / group;
+			if (n != have) {
+				have = n;
+				const uint16_t* w = p + n * (g.res == 1 ? 2 : 4);
+				for (int i = 0; i < 16; i++) {
+					const int b = 15 - i;
+					int color = (w[0] >> b & 1) | (w[1] >> b & 1) << 1;
+					if (g.res != 1) color |= (w[2] >> b & 1) << 2 | (w[3] >> b & 1) << 3;
+					pixel[i] = (uint16_t)g_pairs[color * 17];
+				}
+			}
+			const int i = at % group;
+			left = pixel[g.res == 1 ? i * 2 : i];
+			right = pixel[g.res == 1 ? i * 2 + 1 : i];
+		}
+		uint16_t* o = out + (c - LEFT) * wide;
+		o[0] = left;
+		if (wide == 2) o[1] = right;
+	}
+}
+
+static void draw_until(int cycle) {
+	if (cycle > RIGHT) cycle = RIGHT;
+	const int from = g.video_drawn, y = g.video_line - g_first_line;
+	if (cycle <= from) return;
+	g.video_drawn = (int16_t)cycle;
+	if (!g_draw || y < 0 || y >= PICTURE_LINES) return;
+	if (memcmp(g_pairs_of, g.palette, sizeof(g_pairs_of))) make_pairs();
+	uint16_t* out = g_frame + y * g_w;
+	const uint32_t at = g.video_at & 0x3ffffe;
+	const bool none = !g.video_on || at + 256 > st_ram_size;
+	if (none) {
+		for (int i = (from - LEFT) * g_w / 320; i < (cycle - LEFT) * g_w / 320; i++) out[i] = (uint16_t)g_pairs[0];
+	} else if (from == LEFT && cycle == RIGHT && g.video_from == LEFT && g.video_to == RIGHT) {
+		draw_line(out, st_ram + (at >> 1));
+	} else {
+		draw_part(out, st_ram + (at >> 1), from, cycle);
+	}
+}
+
+// The shifter's beginning and end of a line depend on what the resolution and
+// the frequency are at certain cycles. Programs change them there for a moment:
+// the end is missed and the right border opens, and so on. How many bytes the
+// line reads then is what they scroll with.
+static void video_step(int cycle) {
+	const bool high = g.res & 2, hz60 = !(g.sync & 2);
+	switch (cycle) {
+		case 4:
+			if (high || g.video_left) g.video_from = 4;
+			g.video_left = false;
+			break;
+		case 52:
+			if (g.video_from < 0 && hz60) g.video_from = 52;
+			break;
+		case LEFT:
+			if (g.video_from < 0 && !hz60) g.video_from = LEFT;
+			break;
+		case 164:
+			if (high && g.video_from >= 0) g.video_to = 164;
+			break;
+		case 372:
+			if (g.video_from >= 0 && g.video_to < 0 && hz60) g.video_to = 372;
+			break;
+		case RIGHT:
+			if (g.video_from >= 0 && g.video_to < 0 && !hz60) g.video_to = RIGHT;
+			break;
+		case 464:
+			if (g.video_from < 0 || g.video_to >= 0) break;
+			// Without the monitor's pulse, which the high resolution prevents, it
+			// goes on, and the next line has no left border
+			g.video_to = high ? ST_LINE_CYCLES : 464;
+			g.video_left = high;
+			break;
+		case 504: {  // whether the next line has a picture
+			const int next = g.video_line + 1;
+			if (next == (hz60 ? 34 : FIRST_LINE)) {
+				g.video_next = true;
+				if (hz60) g.video_60 = true;
+			}
+			if (next == (hz60 ? 234 : FIRST_LINE + PICTURE_LINES) || next == 310) g.video_next = false;
+			break;
+		}
+		default: break;
+	}
+}
+
+static void video_line_end(void) {
+	if (g.video_on && g.video_from >= 0) g.video_at += (uint32_t)(g.video_to - g.video_from) / 2;
+	g.video_on = g.video_next;
+	g.video_line_start += ST_LINE_CYCLES;
+	if (++g.video_line == ST_LINES) {
+		g.video_line = 0;
+		g.video_at = g.video_base;
+	}
+	g.video_cycle = 0;
+	g.video_from = g.video_to = -1;
+	g.video_drawn = LEFT;
+}
+
+// Makes the picture up to a time, with the registers as they are. What is
+// changed at a cycle counts at that cycle.
+static void video_until(int64_t t) {
+	static const int16_t STEPS[] = {4, 52, LEFT, 164, 372, RIGHT, 464, 504};
+	while (true) {
+		const int64_t left = t - g.video_line_start;
+		const int to = left >= ST_LINE_CYCLES ? ST_LINE_CYCLES : (int)left;
+		if (to <= g.video_cycle && to < ST_LINE_CYCLES) return;
+		for (size_t i = 0; i < sizeof(STEPS) / sizeof(STEPS[0]); i++)
+			if (STEPS[i] >= g.video_cycle && STEPS[i] < to) video_step(STEPS[i]);
+		g.video_cycle = to;
+		draw_until(to);
+		if (to < ST_LINE_CYCLES) return;
+		video_line_end();
+	}
+}
+
 // ---- Running ---------------------------------------------------------------------------------
 
 static void run_until(int64_t end) {
@@ -1122,7 +1271,7 @@ static void run_until(int64_t end) {
 		if (g.fdc_next < to) to = g.fdc_next;
 		if (to > g.now) {
 			update_irq();
-			const int used = st_cpu_run((int)(to - g.now));
+			const int used = st_cpu_run((int)(to - g.now + 3) & ~3);  // the CPU's memory cycles are every 4
 			g.now += used;
 			st_cpu_done();
 		}
@@ -1134,25 +1283,32 @@ static void run_until(int64_t end) {
 
 void st_run_frame(bool draw) {
 	g_audio_n = 0;
-	g.video_at = g.video_base;
-	g.vbl = true;
-	const uint16_t w = g.res ? 640 : 320;
+	g_draw = draw;
+	const uint16_t w = g.res == 1 ? 640 : 320;
 	if (w != g_w) {
 		g_w = w;
 		memset(g_frame, 0, 640 * PICTURE_LINES * sizeof(uint16_t));
 	}
+	// A program that stays at 60 Hz has its picture higher up; one that only
+	// opens the top border is at 50 Hz again soon.
+	g_first_line = g.video_60 && !(g.sync & 2) ? 34 : FIRST_LINE;
+	g.video_60 = false;
 	for (g.line = 0; g.line < ST_LINES; g.line++) {
-		if (g.line) g.hbl = true;
-		const int y = g.line - FIRST_LINE;
-		if (y >= 0 && y < PICTURE_LINES) {
-			run_until(g.line_start + DRAW_AT);
-			if (draw) draw_line(y);
-			g.video_at += 160;
-			run_until(g.line_start + LINE_END_AT);
+		if (g.line)
+			g.hbl = true;
+		else
+			run_until(g.line_start + 64);
+		if (!g.line) g.vbl = true;
+		if (g.timer[1].mode == 8 && g.video_on) {
+			run_until(g.line_start + RIGHT + 4);
+			video_until(g.line_start + RIGHT + 4);
+			const int end = g.video_to >= 0 ? g.video_to : 464;
+			run_until(g.line_start + (end > RIGHT ? end : RIGHT) + TIMER_B_AFTER);
 			timer_b_event();
 		}
 		run_until(g.line_start + ST_LINE_CYCLES);
 		g.line_start += ST_LINE_CYCLES;
+		video_until(g.line_start);
 	}
 	psg_until(g.line_start);
 }
@@ -1177,7 +1333,8 @@ void st_reset_devices(void) {
 	memset(g.psg, 0, sizeof(g.psg));
 	g.psg[7] = 0xff;
 	g.psg[14] = 0xff;
-	g.sync = g.res = 0;
+	g.sync = 2;  // 50 Hz, as TOS sets it at once
+	g.res = 0;
 	g.acia_ctrl = 0;
 	g.acia_full = false;
 	g.fdc_irq = false;
@@ -1199,6 +1356,8 @@ void st_reset(void) {
 	g.noise = 1;
 	g.random = 1;
 	g.fdc_dir = 1;
+	g.video_from = g.video_to = -1;
+	g.video_drawn = LEFT;
 	memset(st_ram, 0, st_ram_size);
 	memset(g_frame, 0, 640 * PICTURE_LINES * sizeof(uint16_t));
 	g_audio_n = 0;

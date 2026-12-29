@@ -199,7 +199,9 @@ static inline void execute(unsigned opcode) {
 	REG_IR = opcode;
 	const instruction_t* i = &g_instructions[g_number[opcode]];
 	i->handler();
-	USE_CYCLES(i->cycles);
+	// The ST lets the CPU at the memory every 4 cycles: what is left is always
+	// a multiple of that, and an instruction of 6 or 10 cycles takes 8 or 12.
+	SET_CYCLES((GET_CYCLES() - (int)i->cycles) & ~3);
 }
 
 static inline void step(void) {
@@ -278,6 +280,11 @@ void st_cpu_done(void) {
 
 int st_cpu_elapsed(void) {
 	return m68ki_initial_cycles - GET_CYCLES();
+}
+
+int st_cpu_access(void) {
+	const int all = (int)(g_instructions[g_number[REG_IR]].cycles + 3) & ~3;
+	return st_cpu_elapsed() + (all > 4 ? all - 4 : 0);
 }
 
 void st_cpu_cut(void) {

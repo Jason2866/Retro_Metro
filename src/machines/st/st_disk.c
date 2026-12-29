@@ -122,13 +122,30 @@ static bool open_stx(st_disk_t* d) {
 	return total > 0;
 }
 
+// Sectors numbered from 1, all of them whole, of 512 bytes and as fast as
+// usual. (Some protections have sectors that are 5 % slower or faster.)
+static bool is_usual(const st_track_t* t, int number) {
+	uint32_t seen = 0;
+	if (t->count < 8 || t->count > 11) return false;
+	for (int i = 0; i < t->count; i++) {
+		const st_sector_t* s = &t->sector[i];
+		if (s->id[0] != number / 2 || s->id[1] != number % 2 || s->id[2] < 1 || s->id[2] > t->count) return false;
+		if (s->id[3] != 2 || s->status || !s->data || s->fuzzy) return false;
+		if (s->time && (s->time < 16384 * 98 / 100 || s->time > 16384 * 102 / 100)) return false;
+		seen |= 1u << s->id[2];
+	}
+	return seen == (2u << t->count) - 2;
+}
+
 bool st_disk_open(st_disk_t* d) {
 	d->sectors = NULL;
 	d->written = false;
 	d->track = calloc(ST_DISK_TRACKS * 2 + 2 * 128, sizeof(st_track_t));  // a damaged file can name track 127
 	if (!d->track || !(d->spt ? open_plain(d) : open_stx(d))) return st_disk_close(d), false;
-	for (int i = 0; i < ST_DISK_TRACKS * 2; i++)
+	for (int i = 0; i < ST_DISK_TRACKS * 2; i++) {
 		if (d->track[i].length < 1000) d->track[i].length = TRACK_BYTES;
+		d->track[i].usual = is_usual(&d->track[i], i);
+	}
 	return true;
 }
 

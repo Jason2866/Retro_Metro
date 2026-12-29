@@ -71,6 +71,7 @@ void st_cpu_free(void);
 void st_cpu_reset(void);
 int st_cpu_run(int cycles);        // returns the cycles used, a few more than asked
 int st_cpu_elapsed(void);          // in the current st_cpu_run()
+int st_cpu_access(void);           // the same up to where the instruction reads or writes
 void st_cpu_done(void);            // its cycles are counted: nothing has elapsed
 void st_cpu_cut(void);             // ends it after this instruction
 void st_cpu_irq(unsigned level);

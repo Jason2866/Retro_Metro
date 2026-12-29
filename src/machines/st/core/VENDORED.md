@@ -27,4 +27,6 @@ With [SingleStepTests/m68000](https://github.com/SingleStepTests/m68000), 262,00
 - `LINK A7`, and `STOP` that leaves supervisor mode
 - the cycles of `CHK`, `DIVS`, `DIVU`, `TAS` and some others
 
+`st_cpu.c` rounds every instruction up to a multiple of 4 cycles, as the ST's memory does.
+
 Of the prefetch queue, only this is emulated: an instruction that overwrites the next one doesn't change what runs next.

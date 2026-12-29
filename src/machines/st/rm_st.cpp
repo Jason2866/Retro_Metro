@@ -333,7 +333,7 @@ void controls() {
 	press_keys(want);
 }
 
-const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '3'};
+const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '4'};
 
 bool put(void* f, void* data, size_t n) {
 	return fwrite(data, 1, n, (FILE*)f) == n;

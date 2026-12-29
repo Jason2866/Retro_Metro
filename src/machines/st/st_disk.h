@@ -36,6 +36,7 @@ typedef struct {
 	uint16_t length;       // in bytes
 	const uint8_t* image;  // the whole track as read; NULL: not known
 	uint16_t image_size;
+	bool usual;            // nothing on it that a copy protection could look for: may be read faster
 } st_track_t;
 
 typedef struct {
