@@ -5,6 +5,7 @@ idf_component_register(
     "main.cpp"
     "${REPO_ROOT}/src/boards/metro_p4/gamepad_metro_p4.cpp"
     "${REPO_ROOT}/src/input/usb_gamepad_decode.cpp"
+    "${REPO_ROOT}/src/input/bt_gamepad.c"
   INCLUDE_DIRS
     "${REPO_ROOT}/src"
 )

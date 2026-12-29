@@ -42,6 +42,14 @@
 // VBUS is hardware-powered on the EV-Board. Do NOT drive GPIO14 (it is
 // connected to the onboard ESP32-C6's SDIO_D0).
 
+// ---- Bluetooth: an ESP32 as the radio (extras/bt_controller_esp32) -----------
+// Free pins of the header J1. Not GPIO46-48: they run from the SD card's supply,
+// which can be 1.8 V.
+#define EV_P4_BT_TX 20   // header pin 13 -> the ESP32's RX
+#define EV_P4_BT_RX 21   // header pin 11 <- its TX
+#define EV_P4_BT_RTS 22  // header pin 12 -> its CTS
+#define EV_P4_BT_CTS 23  // header pin 7  <- its RTS
+
 // ---- Misc -----------------------------------------------------------------
 #define EV_P4_BOOT_BTN 35
 #define EV_P4_LED -1  // no dedicated user LED on the EV-Board

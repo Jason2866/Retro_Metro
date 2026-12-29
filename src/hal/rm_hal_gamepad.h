@@ -36,7 +36,7 @@ typedef struct {
 	uint32_t buttons;          // USB_PAD_* bits
 	bool keyboard;             // `supported` is then false: it has no pad buttons
 	rm_keyboard_t keys;        // the keys held
-	uint32_t report_count;     // input reports received since connect
+	uint32_t report_count;     // input reports received since it got this slot
 	uint16_t report_len;
 	uint8_t report[HAL_GAMEPAD_REPORT_MAX];  // the latest raw report
 } hal_gamepad_state_t;

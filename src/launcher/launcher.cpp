@@ -203,6 +203,9 @@ const std::vector<Menu>& menu_templates() {
 					  {MI::INFO, "", "Player 2", "pad.2", 0, nullptr},
 					  {MI::INFO, "", "Player 3", "pad.3", 0, nullptr},
 					  {MI::INFO, "", "Player 4", "pad.4", 0, nullptr},
+					  {MI::SET, "", "Bluetooth", "input.bluetooth", 0, nullptr},
+					  {MI::INFO, "", "Bluetooth status", "bt.status", 0, nullptr},
+					  {MI::ACTION, "", "Pair a Bluetooth controller", "bt.pair", 0, nullptr},
 					  {MI::SET, "", "Touch input", "input.touch", 0, nullptr},
 					  {MI::SET, "", "Button layout", "input.layout", 0, nullptr},
 					  {MI::SUB, "", "Button mapping", "", M_REMAP_SYS, nullptr},
@@ -500,6 +503,11 @@ bool row_applies(const MenuItem& it) {
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "gb");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.arcade_rotation"))
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "arcade");
+	// Only where the platform has Bluetooth: then it knows the status.
+	if (!strcmp(it.id, "input.bluetooth") || !strncmp(it.id, "bt.", 3)) {
+		char v[96];
+		return ui && ui->platform.info && ui->platform.info("bt.status", v, sizeof(v), ui->platform.ctx);
+	}
 	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.overscan") && ui && cur_sys()) {
 		const rm_video_format_t* f = rm_video_system_format(game_sys()->info->id);
@@ -2641,6 +2649,18 @@ void net_tick(lv_timer_t*) {
 	}
 	if (ui->menu.empty()) return;
 	int top = ui->menu.back().menu;
+	// Controllers come and go, and Bluetooth takes a moment to switch and to search.
+	if (top == M_INPUT && !ui->kb.root) {
+		const MenuLevel& lv = ui->menu.back();
+		const auto& items = menus()[top].items;
+		for (int r = 0; r < MENU_ROWS && lv.top + r < (int)items.size(); r++) {
+			const MenuItem& it = items[lv.top + r];
+			if (it.type != MI::INFO) continue;
+			char v[96];
+			info_text(it.id, v, sizeof(v));
+			m_text(ui->menu_rows[r].value, v);  // redraws only what differs
+		}
+	}
 	if (top != M_NET && top != M_WIFI) return;
 	rm_net_state_t st;
 	rm_net_get(&st);
