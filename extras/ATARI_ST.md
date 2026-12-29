@@ -77,6 +77,18 @@ To change it, open the in-game menu, set **Monitor** to Color or Monochrome, and
 
 A game for the other monitor says so, shows a garbled picture, or stops. Change back then. A save state brings its monitor with it.
 
+## The size of the picture
+
+**Aspect ratio** in the in-game menu sets how the picture fills the screen. On the ESP32-P4-Function-EV-Board (1024x600):
+
+| Aspect ratio | Color | Monochrome |
+|---|---|---|
+| Original (default) | 640x500, the 4:3 shape of an old monitor, with a wide border | 960x600, the full height. Best for monochrome |
+| Pixel perfect | 960x600, each pixel exactly three times as large. Best for color | 640x400, the sharpest, but with a wide border |
+| Stretch | the whole screen, slightly too wide | the whole screen, slightly too wide |
+
+The setting is for all Atari ST games, in color and in monochrome. If you use both monitors, keep Original.
+
 ## Controls
 
 **L** and **R** are the shoulder buttons: L1 and R1 on a PlayStation controller, where A is Circle and B is Cross unless you change the button layout.
