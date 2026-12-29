@@ -32,7 +32,8 @@ bool g_running, g_joystick, g_draw = true;
 bool g_by_hand;        // the player has chosen: no more switching by itself
 uint8_t g_disagree;    // frames that the program has wanted the other one
 int g_notice;          // frames that the notice stays on the screen
-bool g_f11;            // held
+char g_notice_text[12];
+bool g_f11, g_print;   // held
 uint32_t g_buttons, g_before;
 int g_speed;
 struct Disk {
@@ -222,6 +223,12 @@ void stop() {
 	g_running = false;
 }
 
+// Something that nothing else on the screen shows, for two seconds: draw_notice()
+void notice(const char* text) {
+	snprintf(g_notice_text, sizeof(g_notice_text), "%s", text);
+	g_notice = g_mono ? 142 : 100;
+}
+
 // ---- Drives ----------------------------------------------------------------------------
 
 // The disk for drive B while a disk is in A: the next one, or none
@@ -242,6 +249,9 @@ void next_disk() {
 		g_in_b = before;
 		st_insert(1, disk_b());
 	}
+	char text[12];
+	snprintf(text, sizeof(text), "DISK %u", (unsigned)(g_in + 1) % 10);
+	notice(text);
 	printf("st: disk %u of %u, %s\n", (unsigned)g_in + 1, (unsigned)g_disks.size(), g_disks[g_in].file.name);
 }
 
@@ -422,7 +432,7 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 	g_buttons = g_before = 0;
 	g_select = g_escape = 0;
 	g_speed = 0;
-	g_f11 = false;
+	g_f11 = g_print = false;
 	restart_controls();
 	g_draw = true;
 	g_running = true;
@@ -476,7 +486,7 @@ void press_keys(const uint8_t* want) {
 void use_joystick(bool on) {
 	g_joystick = on;
 	g_disagree = 0;
-	g_notice = 100;
+	notice(on ? "JOYSTICK" : "MOUSE");
 	st_joystick(0);
 	st_mouse(0, 0, false, false);
 }
@@ -488,12 +498,16 @@ bool key_held(uint8_t usage) {
 	return false;
 }
 
-// Says on the picture what the controller is now, since nothing else shows it
+// What the controller is now, or the disk in drive A, on the picture
 void draw_notice() {
 	static const struct {
 		char c;
 		uint8_t rows[7];  // 5 pixels each, the leftmost in bit 4
 	} FONT[] = {
+		{'1', {0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e}}, {'2', {0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f}},
+		{'3', {0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e}}, {'4', {0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02}},
+		{'5', {0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e}}, {'6', {0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e}},
+		{'D', {0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c}},
 		{'C', {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}}, {'E', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
 		{'I', {0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}}, {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c}},
 		{'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}}, {'M', {0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11}},
@@ -501,7 +515,7 @@ void draw_notice() {
 		{'T', {0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}}, {'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}},
 		{'Y', {0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04}},
 	};
-	const char* const text = g_joystick ? "JOYSTICK" : "MOUSE";
+	const char* const text = g_notice_text;
 	uint16_t w, h;
 	uint16_t* const frame = const_cast<uint16_t*>(st_frame(&w, &h));  // drawn anew each time
 	const int wide = w / 320, tall = h / 200, width = (int)strlen(text) * 6 + 5, height = 13, left = (320 - width) / 2, top = 6;
@@ -551,7 +565,9 @@ void controls() {
 	} else if (++g_disagree >= 25) {  // programs also switch the mouse off for a moment
 		use_joystick(!g_joystick);
 	}
-	if ((changed & b & RM_BTN_L) && g_disks.size() > 1) {
+	const bool print = key_held(0x46), next = print && !g_print;
+	g_print = print;
+	if (((changed & b & RM_BTN_L) || next) && g_disks.size() > 1) {
 		next_disk();
 	}
 	if (g_joystick) {

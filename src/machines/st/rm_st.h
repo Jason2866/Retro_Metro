@@ -19,7 +19,8 @@
 //
 // The controller is the mouse at first: the D-pad moves it, A and B are its
 // buttons. R changes to the joystick in port 1 and back. X is Space, Y is
-// Return, Start is F1, Select is Escape. L puts the next disk into drive A. With Select held
+// Return, Start is F1, Select is Escape. L puts the next disk into drive A, and
+// so does Print Screen on a USB keyboard. With Select held
 // the buttons are the digits, as for the Spectrum: 1 2 3 4 around the D-pad from
 // the top, A 5, B 6, X 7, Y 8, L 9, R 0.
 

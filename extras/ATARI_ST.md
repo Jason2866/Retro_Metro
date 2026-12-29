@@ -16,7 +16,7 @@ What is special about Atari ST games on Retro_Metro, and what to try when one do
 | The game starts, but pictures, levels or texts are wrong, or it stops early | Choose the [TOS in the game's language](#tos-and-the-games-language) |
 | Only the desktop appears | Many disks don't start by themselves: [start the program](#starting-a-program-from-the-desktop) |
 | The D-pad does nothing, or moves a mouse pointer | Press **R** to change between [mouse and joystick](#controls) |
-| The game asks for another disk | Press **L** |
+| The game asks for another disk | Press **L** once, or **Print Screen** on a USB keyboard. Wait for a second, then go on in the game |
 | The picture stands still after a choice | The game may be loading. Dungeon Master takes about 85 seconds to enter the dungeon |
 | The picture is garbled, or the game says that it needs a color monitor (or a monochrome one) | Choose the other [monitor](#the-monitor) |
 | A white screen from the start | The chosen TOS is for another Atari, such as TOS 1.62 for the STE. Choose another one |
@@ -30,7 +30,7 @@ What is special about Atari ST games on Retro_Metro, and what to try when one do
 ```
 
 - **Several disks:** put all disks of a game in one `.zip` (up to six). They are used in the order of their names, so end the names in 1, 2, 3.
-- **Two drives:** the first disk is in drive A and the second one in drive B when the game starts. Games that know about a second drive then ask for fewer changes. **L** puts the next disk into drive A; if that one is in drive B, the two change places. With a single disk, drive B is empty.
+- **Two drives:** the first disk is in drive A and the second one in drive B when the game starts. Games that know about a second drive then ask for fewer changes. **L** or **Print Screen** puts the next disk into drive A, and its number appears at the top of the picture; if that one is in drive B, the two change places. With a single disk, drive B is empty.
 - **Not supported:** `.ipf`, `.scp`, `.hfe`, `.dim` and hard disk images.
 
 ## Copy protection
@@ -79,6 +79,8 @@ A game for the other monitor says so, shows a garbled picture, or stops. Change 
 
 ## Controls
 
+**L** and **R** are the shoulder buttons: L1 and R1 on a PlayStation controller, where A is Circle and B is Cross unless you change the button layout.
+
 The controller starts as the mouse. When a game switches the mouse off or asks for the joystick, it becomes the joystick by itself. **JOYSTICK** or **MOUSE** appears at the top of the picture for two seconds.
 
 Some games don't let Retro_Metro know. Press **R** then. After that your choice stays until the game is started again.
@@ -96,7 +98,7 @@ Some games don't let Retro_Metro know. Press **R** then. After that your choice 
 
 With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4, A 5, B 6, X 7, Y 8, L 9, R 0.
 
-**A USB keyboard** is the Atari's keyboard. **F11** does the same as R, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo. Set the layout in the menu under Controller settings > USB keyboard. A USB mouse doesn't work yet.
+**A USB keyboard** is the Atari's keyboard. **F11** does the same as R, **Print Screen** (Druck on a German keyboard) does the same as L, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo. Set the layout in the menu under Controller settings > USB keyboard. A USB mouse doesn't work yet.
 
 ## Starting a program from the desktop
 
