@@ -99,6 +99,7 @@ void st_cpu_done(void);            // its cycles are counted: nothing has elapse
 void st_cpu_cut(void);             // ends it after this instruction
 void st_cpu_irq(unsigned level);
 size_t st_cpu_context(void* data, bool load);  // data NULL: the size
+bool st_cpu_context_usable(const void* data);  // it may come from a damaged file
 
 // Hardware registers. The first two return false where nothing answers, which
 // is a bus error.

@@ -868,7 +868,10 @@ static int run_script(const char *script) {
         for (int k = 0; k < 3 * 256; k++) {
           const uint8_t mods[] = {0, 0x02, 0x40}, m = mods[k / 256];
           if (rm_keyboard_char((uint8_t)k, m, rm_settings_get("input.keyboard")) != c) continue;
-          g_script_keys = {m, {(uint8_t)k}};
+          // Apple's keyboards report these two the other way round (rm_keyboard_update)
+          const bool apple = rm_settings_get("input.keyboard") == 2;
+          const uint8_t u = (uint8_t)k;
+          g_script_keys = {m, {(uint8_t)(apple && u == 0x35 ? 0x64 : apple && u == 0x64 ? 0x35 : u)}};
           advance(120, 0);
           g_script_keys = {};
           advance(120, 0);

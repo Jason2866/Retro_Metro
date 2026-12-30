@@ -235,7 +235,7 @@ const char* load_disks(const char* path) {
 		return c ? c < 0 : a < b;  // the same name in several folders: in the order of those
 	});
 	rm_rom_t f;
-	if (names.size() < 2) {
+	if (names.empty()) {
 		const rm_rom_status_t st = rm_rom_load(path, sys, MAX_DISK, &f);
 		return st == RM_ROM_OK ? add_disk(&f) : rm_rom_status_str(st);
 	}
@@ -379,21 +379,29 @@ bool read_disks_file(FILE* f, bool apply) {
 	return fgetc(f) == EOF;
 }
 
-void load_disks_file() {
+// False: the card can't be read. The game must not start then: its next save
+// would replace the file by what little was read.
+bool load_disks_file() {
 	for (Disk& d : g_disks) d.crc = rm_crc32(0, d.disk.data, d.disk.size);  // now: it takes too long in a game
 	g_only_tmp = false;
 	// The .tmp is left if the power went off between the two steps of saving
 	for (const std::string& name : {g_disks_file, g_disks_file + ".tmp"}) {
 		FILE* f = g_disks_file.empty() ? nullptr : fopen(name.c_str(), "rb");
 		if (!f) continue;
-		const bool ok = read_disks_file(f, false) && read_disks_file(f, true);
+		const bool whole = read_disks_file(f, false), ok = whole && read_disks_file(f, true);
+		const bool unread = ferror(f) || (whole && !ok);
 		fclose(f);
+		if (unread) {
+			printf("st: couldn't read %s\n", name.c_str());
+			return false;
+		}
 		if (ok) {
 			if (name != g_disks_file) use_tmp();
-			return;
+			return true;
 		}
 		printf("st: %s is damaged\n", name.c_str());
 	}
+	return true;
 }
 
 // ---- The player's disks -----------------------------------------------------------------
@@ -751,7 +759,11 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 		return false;
 	}
 	g_disks_file = save ? save : "";
-	load_disks_file();
+	if (!load_disks_file()) {
+		snprintf(err, cap, "What was saved to this game's disks can't be read from the card");
+		stop();
+		return false;
+	}
 	hard_disk(hard);  // before the ST has run
 	own_disk(own > 0 && own < 10 ? own : 0);
 	st_insert(0, &g_disks[g_in = 0].disk);

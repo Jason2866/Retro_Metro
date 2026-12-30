@@ -310,14 +310,28 @@ void st_cpu_irq(unsigned level) {
 	CPU_INT_LEVEL = level << 8;
 }
 
+// g_fetched is kept in two fields that this core doesn't use. They hold other
+// values in older states, so this marks it.
+#define FETCHED_MARK 0x5afe0000u
+
+bool st_cpu_context_usable(const void* data) {
+	m68ki_cpu_core c;
+	memcpy(&c, data, sizeof(c));
+	return (c.s_flag == 0 || c.s_flag == SFLAG_SET) && c.m_flag == 0;  // the stack pointers' index
+}
+
 size_t st_cpu_context(void* data, bool load) {
 	if (data && load) {
 		const m68ki_cpu_core now = m68ki_cpu;
 		memcpy(&m68ki_cpu, data, sizeof(m68ki_cpu));
 		m68ki_cpu.cyc_instruction = now.cyc_instruction;  // the pointers are this run's
 		m68ki_cpu.cyc_exception = now.cyc_exception;
-		g_fetched.pc = 1;
+		const bool fetched = (CPU_PREF_DATA & 0xffff0000u) == FETCHED_MARK;
+		g_fetched.pc = fetched ? CPU_PREF_ADDR : 1;
+		g_fetched.opcode = (uint16_t)CPU_PREF_DATA;
 	} else if (data) {
+		CPU_PREF_ADDR = g_fetched.pc;
+		CPU_PREF_DATA = g_fetched.pc == 1 ? 0 : FETCHED_MARK | g_fetched.opcode;
 		memcpy(data, &m68ki_cpu, sizeof(m68ki_cpu));
 	}
 	return sizeof(m68ki_cpu);

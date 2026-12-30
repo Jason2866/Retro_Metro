@@ -1577,11 +1577,24 @@ void st_set_more(const st_more_t* m) {
 	if (g_more.head_b >= ST_DISK_TRACKS) g_more.head_b = 0;
 }
 
+static bool is_near(int64_t t) {
+	return t > g.now - ST_CLOCK && t < g.now + ST_CLOCK;
+}
+
 // Whether what a state file holds can be used as it is: everything that is an
-// index or a size. The file may be damaged.
+// index or a size, and the times that are caught up with step by step. The file
+// may be damaged.
 static bool state_is_usable(void) {
-	for (int i = 0; i < 4; i++)
-		if (g.timer[i].mode > 15) return false;
+	if (g.now < 0 || g.now >> 50) return false;
+	if (!is_near(g.line_start) || !is_near(g.video_line_start) || !is_near(g.psg_at)) return false;
+	for (int i = 0; i < 4; i++) {
+		const mfp_timer_t* t = &g.timer[i];
+		if (t->mode > 15) return false;
+		// One whose interrupt is off may be far behind: timer_catch_up() divides
+		if (timer_runs(t) && g.ier & (1u << TIMER_CHANNEL[i]) && (!is_near(t->at) || !is_near(t->next / UNITS))) return false;
+	}
+	// Sectors are read in pieces of 16 bytes. Before the first one, fdc_at is the last command's
+	if ((g.fdc_cmd & 0xe0) == 0x80 && g.fdc_step && g.fdc_at % 16) return false;
 	return g.head_track < ST_DISK_TRACKS && g.dma_fill < 16 && g.fdc_at >= 0 &&
 	       (!g.cmd_len || (g.cmd_len < g.cmd_need && g.cmd_need <= sizeof(g.cmd))) &&  //
 	       g.env_step >= 0 && g.env_step < 96 && g.res < 4 &&                           //
@@ -1598,7 +1611,7 @@ bool st_state(st_io_t io, void* ctx, bool load) {
 	if (!cpu) return false;
 	if (!load) st_cpu_context(cpu, false);
 	bool ok = io(ctx, cpu, n) && io(ctx, &g, sizeof(g)) && io(ctx, st_ram, st_ram_size);
-	if (ok && load) ok = state_is_usable();
+	if (ok && load) ok = state_is_usable() && st_cpu_context_usable(cpu);
 	if (ok && load) st_cpu_context(cpu, true);
 	free(cpu);
 	return ok;
