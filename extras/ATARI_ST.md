@@ -204,6 +204,18 @@ It is off by default, and you choose it for each game or program. All of them se
 
 The hard disk is one file, `Hard disk.img`, next to your own disks. It is a FAT16 disk image, which many computers can open. Make a copy of it now and then: it is a single file with everything in it.
 
+**From your computer,** `st_hard.py` puts files and folders on the hard disk. It needs only Python:
+
+```sh
+extras/tools/st_hard.py "Hard disk.img" NEBULUS               # a folder with everything in it
+extras/tools/st_hard.py "Hard disk.img" --to GAMES GAME.PRG   # a program into the folder GAMES
+extras/tools/st_hard.py "Hard disk.img"                       # what is on it
+```
+
+`st_hard_gui.py` does the same with a window: open the image, drop files and folders on it or on one of its folders, and click **Save**. It needs Qt, as `st_disk_gui.py` [does](#your-computers-files-on-a-disk).
+
+The image is `/retro_metro/saves/atarist/Hard disk.img` on the card. Leave the game before you change or replace it. Files that are on the hard disk already stay as they are, unless you say that they may be replaced.
+
 ## Saving
 
 - **What a game writes to its disks is kept,** such as high scores and saved games. The disk images on the card are never changed: the changes are in `/retro_metro/saves/atarist/<name of the game>.sav`. To have the original disks back, quit the game and delete that file. If **Load state on start** is on, switch it off or delete the `.auto` file with the same name as well: that state has the changed disks in it.
