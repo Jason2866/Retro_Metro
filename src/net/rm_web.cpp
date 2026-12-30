@@ -38,6 +38,7 @@ int g_server = -1;
 void (*g_log)(const char*) = nullptr;
 std::atomic<bool> g_roms_dirty{false};
 std::atomic<bool> g_paused{false};  // a game is running
+std::atomic<bool> g_busy{false};    // rm_web_poll() is at work, perhaps on the card
 const char PLAYING[] = "A game is running on the console. Quit it to use the web file manager.";
 std::atomic<uint32_t> g_roms_at{0};
 uint32_t g_retry_at = 0;
@@ -323,7 +324,7 @@ bool read_request(int sock, Request* r) {
 		int n = hal_net_read(sock, chunk, sizeof(chunk));
 		if (n < 0) return false;
 		if (n == 0) {
-			if (now_ms() - last > 5000) return false;
+			if (g_paused || now_ms() - last > 5000) return false;
 			sleep_ms(2);
 			continue;
 		}
@@ -561,7 +562,7 @@ void upload(int sock, const Request& r, const std::string& full) {
 			(unsigned long long)(us ? got * 1000000 / us / 1024 : 0), (unsigned long long)(net / 1000), reads, empty,
 			(unsigned long long)(idle / 1000), (unsigned long long)(card / 1000));
 	}
-	if (fclose(f) != 0) ok = false;
+	if (fclose(f) != 0 || g_paused) ok = false;
 	if (!ok) {
 		remove(part.c_str());
 		if (g_paused) return reply(sock, 503, PLAYING);
@@ -663,9 +664,16 @@ bool rm_web_roms_changed(uint32_t quiet_ms) {
 
 void rm_web_pause(bool paused) {
 	g_paused = paused;
+	// What has begun, such as deleting a file, ends before the game is loaded.
+	// All that takes long looks at g_paused, so this is short.
+	for (uint32_t since = now_ms(); paused && g_busy && now_ms() - since < 2000;) sleep_ms(2);
 }
 
 void rm_web_poll(bool on) {
+	struct Busy {
+		Busy() { g_busy = true; }
+		~Busy() { g_busy = false; }
+	} busy;  // before g_paused is looked at: rm_web_pause() sets that first
 	if (g_paused) {
 		if (g_server >= 0 && hal_net_unlisten(g_server)) g_server = -1;
 		return;
