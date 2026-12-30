@@ -412,8 +412,13 @@ bool load_disks_file() {
 	g_only_tmp = false;
 	// The .tmp is left if the power went off between the two steps of saving
 	for (const std::string& name : {g_disks_file, g_disks_file + ".tmp"}) {
-		FILE* f = g_disks_file.empty() ? nullptr : fopen(name.c_str(), "rb");
-		if (!f) continue;
+		if (g_disks_file.empty()) continue;
+		FILE* f = fopen(name.c_str(), "rb");
+		if (!f && errno == ENOENT) continue;
+		if (!f) {  // it may well be there
+			printf("st: couldn't open %s\n", name.c_str());
+			return false;
+		}
 		const bool whole = read_disks_file(f, false), ok = whole && read_disks_file(f, true);
 		const bool unread = ferror(f) || (whole && !ok);
 		fclose(f);
@@ -1257,6 +1262,8 @@ rm_machine_t g_machine = {
 	configure,
 	[]() -> const rm_video_format_t* {
 		st_frame_size(&g_format.w, &g_format.h);
+		g_format.dar_num = g_mono ? 0 : 4;  // that monitor has square pixels
+		g_format.dar_den = g_mono ? 0 : 3;
 		return &g_format;
 	},
 	start_file,

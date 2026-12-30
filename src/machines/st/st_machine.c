@@ -1599,7 +1599,7 @@ static bool is_near(int64_t t) {
 // may be damaged.
 static bool state_is_usable(void) {
 	if (g.now < 0 || g.now >> 50) return false;
-	if (!is_near(g.line_start) || !is_near(g.video_line_start) || !is_near(g.psg_at)) return false;
+	if (!is_near(g.line_start) || !is_near(g.psg_at)) return false;
 	for (int i = 0; i < 4; i++) {
 		const mfp_timer_t* t = &g.timer[i];
 		if (t->mode > 15) return false;
@@ -1625,6 +1625,8 @@ bool st_state(st_io_t io, void* ctx, bool load) {
 	if (!load) st_cpu_context(cpu, false);
 	bool ok = io(ctx, cpu, n) && io(ctx, &g, sizeof(g)) && io(ctx, st_ram, st_ram_size);
 	if (ok && load) ok = state_is_usable() && st_cpu_context_usable(cpu);
+	// Stands still with the monochrome monitor. Between frames it is the same time.
+	if (ok && load && !is_near(g.video_line_start)) g.video_line_start = g.line_start;
 	if (ok && load) st_cpu_context(cpu, true);
 	free(cpu);
 	return ok;

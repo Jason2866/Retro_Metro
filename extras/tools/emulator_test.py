@@ -207,13 +207,19 @@ def board(repo, port, out, steps):
 			self.todo, self.later = list(steps), []
 			self.ready_at, self.next_look, self.done = None, 0, False
 			self.held = 0  # the mouse's buttons
+			self.holds = {1: 0, 2: 0}  # clicks that hold each of them: they may overlap
+			self.drain_until = None
 
 		def keys(self, code):
 			keyboard.gadget.reports.append(bytes([0, 0, code, 0, 0, 0, 0, 0]))
 			keyboard.serve()
 
 		def mouse(self, dx=0, dy=0, press=0, release=0):
-			self.held = (self.held | press) & ~release
+			if press:
+				self.holds[press] += 1
+			if release:
+				self.holds[release] -= 1
+			self.held = sum(button for button, holds in self.holds.items() if holds)
 			while True:
 				x, y = max(-127, min(127, dx)), max(-127, min(127, dy))
 				keyboard.gadget.mouse.append(struct.pack("<Bbb", self.held, x, y))
@@ -255,6 +261,11 @@ def board(repo, port, out, steps):
 					(out / f"{args[0]}.png").write_bytes(png(*picture))
 				self.later.sort(key=lambda e: e[0])
 			if not self.todo and not self.later:
+				# The firmware fetches one report at a time. It may not want them at all.
+				if self.drain_until is None:
+					self.drain_until = now + 2
+				if (keyboard.gadget.mouse or keyboard.gadget.reports) and now < self.drain_until:
+					return
 				self.done = True
 				for d in devices:
 					d.finish()
