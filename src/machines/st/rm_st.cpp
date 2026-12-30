@@ -383,6 +383,7 @@ void configure(const char*) {
 	static const int SPEEDS[] = {1, 2, 4};
 	g_usb_speed = SPEEDS[rm_settings_get("input.mouse")];
 	if (!g_running) return;
+	g_select = g_escape = 0;  // Select opened the menu that was just closed: not Escape
 	const size_t want = (size_t)rm_settings_get(TOS_SETTING);
 	const bool mono = rm_settings_get(MONITOR_SETTING) != 0;
 	bool changed = false;
@@ -488,9 +489,10 @@ void hold_keyboard(uint8_t* want) {
 void press_keys(const uint8_t* want) {
 	for (int i = 0; i < 128; i++) {
 		const bool down = want[i >> 3] >> (i & 7) & 1, was = g_keys[i >> 3] >> (i & 7) & 1;
-		if (down != was) st_key((uint8_t)i, down);
+		// Without room it stays as it was, for the next frame: a key must not
+		// stay down because the ST didn't hear that it was let go.
+		if (down != was && st_key((uint8_t)i, down)) g_keys[i >> 3] ^= 1 << (i & 7);
 	}
-	memcpy(g_keys, want, sizeof(g_keys));
 }
 
 void use_joystick(bool on) {
@@ -748,6 +750,7 @@ bool state_load(const char* path) {
 	st_change_disk(1, disk_b());
 	st_set_more(&more);
 	monitor_is(more.mono);
+	g_select = g_escape = 0;
 	if (has_keys) memcpy(g_keys, keys, sizeof(g_keys));  // the ones let go since are released
 	g_joystick = stick & 1;
 	g_by_hand = stick >> 1 & 1;

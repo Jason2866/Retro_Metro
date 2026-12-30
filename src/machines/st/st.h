@@ -66,7 +66,7 @@ uint32_t st_audio(int16_t* out, uint32_t cap);
 void st_joystick(uint8_t bits);  // the one in port 1, which games use
 bool st_wants_joystick(void);    // the program has switched the mouse off, or asks for the joystick
 bool st_mouse(int dx, int dy, bool left, bool right);  // -127 to 127; false: no room now, try again
-void st_key(uint8_t scancode, bool down);
+bool st_key(uint8_t scancode, bool down);  // false: no room for it now, try again
 
 typedef bool (*st_io_t)(void* ctx, void* data, size_t n);  // reads or writes n bytes
 bool st_state(st_io_t io, void* ctx, bool load);

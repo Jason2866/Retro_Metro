@@ -110,6 +110,8 @@ Some games don't let Retro_Metro know. Press **R** then. After that your choice 
 
 With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4, A 5, B 6, X 7, Y 8, L 9, R 0.
 
+The buttons can be changed in the in-game menu under **Buttons**.
+
 **A USB keyboard** is the Atari's keyboard. **F11** does the same as R, **Print Screen** (Druck on a German keyboard) does the same as L, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo. Set the layout in the menu under Controller settings > USB keyboard.
 
 **A USB mouse** is the Atari's mouse, also while the controller is the joystick. It can share a wireless receiver with a keyboard. If the pointer is too fast or too slow, change **USB mouse speed** in the in-game menu. The mouse does nothing in the menus and in other systems' games.

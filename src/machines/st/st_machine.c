@@ -460,8 +460,10 @@ static void from_st(uint8_t b) {
 	keyboard_command();
 }
 
-void st_key(uint8_t scancode, bool down) {
+bool st_key(uint8_t scancode, bool down) {
+	if (!out_room(1)) return false;
 	to_st((uint8_t)(scancode | (down ? 0 : 0x80)));
+	return true;
 }
 
 // A reset of the keyboard doesn't change it, though it switches the mouse on:
@@ -685,7 +687,7 @@ static void fdc_due(void) {
 				g.fdc_next = g.now + (sectors_turn(t) ? wait + 50 * 32 * MS / 1000 + piece_time(s) : FAST_SECTOR);
 				return;
 			}
-			if (g.fdc_found >= t->count) return fdc_give_up();
+			if (g.fdc_found < 0 || g.fdc_found >= t->count) return fdc_give_up();
 			const st_sector_t* s = &t->sector[g.fdc_found];
 			// Another one if the program has changed the side meanwhile
 			if (!s->data || g.fdc_at >= st_sector_size(s)) return fdc_give_up();
@@ -718,7 +720,7 @@ static void fdc_due(void) {
 				g.fdc_next = g.now + (turns() ? wait + 10 * 32 * MS / 1000 : 2000);
 				return;
 			}
-			if (g.fdc_found >= t->count) return fdc_give_up();
+			if (g.fdc_found < 0 || g.fdc_found >= t->count) return fdc_give_up();
 			dma_to_ram(t->sector[g.fdc_found].id, 6);
 			g.fdc_sector = t->sector[g.fdc_found].id[0];
 			return fdc_finish(0);
@@ -1570,12 +1572,28 @@ void st_set_more(const st_more_t* m) {
 	if (g_more.head_b >= ST_DISK_TRACKS) g_more.head_b = 0;
 }
 
+// Whether what a state file holds can be used as it is: everything that is an
+// index or a size. The file may be damaged.
+static bool state_is_usable(void) {
+	for (int i = 0; i < 4; i++)
+		if (g.timer[i].mode > 15) return false;
+	return g.head_track < ST_DISK_TRACKS && g.dma_fill < 16 && g.fdc_at >= 0 &&
+	       (!g.cmd_len || (g.cmd_len < g.cmd_need && g.cmd_need <= sizeof(g.cmd))) &&  //
+	       g.env_step >= 0 && g.env_step < 96 && g.res < 4 &&                           //
+	       g.video_line >= 0 && g.video_line < ST_LINES &&                              //
+	       g.video_cycle >= 0 && g.video_cycle <= ST_LINE_CYCLES &&                     //
+	       g.video_from >= -1 && g.video_from <= ST_LINE_CYCLES &&                      //
+	       g.video_to >= -1 && g.video_to <= ST_LINE_CYCLES &&                          //
+	       g.video_drawn >= LEFT && g.video_drawn <= RIGHT;
+}
+
 bool st_state(st_io_t io, void* ctx, bool load) {
 	const size_t n = st_cpu_context(NULL, false);
 	void* cpu = malloc(n);
 	if (!cpu) return false;
 	if (!load) st_cpu_context(cpu, false);
 	bool ok = io(ctx, cpu, n) && io(ctx, &g, sizeof(g)) && io(ctx, st_ram, st_ram_size);
+	if (ok && load) ok = state_is_usable();
 	if (ok && load) st_cpu_context(cpu, true);
 	free(cpu);
 	return ok;
