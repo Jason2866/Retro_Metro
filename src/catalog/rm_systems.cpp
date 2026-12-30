@@ -110,6 +110,11 @@ bool rm_is_own_program(const char* path) {
 	return strstr(path, "/" RM_PROGRAMS_FOLDER "/") != nullptr;
 }
 
+bool rm_tos_for_ste(const uint8_t h[RM_TOS_HEADER]) {
+	const int version = h[2] << 8 | h[3];
+	return !memcmp(h + 0x2c, "ETOS", 4) || version == 0x106 || version == 0x162 || h[2] == 2;
+}
+
 bool rm_read_tos_header(const char* path, uint8_t h[RM_TOS_HEADER]) {
 	struct stat st;
 	if (stat(path, &st) || st.st_size < 0x20000 || st.st_size > 0x100000) return false;

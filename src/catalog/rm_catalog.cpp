@@ -322,28 +322,46 @@ struct Build {
 		}
 	}
 
-	// The ST's desktop without a disk, once for each monitor, if there is a TOS.
+	// The ST's desktop without a disk, once for each monitor, if there is a TOS,
+	// and the STE's if there is one for it.
 	void add_desktops(const std::string& bios) {
-		bool have = false;
+		bool have = false, have_ste = false;
 		uint8_t header[RM_TOS_HEADER];
 		if (DIR* d = opendir(bios.c_str())) {
-			while (const dirent* de = have ? nullptr : readdir(d))
-				have = de->d_name[0] != '.' && rm_read_tos_header((bios + "/" + de->d_name).c_str(), header);
+			while (const dirent* de = have_ste ? nullptr : readdir(d)) {
+				if (de->d_name[0] == '.' || !rm_read_tos_header((bios + "/" + de->d_name).c_str(), header)) continue;
+				have = true;
+				have_ste = rm_tos_for_ste(header);
+			}
 			closedir(d);
 		}
 		if (!have) return;
-		for (bool mono : {false, true}) {
-			const char* file = mono ? RM_ST_MONO : RM_ST_COLOR;
+		static const struct {
+			const char *file, *desc, *release;
+		} DESKTOPS[] = {
+			{RM_ST_COLOR,
+		     "The Atari ST as a computer, with the color monitor. Use a USB mouse and keyboard. Your own disks and the "
+		     "hard disk are in the in-game menu.",
+		     "19850601T000000"},
+			{RM_ST_MONO,
+		     "The Atari ST as a computer, with the monochrome monitor: 640x400, for work. Use a USB mouse and "
+		     "keyboard. Your own disks and the hard disk are in the in-game menu.",
+		     "19850601T000000"},
+			{RM_ST_STE,
+		     "The Atari STE as a computer, with 4096 colors, sampled sound and the blitter. Use a USB mouse and "
+		     "keyboard. Your own disks, the hard disk and the monitor are in the in-game menu.",
+		     "19890101T000000"},
+		};
+		for (const auto& desktop : DESKTOPS) {
+			const char* file = desktop.file;
+			if (!have_ste && !strcmp(file, RM_ST_STE)) continue;
 			add(file, file, RM_ENTRY_NONE, false);
 			rm_entry_t& en = e.back();
 			en.builtin = 1;
-			en.desc = mono ? "The Atari ST as a computer, with the monochrome monitor: 640x400, for work. Use a USB "
-			                 "mouse and keyboard. Your own disks and the hard disk are in the in-game menu."
-			               : "The Atari ST as a computer, with the color monitor. Use a USB mouse and keyboard. Your "
-			                 "own disks and the hard disk are in the in-game menu.";
+			en.desc = desktop.desc;
 			en.developer = en.publisher = "Atari";
 			en.genre = "Computer";
-			en.release = "19850601T000000";
+			en.release = desktop.release;
 		}
 	}
 

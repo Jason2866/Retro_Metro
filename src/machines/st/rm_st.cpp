@@ -588,7 +588,7 @@ bool identify(const std::string& path, Tos* t) {
 	         country < sizeof(COUNTRIES) / sizeof(COUNTRIES[0]) ? COUNTRIES[country] : "international", other);
 	t->name = name;
 	// 2.06 tests the memory for more than a minute, unless a key is pressed
-	t->ste = emutos ? 4 : version == 0x162 ? 1 : version >= 0x200 && version < 0x300 ? 2 : version == 0x106 ? 3 : 0;
+	t->ste = !rm_tos_for_ste(h) ? 0 : emutos ? 4 : version == 0x162 ? 1 : version == 0x106 ? 3 : 2;
 	t->st = !*other;
 	t->rank = *other ? 900 : emutos ? 600 : version == 0x104 ? 0 : version == 0x102 ? 100 : version < 0x200 ? 200 : 300;
 	t->rank += country == 3 ? 0 : country == 0 ? 1 : 2 + (int)country;  // UK, US, the others
@@ -804,7 +804,15 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 	// The computer by itself has the hard disk at once, if the player has one
 	if (rm_is_basic(path) && save && stat(g_choice_file.c_str(), &there)) hard = !stat(hard_path(save).c_str(), &there);
 	g_tos = read_choices(&own, &hard);
-	if (rm_is_basic(path)) monitor_is(!strcmp(path + p.rfind('/') + 1, RM_ST_MONO));
+	if (rm_is_basic(path)) {
+		const char* const entry = path + p.rfind('/') + 1;
+		if (strcmp(entry, RM_ST_STE)) {
+			monitor_is(!strcmp(entry, RM_ST_MONO));
+		} else {
+			model_is(true);
+			if (!g_toses.empty()) g_tos = tos_for(true);
+		}
+	}
 	if (!read_tos(g_tos, &tos)) read_tos(g_tos = 0, &tos);
 	if (!tos.data) {
 		snprintf(err, cap, "Needs the Atari's TOS on the card, in /bios: TOS 1.04 UK, or EmuTOS (etos192uk.img)");

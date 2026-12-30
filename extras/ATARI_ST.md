@@ -153,11 +153,11 @@ Disks such as Oxyd and GFA BASIC don't start by themselves:
 
 ## The ST as a computer
 
-If there is a TOS in `/bios`, the list of games also has **Atari ST Color** and **Atari ST Monochrome**. They start the ST with that monitor and no program, up to the desktop.
+If there is a TOS in `/bios`, the list of games also has **Atari ST Color** and **Atari ST Monochrome**. They start the ST with that monitor and no program, up to the desktop. With a TOS for the STE, best 1.62, there is **Atari STE** as well.
 
-- Drive A has an empty disk. What you write to it is kept, separately for each of the two.
+- Drive A has an empty disk. What you write to it is kept, separately for each of them.
 - If you already have the [hard disk](#a-hard-disk), it is switched on from the start. Otherwise switch it on in the in-game menu.
-- TOS version, drive B and the hard disk are remembered for each of the two. The monitor is always the one in the name.
+- TOS version, drive B and the hard disk are remembered for each of them. The monitor is always the one in the name. The STE starts with the color monitor, and there your choice of the monitor is remembered.
 
 ## Writing your own programs
 
