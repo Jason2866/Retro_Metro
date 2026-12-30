@@ -42,7 +42,7 @@ Many original games are copy protected. There are two kinds:
 
 - `.stx` images (Pasti) keep the protection. Use them for original disks.
 - `.st` and `.msa` images only have the plain data. A protected game can't work from them, however good the image is.
-- Retro_Metro reproduces the timing of protected tracks, so these games load as slowly as on an Atari. Not every protection has been tried.
+- Retro_Metro reproduces the timing of protected tracks, so these games load as slowly as on an Atari. A disk with fuzzy sectors is read at an Atari's speed as a whole, because Speedball 2 crashes when it loads faster. Not every protection has been tried.
 
 **In the manual.** The game asks for a word, a number or a symbol from its manual or code wheel, often only after the title. This is no fault of the emulator: you need the manual that came with the game. Carrier Command and Monkey Island do this. The answer is typed on a USB keyboard.
 
@@ -108,7 +108,7 @@ The setting is for all Atari ST games, in color and in monochrome. If you use bo
 
 The controller starts as the mouse. When a game switches the mouse off or asks for the joystick, it becomes the joystick by itself. **JOYSTICK** or **MOUSE** appears at the top of the picture for two seconds.
 
-Some games don't let Retro_Metro know. Press **R** then. After that your choice stays until the game is started again.
+Some games don't let Retro_Metro know. Press **R** then. As on an Atari, the fire button is the right mouse button (B) while a game has the mouse on: Speedball 2's title waits for that. After that your choice stays until the game is started again.
 
 | Button | As the mouse | As the joystick |
 |---|---|---|

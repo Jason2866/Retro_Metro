@@ -127,6 +127,7 @@ static uint16_t* g_frame;
 static uint16_t* g_mono_frame;  // st_frame_1bit()
 static uint16_t g_w = 320;
 static bool g_draw;
+static bool g_joy_button;  // the joystick's fire button is the right mouse button now
 static int g_first_line = FIRST_LINE;  // of the monitor's, at the top of the picture
 static int16_t g_audio[2048];
 static uint32_t g_audio_n;
@@ -212,6 +213,10 @@ static bool timer_runs(const mfp_timer_t* t) {
 static void timer_next(mfp_timer_t* t, int64_t next) {
 	t->next = next;
 	t->at = (next + UNITS - 1) / UNITS;
+	// The CPU sees the MFP's interrupt 4 cycles later. Substation's menu opens the
+	// top border from timer A and misses its line without that. Only for the STE,
+	// as in st_int_ack().
+	if (g_ste.on) t->at += 4;
 }
 
 // A timer whose interrupt is off (as TOS leaves timer D, the serial port's
@@ -517,6 +522,10 @@ bool st_wants_joystick(void) {
 }
 
 void st_joystick(uint8_t bits) {
+	// The fire button and the right mouse button are the same line. With the
+	// mouse on it is the mouse's: Speedball 2's title waits for that.
+	g_joy_button = g.mouse_on && (bits & ST_JOY_FIRE);
+	if (g_joy_button) bits &= (uint8_t)~ST_JOY_FIRE;
 	g.joy = bits;
 	if (!g.joy_events || g.paused || bits == g.joy_sent || !out_room(8)) return;
 	g.joy_sent = bits;
@@ -525,6 +534,7 @@ void st_joystick(uint8_t bits) {
 }
 
 bool st_mouse(int dx, int dy, bool left, bool right) {
+	right |= g_joy_button;
 	const uint8_t buttons = (uint8_t)((left ? 2 : 0) | (right ? 1 : 0));
 	const uint8_t changed = buttons ^ g.mouse_buttons;
 	if (!g.mouse_on || g.paused || (!dx && !dy && !changed)) return true;
@@ -537,13 +547,12 @@ bool st_mouse(int dx, int dy, bool left, bool right) {
 		if (changed & 1) g.mouse_clicks |= right ? 1 : 2;
 		if (changed & 2) g.mouse_clicks |= left ? 4 : 8;
 	}
-	if (g.mouse_action & 4) {  // the buttons are keys
+	if (g.mouse_action & 4) {  // the buttons are keys too; No Second Prize reads the packet
 		if (changed & 2) st_key(0x74, left);
 		if (changed & 1) st_key(0x75, right);
-		if (!dx && !dy) return true;
 	}
 	if (g.mouse_absolute) return true;
-	to_st((uint8_t)(0xf8 | (g.mouse_action & 4 ? 0 : buttons)));
+	to_st((uint8_t)(0xf8 | buttons));
 	to_st((uint8_t)(int8_t)dx);
 	to_st((uint8_t)(int8_t)(g.mouse_y_up ? -dy : dy));
 	return true;
@@ -589,6 +598,14 @@ static bool turns(void) {
 // tracks without anything special are read at once.
 static bool sectors_turn(const st_track_t* t) {
 	return turns() && !t->usual;
+}
+
+// Cycles for a sector that doesn't wait for the disk to turn. Disks with fuzzy
+// sectors take as long as an Atari needs for one after the other, a tenth of a
+// turn each: Speedball 2 decrypts itself while it loads, four bytes in each
+// picture, and crashes when the disk is done first.
+static int sector_time(void) {
+	return turns() && g_disk[drive()]->fuzzy ? TURN / 10 : FAST_SECTOR;
 }
 
 static void fdc_irq(bool on) {
@@ -728,7 +745,7 @@ static void fdc_due(void) {
 				g.fdc_step = 1;
 				g.fdc_at = 0;
 				// The header and the gap after it, at 32 us a byte
-				g.fdc_next = g.now + (sectors_turn(t) ? wait + 50 * 32 * MS / 1000 + piece_time(s) : FAST_SECTOR);
+				g.fdc_next = g.now + (sectors_turn(t) ? wait + 50 * 32 * MS / 1000 + piece_time(s) : sector_time());
 				return;
 			}
 			if (g.fdc_found < 0 || g.fdc_found >= t->count) return fdc_give_up();
@@ -794,7 +811,12 @@ static void fdc_due(void) {
 static void fdc_command(uint8_t c) {
 	fdc_irq(false);
 	if ((c & 0xf0) == 0xd0) {  // stop
-		if (g.fdc_next == NEVER) g.fdc_type1 = true;
+		if (g.fdc_next == NEVER) {
+			// Nothing to stop: the last command's errors are forgotten too. No Second
+			// Prize reads its scores past the track's end and counts on it.
+			g.fdc_type1 = true;
+			g.fdc_status = 0;
+		}
 		g.fdc_next = NEVER;
 		g.fdc_status &= 0xfe;
 		g.motor_off = now() + 2 * (int64_t)ST_CLOCK;

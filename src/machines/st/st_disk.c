@@ -115,6 +115,7 @@ static bool open_stx(st_disk_t* d) {
 				if (e[14] & 0x80) {
 					if (size > data - mask) continue;
 					s->fuzzy = mask;
+					d->fuzzy = true;
 					mask += size;
 				}
 			}
@@ -141,7 +142,7 @@ static bool is_usual(const st_track_t* t, int number) {
 
 bool st_disk_open(st_disk_t* d) {
 	d->sectors = NULL;
-	d->written = d->changed = false;
+	d->written = d->changed = d->fuzzy = false;
 	d->parts = calloc(d->size / ST_DISK_PART / 8 + 1, 1);
 	if (!d->parts) return false;
 	d->track = calloc(ST_DISK_TRACKS * 2 + 2 * 128, sizeof(st_track_t));  // a damaged file can name track 127

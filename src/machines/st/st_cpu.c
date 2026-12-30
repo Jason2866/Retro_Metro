@@ -243,7 +243,7 @@ static void m68ki_build_opcode_table(void) {
 
 // Musashi has the 68010's bus error only. The 68000's frame is shorter, and the
 // instruction isn't undone. TOS finds out what hardware there is this way.
-static SLOW void access_error(unsigned address, bool write, unsigned vector) {
+static SLOW void access_error(unsigned address, bool write, unsigned vector, unsigned function) {
 	if (CPU_RUN_MODE == RUN_MODE_BERR_AERR_RESET_WSF) {  // while writing the frame: the CPU stops
 		CPU_STOPPED = STOP_LEVEL_HALT;
 		SET_CYCLES(0);
@@ -252,7 +252,7 @@ static SLOW void access_error(unsigned address, bool write, unsigned vector) {
 	CPU_RUN_MODE = RUN_MODE_BERR_AERR_RESET_WSF;
 	m68ki_aerr_address = address;
 	m68ki_aerr_write_mode = write ? MODE_WRITE : MODE_READ;
-	m68ki_aerr_fc = FLAG_S | FUNCTION_CODE_USER_DATA;
+	m68ki_aerr_fc = FLAG_S | function;
 	const uint sr = m68ki_init_exception();
 	m68ki_stack_frame_buserr(sr);
 	m68ki_jump_vector(vector);
@@ -262,12 +262,21 @@ static SLOW void access_error(unsigned address, bool write, unsigned vector) {
 }
 
 static SLOW void bus_error(unsigned address, bool write) {
-	access_error(address, write, EXCEPTION_BUS_ERROR);
+	access_error(address, write, EXCEPTION_BUS_ERROR, FUNCTION_CODE_USER_DATA);
 }
 
 // Words are at even addresses only. Some copy protections do it on purpose.
 static SLOW void address_error(unsigned address, bool write) {
-	access_error(address, write, EXCEPTION_ADDRESS_ERROR);
+	access_error(address, write, EXCEPTION_ADDRESS_ERROR, FUNCTION_CODE_USER_DATA);
+}
+
+// A jump to an odd address. The 68000 fetches from there while it still executes
+// the jump, so the error is the jump's: it comes before a trace exception and has
+// the jump's place. Rob Northen's protection jumps there while it traces itself.
+static SLOW void odd_jump(void) {
+	const unsigned to = REG_PC;
+	REG_PC = REG_PPC + 2;
+	access_error(to, false, EXCEPTION_ADDRESS_ERROR, FUNCTION_CODE_USER_PROGRAM);
 }
 
 static inline unsigned next_pc(void) {
@@ -323,9 +332,10 @@ static inline void execute(unsigned opcode) {
 
 static inline void step(void) {
 	const unsigned pc = REG_PC, a = ADDRESS_68K(pc);
+	if (__builtin_expect(a & 1, 0)) odd_jump();
 	REG_PPC = pc;
 	REG_PC = pc + 2;
-	execute(__builtin_expect(a < st_ram_size && !(a & 1), 1) ? st_ram[a >> 1] : m68k_read_memory_16(a));
+	execute(__builtin_expect(a < st_ram_size, 1) ? st_ram[a >> 1] : m68k_read_memory_16(a));
 }
 
 // An exception after every instruction, for debuggers, and for copy protections
@@ -333,6 +343,7 @@ static inline void step(void) {
 static SLOW void step_traced(void) {
 	m68ki_tracing = FLAG_T1;
 	step();
+	if (REG_PC & 1) odd_jump();
 	m68ki_exception_if_trace();  // not after one that raised an exception itself
 	m68ki_tracing = 0;
 }
@@ -368,7 +379,10 @@ int st_cpu_run(int cycles) {
 	m68ki_initial_cycles = cycles;
 	// A bus error comes back here
 	(void)SET_JUMP(m68ki_bus_error_jmp_buf);
-	if (GET_CYCLES() > 0) m68ki_check_interrupts();
+	if (GET_CYCLES() > 0) {
+		if (REG_PC & 1) odd_jump();
+		m68ki_check_interrupts();
+	}
 	g_idle.left = GET_CYCLES();
 	if (CPU_STOPPED) {
 		if (GET_CYCLES() > 0) SET_CYCLES(0);

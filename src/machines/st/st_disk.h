@@ -44,6 +44,7 @@ typedef struct {
 	uint8_t* data;  // the file, kept by the caller while the disk is in use
 	size_t size;
 	uint16_t spt, sides;  // of a plain image; spt 0: .stx
+	bool fuzzy;  // it has sectors that read differently each time
 	bool written;
 	bool changed;  // the ST has written to it since the caller last cleared this
 	uint8_t* parts;  // the parts of ST_DISK_PART bytes of the file that differ from the original: a bit each
