@@ -69,7 +69,7 @@ The choice is kept for this game only. Other games keep theirs.
 | 2.06 | works on the ST and the STE, but tests the memory for over a minute at the start. A key on a USB keyboard skips the test |
 | EmuTOS | free. Use the 192 KB images, such as `etos192uk.img` or `etos192de.img` |
 | 1.62 | "STE only" in the menu. Recommended for the [STE](#st-or-ste) |
-| 1.06 | "STE only" in the menu, not tried |
+| 1.06 | "STE only" in the menu. The German one starts to the desktop. The file has to have 256 KB: with one of 192 KB, which lacks the end, the STE doesn't get there |
 
 ## ST or STE
 

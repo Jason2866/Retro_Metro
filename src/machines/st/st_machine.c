@@ -1698,6 +1698,16 @@ void st_reset(void) {
 	st_cpu_run(0);
 }
 
+// TOS 1.06 and 1.62 give a hard disk at the DMA port 10 s from the start to run
+// up. There is none, drive C works without it, so they need not wait.
+static void shorten_wait(uint16_t* rom, size_t words) {
+	static const uint16_t WAIT[] = {0x223c, 0, 2000, 0x92b9, 0, 0x04ba};  // move.l #2000,d1; sub.l $4ba,d1
+	const size_t n = sizeof(WAIT) / sizeof(WAIT[0]);
+	if (rom[1] != 0x0106 && rom[1] != 0x0162) return;
+	for (size_t i = 0; i + n <= words; i++)
+		if (!memcmp(rom + i, WAIT, sizeof(WAIT))) rom[i + 2] = 10;  // in 1/200 s: the least that TOS waits
+}
+
 static bool set_tos(const uint8_t* tos, size_t size) {
 	if (size < 0x20000 || size > 0x100000) return false;
 	const uint32_t base = (uint32_t)tos[8] << 24 | tos[9] << 16 | tos[10] << 8 | tos[11];
@@ -1707,6 +1717,7 @@ static bool set_tos(const uint8_t* tos, size_t size) {
 	uint16_t* rom = malloc(size);
 	if (!rom) return false;
 	for (size_t i = 0; i < size; i += 2) rom[i >> 1] = (uint16_t)(tos[i] << 8 | tos[i + 1]);
+	shorten_wait(rom, size >> 1);
 	free(st_rom);
 	st_rom = rom;
 	st_rom_base = base;
