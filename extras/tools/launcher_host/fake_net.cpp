@@ -132,6 +132,11 @@ int hal_net_listen(uint16_t port) {
   return fd;
 }
 
+bool hal_net_unlisten(int server) {
+  close(server);
+  return true;
+}
+
 int hal_net_accept(int server) {
   int c = accept(server, nullptr, nullptr);
   if (c < 0) return -1;

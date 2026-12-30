@@ -38,6 +38,11 @@ void rm_web_begin(const char* root, bool (*card_space)(uint64_t* total, uint64_t
 // nothing is waiting; a transfer takes as long as it takes.
 void rm_web_poll(bool on);
 
+// A game is running: the server is off, and a transfer under way is broken off
+// (the card, the network and core 0 are the game's). Waits until it is, for 2 s at
+// most. Any thread but rm_web_poll()'s.
+void rm_web_pause(bool paused);
+
 // Where it reports each transfer (size, time, where the time went), or NULL.
 void rm_web_set_log(void (*log)(const char* line));
 

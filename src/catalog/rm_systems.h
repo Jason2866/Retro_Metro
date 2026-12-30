@@ -50,7 +50,7 @@ const char* rm_arcade_title(const char* filename);
 
 // ---- The Spectrum and the Atari ST as computers ----
 // Entries of the catalog that are no files: "48K BASIC.basic" and "128K
-// BASIC.basic", or the two of the ST below, start the machine with nothing
+// BASIC.basic", or the ones of the ST below, start the machine with nothing
 // loaded. What the player writes on the Spectrum is kept as a snapshot in this
 // folder of the system's folder.
 #define RM_BASIC_EXT ".basic"
@@ -61,9 +61,11 @@ bool rm_is_own_program(const char* path);  // a file in RM_PROGRAMS_FOLDER
 const char* const* rm_spectrum_rom_names(bool is128);
 #define RM_ST_COLOR "Atari ST Color" RM_BASIC_EXT
 #define RM_ST_MONO "Atari ST Monochrome" RM_BASIC_EXT
+#define RM_ST_STE "Atari STE" RM_BASIC_EXT
 #define RM_TOS_HEADER 0x30
 // Reads a file's first bytes. False: it isn't an Atari's TOS.
 bool rm_read_tos_header(const char* path, uint8_t h[RM_TOS_HEADER]);
+bool rm_tos_for_ste(const uint8_t h[RM_TOS_HEADER]);  // whether an STE starts with it
 
 #ifdef __cplusplus
 }

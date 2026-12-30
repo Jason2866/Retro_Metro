@@ -413,6 +413,13 @@ int hal_net_listen(uint16_t port) {
 	return -1;
 }
 
+bool hal_net_unlisten(int server) {
+	if (server < 0 || server >= MAX_SERVERS || s_servers[server] < 0) return true;
+	lwip_close(s_servers[server]);
+	s_servers[server] = -1;
+	return true;
+}
+
 int hal_net_accept(int server) {
 	if (!s_ok || server < 0 || server >= MAX_SERVERS || s_servers[server] < 0) return -1;
 	int cfd = lwip_accept(s_servers[server], nullptr, nullptr);

@@ -311,10 +311,12 @@ const std::vector<Menu>& menu_templates() {
 			{MI::SYSSET, "", "Palette", "game.gb_palette", 0, nullptr},
 			{MI::SYSSET, "", "Screen rotation", "game.arcade_rotation", 0, nullptr},
 			{MI::SET, "", "Faster, 1 frame delay", "game.snes_late", 0, nullptr},
+			{MI::SET, "", "Computer (restarts the ST)", "game.st_model", 0, nullptr},
 			{MI::SUB, "", "TOS version", "game.st_tos", M_TOS, nullptr},
 			{MI::SET, "", "Drive B", "game.st_drive_b", 0, nullptr},
 			{MI::SET, "", "Hard disk C (restarts the ST)", "game.st_hard_disk", 0, nullptr},
 			{MI::SET, "", "Monitor (restarts the ST)", "game.st_monitor", 0, nullptr},
+			{MI::SET, "", "Controller", "game.st_controller", 0, nullptr},
 			{MI::SET, "", IN_GAME_KEYBOARD, "input.keyboard", 0, nullptr},
 			{MI::SET, "", "USB mouse speed", "input.mouse", 0, nullptr},
 			{MI::SUB, "", "Buttons", "this", M_REMAP, nullptr},
@@ -519,8 +521,10 @@ bool row_applies(const MenuItem& it) {
 		char v[96];
 		return ui && ui->platform.info && ui->platform.info("bt.status", v, sizeof(v), ui->platform.ctx);
 	}
-	if (!strcmp(it.id, "game.st_tos") || !strcmp(it.id, "game.st_monitor") || !strcmp(it.id, "game.st_drive_b") ||
-	    !strcmp(it.id, "game.st_hard_disk") || !strcmp(it.id, "input.mouse"))
+	if (!strcmp(it.id, "game.st_tos") || !strcmp(it.id, "game.st_model") ||
+	    !strcmp(it.id, "game.st_monitor") || !strcmp(it.id, "game.st_drive_b") ||
+	    !strcmp(it.id, "game.st_hard_disk") || !strcmp(it.id, "game.st_controller") ||
+	    !strcmp(it.id, "input.mouse"))
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "atarist");
 	if (!strcmp(it.label, IN_GAME_KEYBOARD))  // the controller settings have the same one for all systems
 		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") || !strcmp(game_sys()->info->id, "zxspectrum"));

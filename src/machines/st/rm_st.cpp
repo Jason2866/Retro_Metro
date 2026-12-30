@@ -6,12 +6,14 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -25,16 +27,20 @@
 #include "machines/st/st_hard.h"
 #include "rom/rm_rom_loader.h"
 #include "settings/rm_settings.h"
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 
 namespace {
 
-const char TOS_SETTING[] = "game.st_tos", MONITOR_SETTING[] = "game.st_monitor", DRIVE_B_SETTING[] = "game.st_drive_b",
-           HARD_SETTING[] = "game.st_hard_disk";
+const char TOS_SETTING[] = "game.st_tos", MODEL_SETTING[] = "game.st_model", MONITOR_SETTING[] = "game.st_monitor", DRIVE_B_SETTING[] = "game.st_drive_b",
+           HARD_SETTING[] = "game.st_hard_disk", CONTROLLER_SETTING[] = "game.st_controller";
 const size_t MAX_DISK = 4 * 1024 * 1024;
 const size_t MAX_DISKS = 6;
 const uint32_t RAM = 2048 * 1024;  // Oxyd is content with 2 MB, but not with 1
 
 bool g_running, g_joystick, g_draw = true;
+bool g_pinball;        // the controller is keys that pinball games use: "game.st_controller"
 bool g_by_hand;        // the player has chosen: no more switching by itself
 uint8_t g_disagree;    // frames that the program has wanted the other one
 int g_notice;          // frames that the notice stays on the screen
@@ -72,11 +78,14 @@ uint8_t g_select, g_escape;   // Select: 1 held, 2 used for a digit; frames that
 struct Tos {
 	std::string file, name;  // "tos104uk.img", "TOS 1.04 UK"
 	int rank;
+	bool st;  // whether it runs on an ST
+	int ste;  // and on an STE: 0 no, else the lower, the better
 };
 std::vector<Tos> g_toses;
 std::vector<const char*> g_tos_names;  // for the menu: "game.st_tos"
 size_t g_tos;                          // the one that runs
 bool g_mono;                           // the monitor: "game.st_monitor"
+bool g_is_ste;                         // the computer: "game.st_model"
 std::string g_disks_file;              // what is written to the disks ("" if nowhere)
 bool g_only_tmp;                       // all that is left of it is the .tmp
 std::string g_bios, g_choice_file;     // the folder; where the game's choice is kept ("" if nowhere)
@@ -583,6 +592,9 @@ bool identify(const std::string& path, Tos* t) {
 	snprintf(name + n, sizeof(name) - n, " %s%s",
 	         country < sizeof(COUNTRIES) / sizeof(COUNTRIES[0]) ? COUNTRIES[country] : "international", other);
 	t->name = name;
+	// 2.06 tests the memory for more than a minute, unless a key is pressed
+	t->ste = !rm_tos_for_ste(h) ? 0 : emutos ? 4 : version == 0x162 ? 1 : version == 0x106 ? 3 : 2;
+	t->st = !*other;
 	t->rank = *other ? 900 : emutos ? 600 : version == 0x104 ? 0 : version == 0x102 ? 100 : version < 0x200 ? 200 : 300;
 	t->rank += country == 3 ? 0 : country == 0 ? 1 : 2 + (int)country;  // UK, US, the others
 	return true;
@@ -625,6 +637,23 @@ void monitor_is(bool mono) {
 	rm_settings_set(MONITOR_SETTING, mono);
 }
 
+void model_is(bool ste) {
+	g_is_ste = ste;
+	rm_settings_set(MODEL_SETTING, ste);
+}
+
+// The TOS for the ST or the STE when the one that runs isn't made for it. It is
+// only a proposal: the player can choose any other one after that.
+size_t tos_for(bool ste) {
+	if (ste ? g_toses[g_tos].ste : g_toses[g_tos].st) return g_tos;
+	size_t best = g_toses.size();
+	for (size_t i = 0; i < g_toses.size(); i++) {  // the best ones for the ST come first
+		if (!(ste ? g_toses[i].ste != 0 : g_toses[i].st)) continue;
+		if (best == g_toses.size() || (ste && g_toses[i].ste < g_toses[best].ste)) best = i;
+	}
+	return best < g_toses.size() ? best : g_tos;
+}
+
 std::string read_line(FILE* f) {
 	std::string s;
 	for (int c; (c = fgetc(f)) != EOF && c != '\n';)
@@ -633,21 +662,26 @@ std::string read_line(FILE* f) {
 }
 
 // The player's choices for this game: the TOS by name, since a file may be
-// renamed, else the first; then the monitor, the player's disk in drive B and
-// the hard disk, a line each.
+// renamed, else the first; then the monitor, the player's disk in drive B,
+// the hard disk, the STE and the pinball keys, a line each.
 size_t read_choices(int* own, bool* hard) {
 	std::string name;
-	bool mono = false;
+	bool mono = false, ste = false;
+	g_pinball = false;
 	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
 		name = read_line(f);
 		mono = read_line(f) == "monochrome";
 		for (std::string s; !(s = read_line(f)).empty();) {
 			if (s == "hard disk") *hard = true;
+			else if (s == "STE") ste = true;
+			else if (s == "pinball keys") g_pinball = true;
 			else sscanf(s.c_str(), "My disk %d", own);
 		}
 		fclose(f);
 	}
 	monitor_is(mono);
+	model_is(ste);
+	rm_settings_set(CONTROLLER_SETTING, g_pinball);
 	for (size_t i = 0; i < g_toses.size(); i++)
 		if (g_toses[i].name == name) return i;
 	return 0;
@@ -661,6 +695,8 @@ void keep_choices() {
 		fprintf(f, "%s\n%s\n", g_toses[g_tos].name.c_str(), g_mono ? "monochrome" : "color");
 		if (g_own_no) fprintf(f, "My disk %d\n", g_own_no);
 		if (st_hard_on()) fprintf(f, "hard disk\n");
+		if (g_is_ste) fprintf(f, "STE\n");
+		if (g_pinball) fprintf(f, "pinball keys\n");
 		fclose(f);
 	}
 }
@@ -694,7 +730,7 @@ void restart_controls() {
 	memset(g_keys, 0, sizeof(g_keys));  // the computer has forgotten them, too
 }
 
-// After the menu: starts the computer again if another TOS or monitor was chosen
+// After the menu: starts the computer again if another TOS, computer or monitor was chosen
 // there, or the hard disk switched.
 void configure(const char*) {
 	g_layout = rm_settings_get("input.keyboard");
@@ -703,13 +739,19 @@ void configure(const char*) {
 	g_usb_speed = SPEEDS[rm_settings_get("input.mouse")];
 	if (!g_running) return;
 	g_select = g_escape = 0;  // Select opened the menu that was just closed: not Escape
-	const size_t want = (size_t)rm_settings_get(TOS_SETTING);
+	size_t want = (size_t)rm_settings_get(TOS_SETTING);
+	const bool ste = rm_settings_get(MODEL_SETTING) != 0;
 	const bool mono = rm_settings_get(MONITOR_SETTING) != 0;
 	const int own = rm_settings_get(DRIVE_B_SETTING);
 	bool changed = false;
 	if (own != g_own_no) {
 		own_disk(own);
 		st_insert(1, disk_b());
+		keep_choices();
+	}
+	const bool pinball = rm_settings_get(CONTROLLER_SETTING) != 0;
+	if (pinball != g_pinball) {
+		g_pinball = pinball;
 		keep_choices();
 	}
 	const bool hard = rm_settings_get(HARD_SETTING) != 0;
@@ -719,6 +761,12 @@ void configure(const char*) {
 			st_reset();
 			changed = true;
 		}
+	}
+	if (ste != g_is_ste) {
+		if (want == g_tos) want = tos_for(ste);
+		st_set_model(ste);
+		model_is(ste);
+		changed = true;
 	}
 	if (want != g_tos) {
 		rm_rom_t tos = {};
@@ -761,7 +809,15 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 	// The computer by itself has the hard disk at once, if the player has one
 	if (rm_is_basic(path) && save && stat(g_choice_file.c_str(), &there)) hard = !stat(hard_path(save).c_str(), &there);
 	g_tos = read_choices(&own, &hard);
-	if (rm_is_basic(path)) monitor_is(!strcmp(path + p.rfind('/') + 1, RM_ST_MONO));
+	if (rm_is_basic(path)) {
+		const char* const entry = path + p.rfind('/') + 1;
+		if (strcmp(entry, RM_ST_STE)) {
+			monitor_is(!strcmp(entry, RM_ST_MONO));
+		} else {
+			model_is(true);
+			if (!g_toses.empty()) g_tos = tos_for(true);
+		}
+	}
 	if (!read_tos(g_tos, &tos)) read_tos(g_tos = 0, &tos);
 	if (!tos.data) {
 		snprintf(err, cap, "Needs the Atari's TOS on the card, in /bios: TOS 1.04 UK, or EmuTOS (etos192uk.img)");
@@ -769,7 +825,7 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 		return false;
 	}
 	rm_settings_set(TOS_SETTING, (int)g_tos);
-	const st_config_t c = {tos.data, tos.size, RAM, rate, g_mono};
+	const st_config_t c = {tos.data, tos.size, RAM, rate, g_mono, g_is_ste};
 	const bool ok = st_start(&c);
 	read_key_tables(tos);
 	rm_rom_free(&tos);
@@ -990,13 +1046,13 @@ void controls() {
 	uint8_t want[16] = {};
 	hold_keyboard(want);
 	if (g_escape) g_escape--;
-	if (b & RM_BTN_SELECT) {  // the digits; alone, Escape when it is let go
+	if (b & RM_BTN_SELECT) {  // the digits, or F1 to F10 for pinball; alone, Escape when it is let go
 		static const uint32_t ORDER[] = {RM_BTN_UP, RM_BTN_RIGHT, RM_BTN_DOWN, RM_BTN_LEFT, RM_BTN_A,
 		                                 RM_BTN_B,  RM_BTN_X,     RM_BTN_Y,    RM_BTN_L,    RM_BTN_R};
 		if (!g_select) g_select = 1;
 		for (int i = 0; i < 10; i++)
 			if (b & ORDER[i]) {
-				hold(want, (uint8_t)(2 + i));
+				hold(want, (uint8_t)((g_pinball ? 0x3b : 2) + i));
 				g_select = 2;
 			}
 		b = 0;
@@ -1009,7 +1065,16 @@ void controls() {
 	g_before = b;
 	const bool f11 = key_held(0x44), pressed = f11 && !g_f11;
 	g_f11 = f11;
-	if ((changed & b & RM_BTN_R) || pressed) {
+	if (g_pinball) {  // the flippers and the plunger; none of the usual below
+		static const struct {
+			uint32_t button;
+			uint8_t scancode;
+		} PINBALL[] = {{RM_BTN_L, 0x2a},    {RM_BTN_R, 0x36},     {RM_BTN_UP, 0x48}, {RM_BTN_DOWN, 0x50},
+		               {RM_BTN_LEFT, 0x4b}, {RM_BTN_RIGHT, 0x4d}, {RM_BTN_A, 0x39}};
+		for (const auto& k : PINBALL)
+			if (b & k.button) hold(want, k.scancode);
+		b &= ~(uint32_t)(RM_BTN_L | RM_BTN_R | RM_BTN_UP | RM_BTN_DOWN | RM_BTN_LEFT | RM_BTN_RIGHT | RM_BTN_A | RM_BTN_B);
+	} else if ((changed & b & RM_BTN_R) || pressed) {
 		g_by_hand = true;
 		use_joystick(!g_joystick);
 	} else if (g_by_hand || st_wants_joystick() == g_joystick) {
@@ -1049,23 +1114,124 @@ void controls() {
 const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '4'};
 
 // At the end, so that older states, which lack them, still load: the keys that
-// are held, then drive B and the monitor, then the hard disk
-const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'}, MORE[4] = {'M', 'O', 'R', 'E'}, HARD[4] = {'H', 'A', 'R', 'D'};
+// are held, then drive B and the monitor, then the hard disk, then the STE
+const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'}, MORE[4] = {'M', 'O', 'R', 'E'}, HARD[4] = {'H', 'A', 'R', 'D'},
+           STE[4] = {'S', 'T', 'E', '1'};
 const uint32_t OWN_IN_B = 0x100;  // in place of the disk in drive B: one of the player's, over the game's
 
+// A state's file, read and written in large pieces. The card's driver takes
+// memory as it is only from an aligned address; from anywhere else, and the
+// ST's 2 MB are never aligned to the file, it copies 8 KB at a time or less.
+class StateFile {
+  public:
+	StateFile(const char* path, bool write) : write_(write) {
+#ifdef ESP_PLATFORM  // a line of the cache, so that the card reaches it in PSRAM
+		buf_ = (uint8_t*)heap_caps_aligned_alloc(128, SIZE, MALLOC_CAP_SPIRAM);
+#else
+		buf_ = (uint8_t*)malloc(SIZE);
+#endif
+		if (buf_) fd_ = write ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644) : open(path, O_RDONLY);
+	}
+	~StateFile() {
+		close();
+		free(buf_);
+	}
+	StateFile(const StateFile&) = delete;
+	StateFile& operator=(const StateFile&) = delete;
+
+	bool is_open() const { return fd_ >= 0; }
+	size_t tell() const { return base_ + at_; }
+	// Whether a read found nothing more, and not because it failed
+	bool at_end() const { return end_; }
+
+	bool put(const void* data, size_t n) {
+		for (const uint8_t* p = (const uint8_t*)data; n;) {
+			const size_t k = std::min(n, SIZE - at_);
+			memcpy(buf_ + at_, p, k);
+			p += k, n -= k, at_ += k;
+			if (at_ == SIZE && !flush()) return false;
+		}
+		return true;
+	}
+
+	// How much there was, up to n
+	size_t get(void* data, size_t n) {
+		size_t done = 0;
+		while (done < n) {
+			if (at_ >= have_ && !fill()) break;
+			const size_t k = std::min(n - done, have_ - at_);
+			memcpy((uint8_t*)data + done, buf_ + at_, k);
+			done += k, at_ += k;
+		}
+		return done;
+	}
+
+	void seek(size_t to) {  // only to read
+		if (to >= base_ && to <= base_ + have_) {
+			at_ = to - base_;
+		} else {
+			base_ = to, at_ = have_ = 0;
+		}
+	}
+
+	bool close() {
+		if (fd_ < 0) return false;
+		bool ok = !write_ || flush();
+		ok = ::close(fd_) == 0 && ok;
+		fd_ = -1;
+		return ok;
+	}
+
+  private:
+	static constexpr size_t SIZE = 64 * 1024, SECTOR = 4096;
+
+	bool flush() {
+		for (size_t done = 0; done < at_;) {
+			const ssize_t k = ::write(fd_, buf_ + done, at_ - done);
+			if (k <= 0) return false;
+			done += (size_t)k;
+		}
+		base_ += at_;
+		at_ = 0;
+		return true;
+	}
+
+	bool fill() {  // from the start of a sector on
+		const size_t to = tell(), from = to / SECTOR * SECTOR;
+		base_ = to, at_ = have_ = 0;
+		if (lseek(fd_, (off_t)from, SEEK_SET) < 0) return false;
+		const ssize_t k = ::read(fd_, buf_, SIZE);
+		if (k < 0) return false;
+		end_ = from + (size_t)k <= to;
+		if (end_) return false;
+		base_ = from, at_ = to - from, have_ = (size_t)k;
+		return true;
+	}
+
+	uint8_t* buf_ = nullptr;
+	int fd_ = -1;
+	bool write_, end_ = false;
+	size_t base_ = 0, at_ = 0, have_ = 0;  // where in the file the buffer is, and where in the buffer we are
+};
+
 bool put(void* f, void* data, size_t n) {
-	return fwrite(data, 1, n, (FILE*)f) == n;
+	return ((StateFile*)f)->put(data, n);
 }
 bool get(void* f, void* data, size_t n) {
-	return fread(data, 1, n, (FILE*)f) == n;
+	return ((StateFile*)f)->get(data, n) == n;
+}
+
+int ms_since(std::chrono::steady_clock::time_point from) {
+	return (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
 }
 
 bool state_save(const char* path) {
 	if (!g_running || !path) return false;
 	const std::string file = path, tmp = file + ".tmp";
 	for (size_t i = 1; (i = file.find('/', i)) != std::string::npos; i++) mkdir(file.substr(0, i).c_str(), 0755);
-	FILE* f = fopen(tmp.c_str(), "wb");
-	if (!f) return false;
+	const auto from = std::chrono::steady_clock::now();
+	StateFile out(tmp.c_str(), true), *f = &out;
+	if (!out.is_open()) return false;
 	char magic[8];
 	memcpy(magic, MAGIC, 8);
 	uint8_t stick = (uint8_t)(g_joystick | g_by_hand << 1 | g_disagree << 2 | 0x80);
@@ -1083,10 +1249,18 @@ bool state_save(const char* path) {
 	memcpy(magic, HARD, 4);
 	st_hard_t hard = st_hard_state();
 	ok = ok && put(f, magic, 4) && put(f, &hard, sizeof(hard));
-	ok = fclose(f) == 0 && ok;
+	st_ste_t ste = st_ste();
+	if (ste.on) {
+		memcpy(magic, STE, 4);
+		ok = ok && put(f, magic, 4) && put(f, &ste, sizeof(ste));
+	}
+	const size_t size = out.tell();
+	ok = out.close() && ok;
 	if (!ok) return remove(tmp.c_str()), false;
 	remove(path);  // FAT's rename won't overwrite
-	return rename(tmp.c_str(), path) == 0;
+	ok = rename(tmp.c_str(), path) == 0;
+	if (ok) printf("st: state of %u KB saved in %d ms\n", (unsigned)(size / 1024), ms_since(from));
+	return ok;
 }
 
 // The disks as they were when a state was saved, read before anything is changed
@@ -1099,10 +1273,10 @@ struct SavedDisks {
 
 // From behind the machine in the file. False: the file ends too early, or the
 // disk that it needs isn't known any more.
-bool read_disks(FILE* f, SavedDisks* saved) {
+bool read_disks(StateFile* f, SavedDisks* saved) {
 	size_t machine = 0;
 	st_state([](void* n, void*, size_t size) { return *(size_t*)n += size, true; }, &machine, false);
-	if (fseek(f, (long)machine, SEEK_CUR)) return false;
+	f->seek(f->tell() + machine);
 	for (size_t i = 0; i < g_disks.size(); i++) {
 		const Disk& d = g_disks[i];
 		uint8_t written = 0;
@@ -1140,24 +1314,25 @@ void put_back(Disk* d, const uint8_t* saved) {
 
 // Whether the file goes on with this section. It may end here, as older states
 // do. False: something else follows, or only a part.
-bool find_section(FILE* f, const char tag[4], bool* there) {
+bool find_section(StateFile* f, const char tag[4], bool* there) {
 	char got[4];
-	const size_t n = fread(got, 1, sizeof(got), f);
+	const size_t n = f->get(got, sizeof(got));
 	*there = n == sizeof(got) && !memcmp(got, tag, sizeof(got));
-	return *there || (!n && feof(f));
+	return *there || (!n && f->at_end());
 }
 
 bool state_load(const char* path) {
 	if (!g_running || !path) return false;
-	FILE* f = fopen(path, "rb");
-	if (!f) return false;
+	const auto from = std::chrono::steady_clock::now();
+	StateFile file(path, false), *f = &file;
+	if (!file.is_open()) return false;
 	char magic[8];
 	uint32_t in = 0;
 	uint8_t stick = 0;
 	SavedDisks saved;
 	bool ok = get(f, magic, 8) && !memcmp(magic, MAGIC, 8) && get(f, &stick, 1) && get(f, &in, sizeof(in)) &&
 	          in < g_disks.size();
-	const long machine = ftell(f);
+	const size_t machine = f->tell();
 	ok = ok && read_disks(f, &saved);
 	uint8_t keys[sizeof(g_keys)];
 	bool has_keys = false, has_more = false;
@@ -1179,19 +1354,23 @@ bool state_load(const char* path) {
 	st_hard_t hard = {};
 	bool has_hard = false;
 	ok = ok && find_section(f, HARD, &has_hard) && (!has_hard || get(f, &hard, sizeof(hard)));
+	st_ste_t ste = {};  // without it: an ST
+	bool has_ste = false;
+	ok = ok && find_section(f, STE, &has_ste) && (!has_ste || get(f, &ste, sizeof(ste)));
 	const bool had_hard = st_hard_on();
 	if (ok && hard.on && !had_hard) {  // the driver is in the state, so the disk has to be there
 		hard_disk(true);
 		ok = st_hard_on();
 	}
 	if (ok) {
-		ok = !fseek(f, machine, SEEK_SET) && st_state(get, f, true);
+		f->seek(machine);
+		ok = st_state(get, f, true);
 		if (!ok) {  // half of a state is none
 			st_reset();
 			restart_controls();
 		}
 	}
-	fclose(f);
+	f->close();
 	if (!ok) {
 		if (!had_hard) hard_disk(false);
 		return false;
@@ -1201,6 +1380,8 @@ bool state_load(const char* path) {
 	g_in_b = in_b;
 	st_change_disk(1, disk_b());
 	st_set_more(&more);
+	st_set_ste(&ste);
+	model_is(ste.on);
 	if (own) st_insert(1, disk_b());
 	monitor_is(more.mono);
 	hard_disk(hard.on != 0);  // TOS in the state knows the drive, or it doesn't
@@ -1212,12 +1393,13 @@ bool state_load(const char* path) {
 	g_disagree = stick >> 2 & 31;
 	if (!(stick & 0x80)) g_by_hand = g_joystick;  // from when only the player could switch
 	g_notice = 0;
+	printf("st: state loaded in %d ms\n", ms_since(from));
 	return true;
 }
 
 const char* info() {
 	static char s[80];
-	snprintf(s, sizeof(s), "%u KB, %s, %s, %u disk%s", (unsigned)(RAM / 1024), g_toses[g_tos].name.c_str(),
+	snprintf(s, sizeof(s), "%s, %u KB, %s, %s, %u disk%s", g_is_ste ? "STE" : "ST", (unsigned)(RAM / 1024), g_toses[g_tos].name.c_str(),
 	         g_mono ? "monochrome" : "color", (unsigned)g_disks.size(),
 	         g_disks.size() == 1 ? "" : "s");
 	return s;

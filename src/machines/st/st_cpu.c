@@ -137,7 +137,8 @@ static inline void m68k_write_memory_32(unsigned a, unsigned v) {
 // and the cycles are. m68ki_cycles is left for exceptions, which are rare.
 typedef struct {
 	void (*handler)(void);
-	uint32_t cycles;
+	uint16_t cycles;
+	uint8_t idle;  // IDLE_FIRST, IDLE_LAST
 } instruction_t;
 static instruction_t* g_instructions;
 static uint16_t* g_number;  // of every opcode
@@ -176,13 +177,59 @@ uint32_t st_cpu_d0(void) {
 
 #define INSTRUCTIONS (sizeof(OPCODES) / sizeof(OPCODES[0]))
 
+// Where an instruction of 6, 10, 14... cycles doesn't use the memory for 2 of
+// them. Two that follow each other share the wait if the first has them at its
+// end and the second at its beginning: LSL.W #2,D1 and MOVE.W (A0,D1.W),D0
+// take 10 + 14 cycles and not 12 + 16. Pictures that change the colors all along
+// a line count on it.
+enum { IDLE_FIRST = 1, IDLE_LAST = 2 };
+
+static uint8_t idle_of(unsigned op) {
+	const unsigned group = op >> 12, mode = op >> 3 & 7, size = op >> 6 & 7;
+	const bool indexed = mode == 6 || (mode == 7 && (op & 7) == 3);
+	const bool first = indexed || mode == 4;  // computes the address before it reads
+	switch (group) {
+		case 0:
+			if ((op & 0xf1f8) == 0x0100 || (op & 0xfff8) == 0x0800) return IDLE_LAST;  // BTST Dn
+			return (op & 0xfff8) == 0x0c80 ? IDLE_LAST : 0;                            // CMPI.L Dn
+		case 1:
+		case 2:
+		case 3: return first || (mode < 2 && size == 6) ? IDLE_FIRST : 0;  // MOVE
+		case 4:
+			if ((op & 0xff80) == 0x4e80) return IDLE_FIRST;                                      // JSR, JMP
+			if ((op & 0xf9f8) == 0x4080) return IDLE_LAST;  // NEGX.L, CLR.L, NEG.L, NOT.L Dn
+			return first && size < 3 && (op & 0xf00) != 0x800 && (op & 0xf00) != 0xc00 ? IDLE_FIRST : 0;
+		case 5:
+			if (mode == 1 && (size & 3) == 3) return IDLE_FIRST;  // DBcc
+			if (mode == 0 && (size & 3) == 3) return IDLE_LAST;  // Scc Dn that is true
+			return first ? IDLE_FIRST : 0;
+		case 6: return IDLE_FIRST;
+		case 14: return (size & 3) != 3 ? IDLE_LAST : first ? IDLE_FIRST : 0;
+		case 8:
+		case 12:
+			if ((size & 3) == 3) return group == 12 && !first ? IDLE_LAST : 0;  // MULU, MULS; not DIVU, DIVS
+			if (group == 12 && ((op & 0x1f0) == 0x140 || (op & 0x1f8) == 0x188)) return IDLE_LAST;  // EXG
+			break;
+		case 9:
+		case 11:
+		case 13: break;
+		default: return 0;
+	}
+	if (first) return IDLE_FIRST;
+	if (group == 11) return size == 2 || size == 3 || size == 7 ? IDLE_LAST : 0;  // CMP.L, CMPA
+	// The core has 6 and 14 cycles for sums with a register or a number, but the
+	// 68000 takes 8 and 16
+	if (mode < 2 || (op & 0x3f) == 0x3c) return 0;
+	return size == 2 || size == 7 ? IDLE_LAST : 0;  // the 32 bit sum
+}
+
 static void m68ki_build_opcode_table(void) {
-	g_instructions[0] = (instruction_t){m68k_op_illegal, 4};
+	g_instructions[0] = (instruction_t){m68k_op_illegal, 4, 0};
 	memset(g_number, 0, 0x10000 * sizeof(*g_number));
 	memset(m68ki_cycles, 4, 0x10000);
 	for (size_t i = 0; i < INSTRUCTIONS; i++) {
 		const opcode_t* o = &OPCODES[i];
-		g_instructions[i + 1] = (instruction_t){o->handler, o->cycles};
+		g_instructions[i + 1] = (instruction_t){o->handler, o->cycles, idle_of(o->match)};
 		const unsigned open = ~o->mask & 0xffff;
 		unsigned bits = open;
 		for (;;) {  // every value of the bits that the mask leaves open
@@ -242,13 +289,36 @@ static SLOW void overwritten(void) {
 	st_cpu_cut();
 }
 
+// The last instruction, if it ended with idle cycles
+static struct {
+	unsigned pc;  // what follows it; 1: none
+	int left;  // GET_CYCLES() there
+} g_idle = {1, 0};
+
+static inline bool shares_wait(const instruction_t* i, int before) {
+	return (i->idle & IDLE_FIRST) && g_idle.pc == REG_PPC && g_idle.left == before;
+}
+
+// The ST lets the CPU at the memory every 4 cycles: what is left is always a
+// multiple of that, and an instruction of 6 or 10 cycles takes 8 or 12.
+static int wait_for_memory(const instruction_t* i, int before, int left) {
+	left &= ~3;
+	if (shares_wait(i, before)) left += 4;
+	if (i->idle & IDLE_LAST) {
+		g_idle.pc = REG_PC;
+		g_idle.left = left;
+	}
+	return left;
+}
+
 static inline void execute(unsigned opcode) {
 	REG_IR = opcode;
 	const instruction_t* i = &g_instructions[g_number[opcode]];
+	const int before = GET_CYCLES();
 	i->handler();
-	// The ST lets the CPU at the memory every 4 cycles: what is left is always
-	// a multiple of that, and an instruction of 6 or 10 cycles takes 8 or 12.
-	SET_CYCLES((GET_CYCLES() - (int)i->cycles) & ~3);
+	int left = GET_CYCLES() - (int)i->cycles;
+	if (left & 3) left = wait_for_memory(i, before, left);
+	SET_CYCLES(left);
 }
 
 static inline void step(void) {
@@ -289,6 +359,7 @@ void st_cpu_free(void) {
 void st_cpu_reset(void) {
 	m68k_pulse_reset();
 	g_fetched.pc = 1;
+	g_idle.pc = 1;
 	RESET_CYCLES = 0;
 }
 
@@ -298,6 +369,7 @@ int st_cpu_run(int cycles) {
 	// A bus error comes back here
 	(void)SET_JUMP(m68ki_bus_error_jmp_buf);
 	if (GET_CYCLES() > 0) m68ki_check_interrupts();
+	g_idle.left = GET_CYCLES();
 	if (CPU_STOPPED) {
 		if (GET_CYCLES() > 0) SET_CYCLES(0);
 	} else {
@@ -311,12 +383,11 @@ int st_cpu_run(int cycles) {
 			}
 		}
 		while (GET_CYCLES() > 0) {
-			if (__builtin_expect(FLAG_T1 != 0, 0))
-				step_traced();
-			else
-				step();
+			if (__builtin_expect(FLAG_T1 != 0, 0)) step_traced();
+			else step();
 		}
 	}
+	if (g_idle.left != GET_CYCLES()) g_idle.pc = 1;  // not the last one
 	return m68ki_initial_cycles - GET_CYCLES();
 }
 
@@ -330,8 +401,14 @@ int st_cpu_elapsed(void) {
 }
 
 int st_cpu_access(void) {
-	const int all = (int)(g_instructions[g_number[REG_IR]].cycles + 3) & ~3;
+	const instruction_t* i = &g_instructions[g_number[REG_IR]];
+	int all = (int)(i->cycles + 3) & ~3;
+	if ((i->cycles & 3) && shares_wait(i, GET_CYCLES())) all -= 4;
 	return st_cpu_elapsed() + (all > 4 ? all - 4 : 0) + g_access_shift;
+}
+
+void st_cpu_use(int cycles) {
+	USE_CYCLES(cycles);
 }
 
 void st_cpu_cut(void) {
@@ -364,6 +441,7 @@ size_t st_cpu_context(void* data, bool load) {
 		const bool fetched = (CPU_PREF_DATA & 0xffff0000u) == FETCHED_MARK;
 		g_fetched.pc = fetched ? CPU_PREF_ADDR : 1;
 		g_fetched.opcode = (uint16_t)CPU_PREF_DATA;
+		g_idle.pc = 1;
 	} else if (data) {
 		CPU_PREF_ADDR = g_fetched.pc;
 		CPU_PREF_DATA = g_fetched.pc == 1 ? 0 : FETCHED_MARK | g_fetched.opcode;

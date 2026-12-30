@@ -75,6 +75,9 @@ int64_t hal_net_time(void);
 // ---- A TCP server (the web file manager) ----
 // Sockets are small numbers; -1 is an error or "none".
 int hal_net_listen(uint16_t port);                      // the listening socket
+// Stops listening, so that connections are refused. False if the co-processor
+// can't: the socket stays, and what connects waits for hal_net_accept().
+bool hal_net_unlisten(int server);
 int hal_net_accept(int server);                         // a new connection, -1 if none waiting
 int hal_net_available(int sock);                        // bytes ready, 0 none yet, -1 closed
 bool hal_net_connected(int sock);

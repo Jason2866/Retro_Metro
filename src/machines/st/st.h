@@ -4,7 +4,7 @@
 
 // An Atari ST: 68000 at 8 MHz, shifter, MFP 68901, keyboard processor, floppy
 // controller with two drives and YM2149, with a color or a monochrome monitor.
-// A prototype: no blitter and no STE hardware.
+// It can be an STE as well: st_ste.c has what only that one has.
 //
 // st_cpu.c is the 68000 and the memory it sees, st_disk.c reads disk images,
 // st_machine.c is everything else.
@@ -41,6 +41,7 @@ typedef struct {
 	uint32_t ram_size;
 	uint32_t sample_rate;
 	bool mono;  // the monochrome monitor
+	bool ste;
 } st_config_t;
 
 bool st_start(const st_config_t* c);  // false: out of memory, or not a TOS
@@ -50,6 +51,7 @@ bool st_change_tos(const uint8_t* tos, size_t size);
 void st_stop(void);
 void st_reset(void);
 void st_set_monitor(bool mono);  // and the reset that goes with it, since TOS only looks when it starts
+void st_set_model(bool ste);  // the same for the computer itself
 void st_insert(int drive, st_disk_t* d);  // changes the disk in drive A (0) or B (1); NULL: takes it out
 bool st_drive_runs(void);  // the motor of one of them: until 2 s after the last access
 void st_change_disk(int drive, st_disk_t* d);  // the same unseen, for a loaded state
@@ -81,6 +83,42 @@ typedef struct {
 st_more_t st_more(void);
 void st_set_more(const st_more_t* m);
 
+// The same for the STE's own hardware
+typedef struct {
+	bool on;  // it is an STE
+
+	// Scrolling. The "line" ones are what the line that the picture is at began with
+	uint8_t base_low;     // the last byte of where the picture begins
+	uint8_t line_offset;  // words that are left out after each line
+	uint8_t scroll, line_scroll;    // pixels to the left
+	bool left_open;                 // the resolution was high when this line began
+	bool prefetch, line_prefetch;   // and one more group of words is read for them
+	bool wider, line_wider;         // a trick: the group is read, and shown in the border
+	int64_t scroll_at;              // when `scroll` was written
+	uint16_t line_extra;            // bytes read or left out after the line
+
+	// Sound
+	uint8_t ctrl, mode;
+	bool playing;
+	uint32_t start, end;  // the registers
+	uint32_t at, to;      // what is played, and when `at` comes, and the end
+	int64_t at_time, end_at;
+	int32_t sum, summed, level;  // read since the last sample that was made, and that one
+	uint16_t wire_data, wire_mask;
+	int64_t wire_from;
+	uint8_t mixing, master, left, right;
+
+	// Blitter
+	uint8_t blit_ctrl, skew, hop, op;
+	bool blit_irq;
+	int64_t blit_next;  // its next turn, if it shares the bus
+	uint16_t halftone[16], mask[3], bus;
+	int16_t src_x, src_y, dst_x, dst_y;
+	uint32_t src, dst, x_all, x_count, y_count, buffer;
+} st_ste_t;
+st_ste_t st_ste(void);
+void st_set_ste(const st_ste_t* s);
+
 // ---- Between the two files --------------------------------------------------------
 
 extern uint16_t* st_ram;
@@ -96,6 +134,7 @@ uint32_t st_cpu_d0(void);
 int st_cpu_elapsed(void);          // in the current st_cpu_run()
 int st_cpu_access(void);           // the same up to where the instruction reads or writes
 void st_cpu_done(void);            // its cycles are counted: nothing has elapsed
+void st_cpu_use(int cycles);       // they pass, and it does nothing
 void st_cpu_cut(void);             // ends it after this instruction
 void st_cpu_irq(unsigned level);
 size_t st_cpu_context(void* data, bool load);  // data NULL: the size

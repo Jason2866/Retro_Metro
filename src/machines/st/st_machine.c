@@ -13,7 +13,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "machines/st/st.h"
+#include "machines/st/st_ste.h"
 
 // The MFP's timers have a clock of their own, 2457600 Hz. In units of 1/9600
 // CPU cycle one of its ticks is a whole number.
@@ -37,11 +37,13 @@
 
 enum {  // MFP interrupt channels
 	MFP_ACIA = 6,
+	MFP_BLITTER = 3,
 	MFP_FDC = 7,
 	MFP_TIMER_D = 4,
 	MFP_TIMER_C = 5,
 	MFP_TIMER_B = 8,
 	MFP_TIMER_A = 13,
+	MFP_MONITOR = 15,  // and the end of the STE's sound
 };
 
 typedef struct {
@@ -148,6 +150,11 @@ static void update_irq(void) {
 
 int st_int_ack(int level) {
 	int vector = -1;
+	// The CPU waits this long for the answer, 4 cycles more on average for the
+	// picture's. Programs for the STE open the top
+	// border with a pulse that is only 24 cycles long (Obsession). What there is
+	// for the ST runs without it, and its pictures were compared that way.
+	if (g_ste.on) st_cpu_use(level == 6 ? 12 : 16);
 	if (level == 6) {
 		const int ch = highest(g.ipr & g.imr);
 		if (ch < 0) return 24;  // spurious
@@ -173,18 +180,22 @@ static bool acia_irq(void) {
 
 static uint8_t gpip(void) {
 	uint8_t in = g_more.mono ? 0x7f : 0xff;  // bit 7: a color monitor
+	if (g_ste.playing) in ^= 0x80;  // the same wire tells of both
+	if (g_ste.blit_irq) in &= (uint8_t)~0x08;
 	if (g.fdc_irq) in &= (uint8_t)~0x20;
 	if (acia_irq()) in &= (uint8_t)~0x10;
 	in &= (uint8_t)~0x01;  // printer: not busy
 	return (uint8_t)((in & ~g.ddr) | (g.gpip_out & g.ddr));
 }
 
-// After a change of one of the two inputs in use: the edge the program chose
+// After a change of one of the inputs in use: the edge the program chose
 // raises the interrupt.
 static void gpip_edge(uint8_t before) {
 	const uint8_t after = gpip(), changed = before ^ after;
 	if ((changed & 0x20) && !!(after & 0x20) == !!(g.aer & 0x20)) mfp_raise(MFP_FDC);
 	if ((changed & 0x10) && !!(after & 0x10) == !!(g.aer & 0x10)) mfp_raise(MFP_ACIA);
+	if ((changed & 0x80) && !!(after & 0x80) == !!(g.aer & 0x80)) mfp_raise(MFP_MONITOR);
+	if ((changed & 0x08) && !!(after & 0x08) == !!(g.aer & 0x08)) mfp_raise(MFP_BLITTER);
 }
 
 static const uint8_t PRESCALE[8] = {0, 4, 10, 16, 50, 64, 100, 200};
@@ -250,12 +261,45 @@ static void timers_due(void) {
 	}
 }
 
-static void timer_b_event(void) {
-	mfp_timer_t* t = &g.timer[1];
+static void timer_event(int i) {
+	mfp_timer_t* t = &g.timer[i];
 	if (t->mode != 8) return;
 	if (--t->count == 0) {
 		t->count = t->data;
-		mfp_raise(MFP_TIMER_B);
+		mfp_raise(TIMER_CHANNEL[i]);
+	}
+}
+
+static void timer_b_event(void) {
+	timer_event(1);
+}
+
+int64_t st_now(void) {
+	return now();
+}
+
+uint8_t st_gpip(void) {
+	return gpip();
+}
+
+void st_gpip_changed(uint8_t before) {
+	gpip_edge(before);
+	st_cpu_cut();
+}
+
+// Timer A can count how often the STE's sound begins or ends
+void st_timer_a_input(bool high) {
+	if (high == !!(g.aer & 0x10)) timer_event(0);
+}
+
+static bool g_cpu_runs;
+
+void st_bus_taken(int cycles) {
+	if (g_cpu_runs) {
+		st_cpu_use(cycles);
+		st_cpu_cut();
+	} else {
+		g.now += cycles;
 	}
 }
 
@@ -816,7 +860,9 @@ void st_change_disk(int to, st_disk_t* d) {
 
 void st_insert(int to, st_disk_t* d) {
 	g_disk[to] = d;
-	*(to ? &g_more.disk_from_b : &g.disk_from) = g.now + ST_CLOCK / 2;
+	// At power on it is there already: TOS looks for a disk to start from in the
+	// first half second, and only once.
+	*(to ? &g_more.disk_from_b : &g.disk_from) = g.now ? g.now + ST_CLOCK / 2 : 0;
 	if (to == drive() && g.fdc_next != NEVER && !g.fdc_type1) fdc_give_up();
 }
 
@@ -1024,19 +1070,60 @@ static int64_t access_time(void) {
 	return g.now + st_cpu_access();
 }
 
+// From one line of the monochrome picture to the next. The STE can skip some.
+static uint32_t mono_line_bytes(void) {
+	return MONO_LINE_BYTES + g_ste.line_offset * 2u + (g_ste.scroll ? 2 : 0);
+}
+
 static uint32_t video_counter(void) {
 	if (g_more.mono) {
 		const int line = g.line - MONO_FIRST_LINE;
 		if (line < 0) return g.video_at;
-		if (line >= MONO_PICTURE_LINES) return g.video_at + MONO_PICTURE_LINES * MONO_LINE_BYTES;
+		if (line >= MONO_PICTURE_LINES) return g.video_at + MONO_PICTURE_LINES * mono_line_bytes();
 		const int64_t in = access_time() - g.line_start;
-		return g.video_at + (uint32_t)(line * MONO_LINE_BYTES + (in < MONO_PICTURE_CYCLES ? (int)in / 4 * 2 : MONO_LINE_BYTES));
+		return g.video_at + (uint32_t)line * mono_line_bytes() +
+		       (in < MONO_PICTURE_CYCLES ? (uint32_t)in / 4 * 2 : mono_line_bytes());
 	}
 	video_steps(access_time(), false);
 	const int seen = g.video_cycle - 8;  // it is a little late
 	if (!g.video_on || g.video_from < 0 || seen <= g.video_from) return g.video_at;
-	const int end = g.video_to >= 0 && g.video_to < seen ? g.video_to : seen;
-	return g.video_at + (uint32_t)(end - g.video_from) / 4 * 2;
+	const bool over = g.video_to >= 0 && g.video_to < seen;
+	return g.video_at + (uint32_t)((over ? g.video_to : seen) - g.video_from) / 4 * 2 + (over ? g_ste.line_extra : 0);
+}
+
+// The STE's registers among the shifter's
+static void video_write_ste(uint32_t a, uint8_t v) {
+	const int64_t t = access_time();
+	switch (a) {
+		case 0xff8205:
+		case 0xff8207:
+		case 0xff8209: {  // where the picture is read
+			const int shift = (int)(0xff8209 - a) * 4;
+			video_until(t);
+			const uint32_t was = video_counter();
+			g.video_at += ((was & ~(0xffu << shift)) | (uint32_t)v << shift) - was;
+			g.video_at &= 0x3ffffe;
+			break;
+		}
+		case 0xff820d: g_ste.base_low = v & 0xfe; break;
+		case 0xff820f:
+			video_until(t);
+			g_ste.line_offset = v;
+			break;
+		case 0xff8264:
+		case 0xff8265:
+			video_until(t);
+			g_ste.wider = !(a & 1) && !(v & 15) && g_ste.prefetch && g_ste.scroll && t - g_ste.scroll_at <= 40;
+			g_ste.prefetch = a & 1;
+			g_ste.scroll = v & 15;
+			g_ste.scroll_at = t;
+			break;
+		default: break;
+	}
+}
+
+static uint32_t picture_base(void) {
+	return g.video_base | g_ste.base_low;
 }
 
 static uint8_t read8(uint32_t a) {
@@ -1054,6 +1141,10 @@ static uint8_t read8(uint32_t a) {
 		case 0xff8207: return (uint8_t)(video_counter() >> 8);
 		case 0xff8209: return (uint8_t)video_counter();
 		case 0xff820a: return g.sync;
+		case 0xff820d: return g_ste.on ? g_ste.base_low : 0xff;
+		case 0xff820f: return g_ste.on ? g_ste.line_offset : 0xff;
+		case 0xff8264: return g_ste.on ? 0 : 0xff;
+		case 0xff8265: return g_ste.on ? g_ste.scroll : 0xff;
 		case 0xff8260: return g.res;
 		case 0xff8609: return g.dma_at >> 16;
 		case 0xff860b: return (uint8_t)(g.dma_at >> 8);
@@ -1084,8 +1175,17 @@ static void write8(uint32_t a, uint8_t v) {
 	}
 	switch (a) {
 		case 0xff8001: g.mmu = v; break;
-		case 0xff8201: g.video_base = (g.video_base & 0x00ff00) | (uint32_t)(v & 0x3f) << 16; break;
-		case 0xff8203: g.video_base = (g.video_base & 0xff0000) | (uint32_t)v << 8; break;
+		case 0xff8201: g.video_base = (g.video_base & 0x00ff00) | (uint32_t)(v & 0x3f) << 16; g_ste.base_low = 0; break;
+		case 0xff8203: g.video_base = (g.video_base & 0xff0000) | (uint32_t)v << 8; g_ste.base_low = 0; break;
+		case 0xff8205:
+		case 0xff8207:
+		case 0xff8209:
+		case 0xff820d:
+		case 0xff820f:
+		case 0xff8264:
+		case 0xff8265:
+			if (g_ste.on) video_write_ste(a, v);
+			break;
 		case 0xff820a:
 			video_until(access_time());
 			g.sync = v;
@@ -1111,7 +1211,11 @@ static void write8(uint32_t a, uint8_t v) {
 }
 
 bool st_io_read(uint32_t a, bool word, uint32_t* v) {
-	if (!io_answers(a)) return false;
+	if (!io_answers(a)) {
+		if (!st_ste_answers(a)) return false;
+		*v = st_ste_read(a, word);
+		return true;
+	}
 	if ((a & ~1u) == 0xff8604) {
 		const uint16_t d = dma_read_data();
 		*v = word ? d : a & 1 ? d & 0xff : d >> 8;
@@ -1125,10 +1229,16 @@ bool st_io_read(uint32_t a, bool word, uint32_t* v) {
 }
 
 bool st_io_write(uint32_t a, bool word, uint32_t v) {
-	if (!io_answers(a)) return false;
+	if (!io_answers(a)) {
+		if (!st_ste_answers(a)) return false;
+		st_ste_write(a, word, v);
+		return true;
+	}
 	if (a >= 0xff8240 && a < 0xff8260) {  // a byte goes to both halves
-		color_changes(access_time());
-		g.palette[(a - 0xff8240) >> 1] = (uint16_t)((word ? v : v << 8 | v) & 0x777);
+		// The STE shows it 2 pixels later: pictures with a color change every few
+		// pixels have wrong dots otherwise.
+		color_changes(access_time() + (g_ste.on ? 2 : 0));
+		g.palette[(a - 0xff8240) >> 1] = (uint16_t)((word ? v : v << 8 | v) & (g_ste.on ? 0xfff : 0x777));
 	} else if ((a & ~1u) == 0xff8604) {
 		if (word || (a & 1)) dma_write_data((uint16_t)v);
 	} else if ((a & ~1u) == 0xff8606) {
@@ -1147,26 +1257,52 @@ bool st_io_write(uint32_t a, bool word, uint32_t v) {
 // ---- The picture ----------------------------------------------------------------------------
 
 static uint16_t rgb565(uint16_t c) {
+	if (g_ste.on) {  // the fourth bit is the lowest one, and comes first
+		const unsigned v = (c & 0x777u) << 1 | (c >> 3 & 0x111u), r4 = v >> 8, g4 = v >> 4 & 15, b4 = v & 15;
+		return (uint16_t)((r4 << 1 | r4 >> 3) << 11 | (g4 << 2 | g4 >> 2) << 5 | (b4 << 1 | b4 >> 3));
+	}
 	const unsigned r = c >> 8 & 7, gr = c >> 4 & 7, b = c & 7;
 	return (uint16_t)((r << 2 | r >> 1) << 11 | (gr << 3 | gr) << 5 | (b << 2 | b >> 1));
 }
 
+static uint16_t g_colors[16];
+static uint16_t g_colors_of[16];  // the palette they are made from
+static bool g_colors_ste;         // and the computer: the numbers mean other colors
+
 // Two pixels at a time: their colors by both numbers, the left one's in the high bits
 static uint32_t g_pairs[256];
-static uint16_t g_pairs_of[16];  // the palette they are made from
+static unsigned g_pairs_old;  // a bit for each color that isn't in them yet
 
-static void make_pairs(void) {
-	uint16_t colors[16];
-	for (int i = 0; i < 16; i++) colors[i] = rgb565(g.palette[i]);
-	for (int i = 0; i < 256; i++) g_pairs[i] = (uint32_t)colors[i & 15] << 16 | colors[i >> 4];
-	memcpy(g_pairs_of, g.palette, sizeof(g_pairs_of));
+static void make_colors(void) {
+	for (int c = 0; c < 16; c++) {
+		if (g_colors_of[c] == g.palette[c] && g_colors_ste == g_ste.on) continue;
+		g_colors_of[c] = g.palette[c];
+		g_colors[c] = rgb565(g.palette[c]);
+		g_pairs_old |= 1u << c;
+	}
+	g_colors_ste = g_ste.on;
 }
 
-// A whole line of the picture without tricks
-static void draw_line(uint16_t* out, const uint16_t* p) {
+static void make_pairs(void) {
+	for (int c = 0; c < 16; c++) {
+		if (!(g_pairs_old >> c & 1)) continue;
+		const uint32_t color = g_colors[c];
+		for (int i = 0; i < 16; i++) {
+			uint32_t* const first = &g_pairs[c << 4 | i];
+			*first = (*first & 0xffff0000) | color;
+			uint32_t* const second = &g_pairs[i << 4 | c];
+			*second = (*second & 0xffff) | color << 16;
+		}
+	}
+	g_pairs_old = 0;
+}
+
+// So many cycles of a line, from the beginning of a group of the memory's words
+// on: 16 cycles with four words in the low resolution, 8 with two in the others
+static void draw_groups(uint16_t* out, const uint16_t* p, int cycles) {
 	if (g.res == 0) {
 		uint32_t* two = (uint32_t*)out;
-		for (int x = 0; x < 20; x++, p += 4) {
+		for (int x = cycles / 16; x > 0; x--, p += 4) {
 			for (int half = 8; half >= 0; half -= 8) {
 				const uint32_t eight = g_planes[p[0] >> half & 255] | g_planes[p[1] >> half & 255] << 1 |
 				                       g_planes[p[2] >> half & 255] << 2 | g_planes[p[3] >> half & 255] << 3;
@@ -1183,7 +1319,7 @@ static void draw_line(uint16_t* out, const uint16_t* p) {
 		}
 	} else {  // 640 wide; the monochrome mode doesn't exist on a color monitor
 		const int step = g_w == 640 ? 1 : 2;
-		for (int x = 0; x < 40; x++, p += 2) {
+		for (int x = cycles / 8; x > 0; x--, p += 2) {
 			for (int half = 8; half >= 0; half -= 8) {
 				const uint32_t two = g_planes[p[0] >> half & 255] | g_planes[p[1] >> half & 255] << 1;
 				for (int s = 28; s >= 0; s -= 4 * step) *out++ = (uint16_t)g_pairs[(two >> s & 3) * 17];
@@ -1195,32 +1331,53 @@ static void draw_line(uint16_t* out, const uint16_t* p) {
 // Part of a line, between two cycles, each a pixel of the low resolution. The
 // memory's words come in groups, counted from where the line began to read.
 static void draw_part(uint16_t* out, const uint16_t* p, int from, int to) {
-	const uint16_t border = (uint16_t)g_pairs[0];
+	const uint16_t border = g_colors[0];
 	const int wide = g_w / 320, group = g.res == 1 ? 8 : 16;  // cycles that a group lasts
-	int have = -1;
-	uint16_t pixel[16];
-	for (int c = from; c < to; c++) {
-		uint16_t left = border, right = border;
-		if (g.video_from >= 0 && c >= g.video_from && (g.video_to < 0 || c < g.video_to)) {
-			const int at = c - g.video_from, n = at / group;
-			if (n != have) {
-				have = n;
-				const uint16_t* w = p + n * (g.res == 1 ? 2 : 4);
-				for (int i = 0; i < 16; i++) {
-					const int b = 15 - i;
-					int color = (w[0] >> b & 1) | (w[1] >> b & 1) << 1;
-					if (g.res != 1) color |= (w[2] >> b & 1) << 2 | (w[3] >> b & 1) << 3;
-					pixel[i] = (uint16_t)g_pairs[color * 17];
-				}
-			}
-			const int i = at % group;
-			left = pixel[g.res == 1 ? i * 2 : i];
-			right = pixel[g.res == 1 ? i * 2 + 1 : i];
-		}
-		uint16_t* o = out + (c - LEFT) * wide;
-		o[0] = left;
-		if (wide == 2) o[1] = right;
+	int begin = to, end = to;                                 // of the picture in this part
+	if (g.video_from >= 0) {
+		if (g.video_to >= 0 && g.video_to < end) end = g.video_to;
+		if (end < from) end = from;
+		begin = g.video_from < from ? from : g.video_from < end ? g.video_from : end;
 	}
+	out += (from - LEFT) * wide;
+	for (int n = (begin - from) * wide; n > 0; n--) *out++ = border;
+	for (int c = begin; c < end;) {
+		const int at = c - g.video_from, skip = at % group;
+		const uint16_t* w = p + (at - skip) / 4;
+		int n = (end - c) / group * group;
+		if (g_pairs_old) {  // pixel by pixel: see draw_until()
+			const int half = skip & 8 ? 0 : 8;
+			const uint32_t eight = g_planes[w[0] >> half & 255] | g_planes[w[1] >> half & 255] << 1 |
+			                       g_planes[w[2] >> half & 255] << 2 | g_planes[w[3] >> half & 255] << 3;
+			n = 8 - (skip & 7) < end - c ? 8 - (skip & 7) : end - c;
+			for (int i = 0, s = 28 - 4 * (skip & 7); i < n; i++, s -= 4) out[i] = g_colors[eight >> s & 15];
+		} else if (!skip && n) {
+			draw_groups(out, w, n);
+		} else {  // not the whole group
+			uint32_t pixels[16];
+			draw_groups((uint16_t*)pixels, w, group);
+			n = group - skip < end - c ? group - skip : end - c;
+			memcpy(out, (uint16_t*)pixels + skip * wide, (size_t)(n * wide) * 2);
+		}
+		out += n * wide;
+		c += n;
+	}
+	for (int n = (to - end) * wide; n > 0; n--) *out++ = border;
+}
+
+// The words of a line as an STE moves them to the left. Without the group read
+// before it, the line begins with 16 empty pixels, of which it moves out some.
+// Only the groups between two cycles from its beginning are there.
+static const uint16_t* scrolled(const uint16_t* p, int from, int to) {
+	static uint16_t moved[ST_LINE_CYCLES / 4 + 4];
+	const int n = g_ste.line_scroll, planes = g.res == 1 ? 2 : 4;
+	const int first = from > 0 ? from / 16 * 4 : 0, words = to / 4 + planes;
+	if (g_ste.line_prefetch) {
+		for (int i = first; i < words; i++) moved[i] = (uint16_t)(p[i] << n | p[i + planes] >> (16 - n));
+	} else {
+		for (int i = first; i < words; i++) moved[i] = (uint16_t)((i < planes ? 0 : p[i - planes] << n) | p[i] >> (16 - n));
+	}
+	return moved;
 }
 
 static void draw_until(int cycle) {
@@ -1229,16 +1386,20 @@ static void draw_until(int cycle) {
 	if (cycle <= from) return;
 	g.video_drawn = (int16_t)cycle;
 	if (!g_draw || y < 0 || y >= PICTURE_LINES) return;
-	if (memcmp(g_pairs_of, g.palette, sizeof(g_pairs_of))) make_pairs();
+	if (g_colors_ste != g_ste.on || memcmp(g_colors_of, g.palette, sizeof(g_colors_of))) make_colors();
+	// Some demos set a color every few pixels. For so few the pairs aren't worth it.
+	if (g_pairs_old && (cycle - from > 48 || g.res != 0 || g_w != 320)) make_pairs();
 	uint16_t* out = g_frame + y * g_w;
 	const uint32_t at = g.video_at & 0x3ffffe;
-	const bool none = !g.video_on || at + 256 > st_ram_size;
+	const bool none = !g.video_on || at + 288 > st_ram_size;
+	const uint16_t* p = st_ram + (at >> 1);
+	if (!none && g_ste.line_scroll && g.video_from >= 0) p = scrolled(p, from - g.video_from, cycle - g.video_from);
 	if (none) {
-		for (int i = (from - LEFT) * g_w / 320; i < (cycle - LEFT) * g_w / 320; i++) out[i] = (uint16_t)g_pairs[0];
+		for (int i = (from - LEFT) * g_w / 320; i < (cycle - LEFT) * g_w / 320; i++) out[i] = g_colors[0];
 	} else if (from == LEFT && cycle == RIGHT && g.video_from == LEFT && g.video_to == RIGHT) {
-		draw_line(out, st_ram + (at >> 1));
+		draw_groups(out, p, RIGHT - LEFT);
 	} else {
-		draw_part(out, st_ram + (at >> 1), from, cycle);
+		draw_part(out, p, from, cycle);
 	}
 }
 
@@ -1246,7 +1407,7 @@ static void draw_until(int cycle) {
 // the frequency are at certain cycles. Programs change them there for a moment:
 // the end is missed and the right border opens, and so on. How many bytes the
 // line reads then is what they scroll with.
-static void video_step(int cycle) {
+static void picture_steps(int cycle) {
 	const bool high = g.res & 2, hz60 = !(g.sync & 2);
 	switch (cycle) {
 		case 4:
@@ -1275,6 +1436,7 @@ static void video_step(int cycle) {
 			g.video_to = high ? ST_LINE_CYCLES : 464;
 			g.video_left = high;
 			break;
+		case 500:
 		case 504: {  // whether the next line has a picture
 			const int next = g.video_line + 1;
 			if (next == (hz60 ? 34 : FIRST_LINE)) {
@@ -1288,23 +1450,49 @@ static void video_step(int cycle) {
 	}
 }
 
+// The same, and what an STE takes over of its registers for the line then
+static void video_step(int cycle) {
+	if (!cycle) {
+		g_ste.left_open = g.res & 2;
+		return;
+	}
+	const bool began = g.video_from >= 0, ended = g.video_to >= 0;
+	picture_steps(cycle);
+	if (!g_ste.on) return;
+	// Back from the high resolution right at cycle 4: only an STE begins then, a
+	// bit later than with the usual trick. With the right border open as well a
+	// line has 224 bytes, and its planes stay in order.
+	if (cycle == 4 && g_ste.left_open && g.video_from < 0) g.video_from = 16;
+	if (!began && g.video_from >= 0) {
+		g_ste.line_scroll = g_ste.scroll;
+		g_ste.line_prefetch = g_ste.prefetch;
+		if (g_ste.wider && g.video_from >= 16) g.video_from -= 16;
+	}
+	if (!ended && g.video_to >= 0) {
+		int group = g_ste.line_scroll && g_ste.line_prefetch ? (g.res == 1 ? 4 : 8) : 0;
+		if (group && g.video_from == 4 && g.video_to == 464) group = 2;  // 230 bytes: part of it was read already
+		g_ste.line_extra = (uint16_t)(group + g_ste.line_offset * 2);
+	}
+}
+
 static void video_line_end(void) {
-	if (g.video_on && g.video_from >= 0) g.video_at += (uint32_t)(g.video_to - g.video_from) / 2;
+	if (g.video_on && g.video_from >= 0) g.video_at += (uint32_t)(g.video_to - g.video_from) / 2 + g_ste.line_extra;
 	g.video_on = g.video_next;
 	g.video_line_start += ST_LINE_CYCLES;
 	if (++g.video_line == ST_LINES) {
 		g.video_line = 0;
-		g.video_at = g.video_base;
+		g.video_at = picture_base();
 	}
 	g.video_cycle = 0;
 	g.video_from = g.video_to = -1;
 	g.video_drawn = LEFT;
 }
 
-static const int16_t STEPS[] = {4, 52, LEFT, 164, 372, RIGHT, 464, 504, INT16_MAX};
+static int16_t STEPS[] = {0, 4, 52, LEFT, 164, 372, RIGHT, 464, 504, INT16_MAX};
 static uint8_t g_next_step[ST_LINE_CYCLES / 4 + 1];  // the first one from a cycle on, by the cycle / 4
 
-static void find_steps(void) {
+void st_find_steps(void) {
+	STEPS[8] = g_ste.on ? 500 : 504;
 	for (int i = 0, c = 0; c <= ST_LINE_CYCLES; c += 4) {
 		while (STEPS[i] < c) i++;
 		g_next_step[c / 4] = (uint8_t)i;
@@ -1351,14 +1539,22 @@ static void color_changes(int64_t t) {
 // The monochrome monitor's picture, whole, as the memory is when its last line
 // has been shown. There is nothing to change in the middle of it but the memory.
 static void draw_mono(void) {
-	const uint32_t at = g.video_at & 0x3ffffe;
-	if (at + MONO_PICTURE_LINES * MONO_LINE_BYTES > st_ram_size) {
+	const uint32_t at = g.video_at & 0x3ffffe, line = mono_line_bytes();
+	if (at + MONO_PICTURE_LINES * line > st_ram_size) {
 		memset(g_mono_frame, 0, MONO_PICTURE_LINES * MONO_LINE_BYTES);
 		return;
 	}
 	const uint16_t flip = g.palette[0] & 1 ? 0xffff : 0;  // color 0's lowest bit: whether a 0 is white
 	const uint16_t* p = st_ram + (at >> 1);
-	for (int i = 0; i < MONO_PICTURE_LINES * MONO_LINE_BYTES / 2; i++) g_mono_frame[i] = p[i] ^ flip;
+	if (line == MONO_LINE_BYTES) {
+		for (int i = 0; i < MONO_PICTURE_LINES * MONO_LINE_BYTES / 2; i++) g_mono_frame[i] = p[i] ^ flip;
+		return;
+	}
+	uint16_t* out = g_mono_frame;
+	const int n = g_ste.scroll;
+	for (int y = 0; y < MONO_PICTURE_LINES; y++, p += line / 2)
+		for (int x = 0; x < MONO_LINE_BYTES / 2; x++)
+			*out++ = (uint16_t)(n ? p[x] << n | p[x + 1] >> (16 - n) : p[x]) ^ flip;
 }
 
 // ---- Running ---------------------------------------------------------------------------------
@@ -1371,20 +1567,33 @@ static void run_until(int64_t end) {
 		}
 		if (g.out_head != g.out_tail && g.out_next < to) to = g.out_next;
 		if (g.fdc_next < to) to = g.fdc_next;
+		if (g_ste_next < to) to = g_ste_next;
 		if (to > g.now) {
 			update_irq();
+			g_cpu_runs = true;
 			const int used = st_cpu_run((int)(to - g.now + 3) & ~3);  // the CPU's memory cycles are every 4
 			g.now += used;
 			st_cpu_done();
+			g_cpu_runs = false;
 		}
 		timers_due();
 		keyboard_due();
 		fdc_due();
+		if (g.now >= g_ste_next) st_ste_due();
 	}
 }
 
+// The sound of a picture. What the STE plays from memory is read line by line,
+// since programs write behind the place that it is at.
+static void sound_end(void) {
+	psg_until(g.line_start);
+	if (!g_ste.on) return;
+	st_ste_sound_until(g.line_start);
+	st_ste_sound_mix(g_audio, g_audio_n);
+}
+
 static void run_mono_frame(void) {
-	g.video_at = g.video_base;
+	g.video_at = picture_base();
 	for (g.line = 0; g.line < MONO_LINES; g.line++) {
 		if (g.line) {
 			g.hbl = true;
@@ -1398,14 +1607,16 @@ static void run_mono_frame(void) {
 		}
 		run_until(g.line_start + MONO_LINE_CYCLES);
 		g.line_start += MONO_LINE_CYCLES;
+		if (g_ste.on) st_ste_sound_until(g.line_start);
 		if (g.line == MONO_FIRST_LINE + MONO_PICTURE_LINES - 1 && g_draw) draw_mono();
 	}
-	psg_until(g.line_start);
+	sound_end();
 }
 
 void st_run_frame(bool draw) {
 	g_audio_n = 0;
 	g_draw = draw;
+	if (g_ste.on) st_ste_sound_begin(g.psg_at, g.psg_frac, g_rate);
 	if (g_more.mono) return run_mono_frame();
 	const uint16_t w = g.res == 1 ? 640 : 320;
 	if (w != g_w) {
@@ -1420,7 +1631,7 @@ void st_run_frame(bool draw) {
 		if (g.line)
 			g.hbl = true;
 		else
-			run_until(g.line_start + 64);
+			run_until(g.line_start + (g_ste.on ? 68 : 64));
 		if (!g.line) g.vbl = true;
 		// Also if timer B isn't counting yet: Turrican starts it again just after
 		// the beginning of a line, which counts then
@@ -1433,9 +1644,10 @@ void st_run_frame(bool draw) {
 		}
 		run_until(g.line_start + ST_LINE_CYCLES);
 		g.line_start += ST_LINE_CYCLES;
+		if (g_ste.on) st_ste_sound_until(g.line_start);
 		video_until(g.line_start);
 	}
-	psg_until(g.line_start);
+	sound_end();
 }
 
 void st_frame_size(uint16_t* w, uint16_t* h) {
@@ -1482,6 +1694,7 @@ void st_reset_devices(void) {
 	g.fdc_status = 0;
 	g.fdc_type1 = true;
 	g.dma_count = g.dma_fill = g.dma_bytes = 0;
+	st_ste_reset();
 }
 
 static void poke32(uint32_t a, uint32_t v) {
@@ -1495,6 +1708,7 @@ void st_reset(void) {
 	g_more.disk_from_b = 0;
 	st_reset_devices();
 	keyboard_reset();
+	st_find_steps();
 	g.noise = 1;
 	g.random = 1;
 	g.fdc_dir = 1;
@@ -1517,6 +1731,16 @@ void st_reset(void) {
 	st_cpu_run(0);
 }
 
+// TOS 1.06 and 1.62 give a hard disk at the DMA port 10 s from the start to run
+// up. There is none, drive C works without it, so they need not wait.
+static void shorten_wait(uint16_t* rom, size_t words) {
+	static const uint16_t WAIT[] = {0x223c, 0, 2000, 0x92b9, 0, 0x04ba};  // move.l #2000,d1; sub.l $4ba,d1
+	const size_t n = sizeof(WAIT) / sizeof(WAIT[0]);
+	if (rom[1] != 0x0106 && rom[1] != 0x0162) return;
+	for (size_t i = 0; i + n <= words; i++)
+		if (!memcmp(rom + i, WAIT, sizeof(WAIT))) rom[i + 2] = 10;  // in 1/200 s: the least that TOS waits
+}
+
 static bool set_tos(const uint8_t* tos, size_t size) {
 	if (size < 0x20000 || size > 0x100000) return false;
 	const uint32_t base = (uint32_t)tos[8] << 24 | tos[9] << 16 | tos[10] << 8 | tos[11];
@@ -1526,6 +1750,7 @@ static bool set_tos(const uint8_t* tos, size_t size) {
 	uint16_t* rom = malloc(size);
 	if (!rom) return false;
 	for (size_t i = 0; i < size; i += 2) rom[i >> 1] = (uint16_t)(tos[i] << 8 | tos[i + 1]);
+	shorten_wait(rom, size >> 1);
 	free(st_rom);
 	st_rom = rom;
 	st_rom_base = base;
@@ -1544,8 +1769,14 @@ void st_set_monitor(bool mono) {
 	st_reset();
 }
 
+void st_set_model(bool ste) {
+	g_ste.on = ste;
+	st_reset();
+}
+
 bool st_start(const st_config_t* c) {
 	st_stop();
+	g_ste.on = c->ste;
 	g_more.mono = c->mono;
 	if (!set_tos(c->tos, c->tos_size)) return false;
 	st_ram_size = c->ram_size;
@@ -1554,8 +1785,6 @@ bool st_start(const st_config_t* c) {
 	g_mono_frame = malloc(MONO_PICTURE_LINES * MONO_LINE_BYTES);
 	if (!st_ram || !g_frame || !g_mono_frame || !st_cpu_init()) return st_stop(), false;
 	g_rate = c->sample_rate;
-	make_pairs();
-	find_steps();
 	for (int i = 0; i < 256; i++) {
 		g_planes[i] = 0;
 		for (int b = 0; b < 8; b++)

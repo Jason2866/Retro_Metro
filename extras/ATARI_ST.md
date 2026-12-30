@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Atari ST
 
-What is special about Atari ST games on Retro_Metro, and what to try when one doesn't work. The Atari ST is still a prototype. It is a plain ST with 2 MB of memory, two floppy drives and a color or monochrome monitor, not an STE, TT or Falcon.
+What is special about Atari ST games on Retro_Metro, and what to try when one doesn't work. The Atari ST is still a prototype. It is an ST or [STE](#st-or-ste) with 2 MB of memory, two floppy drives and a color or monochrome monitor, not a TT or Falcon.
 
 ## If a game doesn't work
 
@@ -19,7 +19,8 @@ What is special about Atari ST games on Retro_Metro, and what to try when one do
 | The game asks for another disk | Press **L** once, or **Print Screen** on a USB keyboard. Wait for a second, then go on in the game |
 | The picture stands still after a choice | The game may be loading. Dungeon Master takes about 85 seconds to enter the dungeon |
 | The picture is garbled, or the game says that it needs a color monitor (or a monochrome one) | Choose the other [monitor](#the-monitor) |
-| A white screen from the start | The chosen TOS is for another Atari, such as TOS 1.62 for the STE. Choose another one |
+| A white screen from the start | The chosen TOS is for another Atari, such as TOS 1.62 with **Computer** set to ST. Choose another one |
+| The game says that it needs an STE | Set **Computer** to [STE](#st-or-ste) |
 | A crash after loading a save state | The state was saved with another TOS. Choose that TOS, then load the state again |
 
 ## Files on the card
@@ -65,9 +66,21 @@ The choice is kept for this game only. Other games keep theirs.
 |---|---|
 | 1.04 | recommended |
 | 1.02 | works. For games that don't like 1.04 |
-| 2.06 | works, but takes over a minute to start |
+| 2.06 | works on the ST and the STE, but tests the memory for over a minute at the start. A key on a USB keyboard skips the test |
 | EmuTOS | free. Use the 192 KB images, such as `etos192uk.img` or `etos192de.img` |
-| 1.06, 1.62 | "STE only" in the menu: 1.62 doesn't start, 1.06 hasn't been tried |
+| 1.62 | "STE only" in the menu. Recommended for the [STE](#st-or-ste) |
+| 1.06 | "STE only" in the menu. The German one starts to the desktop. The file has to have 256 KB: with one of 192 KB, which lacks the end, the STE doesn't get there |
+
+## ST or STE
+
+The STE of 1989 is an ST with 4096 colors instead of 512, sampled sound, smooth scrolling, and the blitter, a chip that copies pictures. Few games need it. They usually have "STE" in their name or say so when they start.
+
+1. Copy an STE's TOS to `/bios`, best **TOS 1.62**. The usual TOS 1.04 doesn't work on an STE.
+2. Start the game, open the in-game menu and set **Computer** to **STE**. The Atari starts again, so **anything you haven't saved is lost**.
+
+If you haven't chosen a TOS for this game yourself, a fitting one is taken: TOS 1.62 for the STE and TOS 1.04 for the ST. The choice is kept for this game only, and a save state brings its computer with it.
+
+Leave everything else on ST, the default: some older games don't run on an STE.
 
 ## The monitor
 
@@ -112,6 +125,17 @@ With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4,
 
 The buttons can be changed in the in-game menu under **Buttons**.
 
+**Pinball games** often listen only to the keyboard. Set **Controller** to **Pinball keys** in the in-game menu, and the controller presses these keys instead of being the mouse or the joystick. The choice is kept for this game only.
+
+| Button | Key | In Obsession |
+|---|---|---|
+| L / R | left / right Shift | the flippers |
+| D-pad | arrow keys | down: the plunger |
+| A | Space | start |
+| Select held + up, right, down, left | F1, F2, F3, F4 | choose the table |
+
+With Select held, the other buttons are F5 to F10, in the order of the digits above. X, Y, Start and Select alone stay as they are. L no longer changes disks: use Print Screen on a USB keyboard for that, or switch back.
+
 **A USB keyboard** is the Atari's keyboard. **F11** does the same as R, **Print Screen** (Druck on a German keyboard) does the same as L, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo.
 
 **If the function keys do nothing,** hold **Fn** as well. On many keyboards, such as Logitech's and Apple's, F1 to F12 change the brightness or the volume unless Fn is held, and Retro_Metro doesn't use those keys. Many Logitech keyboards switch to plain function keys for good with **Fn + Esc**.
@@ -129,11 +153,11 @@ Disks such as Oxyd and GFA BASIC don't start by themselves:
 
 ## The ST as a computer
 
-If there is a TOS in `/bios`, the list of games also has **Atari ST Color** and **Atari ST Monochrome**. They start the ST with that monitor and no program, up to the desktop.
+If there is a TOS in `/bios`, the list of games also has **Atari ST Color** and **Atari ST Monochrome**. They start the ST with that monitor and no program, up to the desktop. With a TOS for the STE, best 1.62, there is **Atari STE** as well.
 
-- Drive A has an empty disk. What you write to it is kept, separately for each of the two.
+- Drive A has an empty disk. What you write to it is kept, separately for each of them.
 - If you already have the [hard disk](#a-hard-disk), it is switched on from the start. Otherwise switch it on in the in-game menu.
-- TOS version, drive B and the hard disk are remembered for each of the two. The monitor is always the one in the name.
+- TOS version, drive B and the hard disk are remembered for each of them. The monitor is always the one in the name. The STE starts with the color monitor, and there your choice of the monitor is remembered.
 
 ## Writing your own programs
 
@@ -167,6 +191,7 @@ The hard disk is one file, `Hard disk.img`, next to your own disks. It is a FAT1
 
 ## What is missing
 
-- the STE's sound, colors and scrolling, and the blitter
+- on the STE: bass and treble, stereo (both channels are mixed), and the extra joystick ports
+- pictures in the border: games that draw above, below or beside the normal picture lose that part
 - formatting disks, and hard disk images with partitions
 - a second joystick
