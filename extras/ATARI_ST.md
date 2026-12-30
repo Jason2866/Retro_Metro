@@ -158,7 +158,7 @@ The hard disk is one file, `Hard disk.img`, next to your own disks. It is a FAT1
 
 ## Saving
 
-- **What a game writes to its disks is kept,** such as high scores and saved games. The disk images on the card are never changed: the changes are in `/retro_metro/saves/atarist/<name of the game>.sav`. Delete that file to have the original disks back.
+- **What a game writes to its disks is kept,** such as high scores and saved games. The disk images on the card are never changed: the changes are in `/retro_metro/saves/atarist/<name of the game>.sav`. To have the original disks back, quit the game and delete that file. If **Load state on start** is on, switch it off or delete the `.auto` file with the same name as well: that state has the changed disks in it.
 - **Your own disks** are for programs and files of your own. Choose **Drive B** in the in-game menu, then **My disk 1** to **My disk 9**. A new one is empty and formatted, with 720 KB. Every game and program can use the same disks, and you can change them at any time. For the second disk of a game, choose **Game's disk** again.
 - Your disks are in `/retro_metro/saves/atarist` as `My disk 1.st` and so on. They are plain disk images, which other emulators and many computers can read.
 - **Save state** in the in-game menu keeps the computer as it is, with the game's disks. Loading one takes these back to how they were then. Your own disks and the hard disk stay as they are. Don't save a state while a program is writing a file to one of them, or has it open: after loading that state, the program would go on with a file that has changed.

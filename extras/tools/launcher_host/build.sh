@@ -78,7 +78,7 @@ rm -f "$BUILD"/zx/*.o
 
 # Atari ST: Musashi (src/machines/st/core), which st_cpu.c includes, and the machine around it.
 mkdir -p "$BUILD/st"
-(cd "$BUILD/st" && for f in "$SRC/machines/st"/st_*.c; do cc -O2 -g -std=gnu11 -Wall -I"$SRC" -c "$f"; done && c++ -O2 -g -std=c++17 -Wall -I"$SRC" -c "$SRC/machines/st/rm_st.cpp")
+(cd "$BUILD/st" && for f in "$SRC/machines/st"/st_*.c; do cc -O2 -g -std=gnu11 -Wall -I"$SRC" -c "$f" || exit 1; done && c++ -O2 -g -std=c++17 -Wall -I"$SRC" -c "$SRC/machines/st/rm_st.cpp")
 
 # Game Boy Advance: mGBA core plus Retro_Metro's SD-backed ROM cache. The JIT makes
 # RISC-V code, so gba_interpreter.c takes the place of it and of the block cache.
