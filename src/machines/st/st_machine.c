@@ -1229,7 +1229,9 @@ bool st_io_write(uint32_t a, bool word, uint32_t v) {
 		return true;
 	}
 	if (a >= 0xff8240 && a < 0xff8260) {  // a byte goes to both halves
-		color_changes(access_time());
+		// The STE shows it 2 pixels later: pictures with a color change every few
+		// pixels have wrong dots otherwise.
+		color_changes(access_time() + (g_ste.on ? 2 : 0));
 		g.palette[(a - 0xff8240) >> 1] = (uint16_t)((word ? v : v << 8 | v) & (g_ste.on ? 0xfff : 0x777));
 	} else if ((a & ~1u) == 0xff8604) {
 		if (word || (a & 1)) dma_write_data((uint16_t)v);
