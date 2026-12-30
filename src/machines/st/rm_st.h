@@ -24,6 +24,8 @@
 // the buttons are the digits, as for the Spectrum: 1 2 3 4 around the D-pad from
 // the top, A 5, B 6, X 7, Y 8, L 9, R 0.
 //
+// With "Pinball keys" in the in-game menu it is keys instead: L and R are the two
+// Shifts, the D-pad the arrows, A is Space, and Select held gives F1 to F10.
 // A USB mouse is the mouse at any time, also while the controller is the joystick.
 
 #ifndef RM_ST_H

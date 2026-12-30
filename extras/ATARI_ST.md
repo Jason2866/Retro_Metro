@@ -125,6 +125,17 @@ With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4,
 
 The buttons can be changed in the in-game menu under **Buttons**.
 
+**Pinball games** often listen only to the keyboard. Set **Controller** to **Pinball keys** in the in-game menu, and the controller presses these keys instead of being the mouse or the joystick. The choice is kept for this game only.
+
+| Button | Key | In Obsession |
+|---|---|---|
+| L / R | left / right Shift | the flippers |
+| D-pad | arrow keys | down: the plunger |
+| A | Space | start |
+| Select held + up, right, down, left | F1, F2, F3, F4 | choose the table |
+
+With Select held, the other buttons are F5 to F10, in the order of the digits above. X, Y, Start and Select alone stay as they are. L no longer changes disks: use Print Screen on a USB keyboard for that, or switch back.
+
 **A USB keyboard** is the Atari's keyboard. **F11** does the same as R, **Print Screen** (Druck on a German keyboard) does the same as L, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo.
 
 **If the function keys do nothing,** hold **Fn** as well. On many keyboards, such as Logitech's and Apple's, F1 to F12 change the brightness or the volume unless Fn is held, and Retro_Metro doesn't use those keys. Many Logitech keyboards switch to plain function keys for good with **Fn + Esc**.

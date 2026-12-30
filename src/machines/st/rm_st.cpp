@@ -29,12 +29,13 @@
 namespace {
 
 const char TOS_SETTING[] = "game.st_tos", MODEL_SETTING[] = "game.st_model", MONITOR_SETTING[] = "game.st_monitor", DRIVE_B_SETTING[] = "game.st_drive_b",
-           HARD_SETTING[] = "game.st_hard_disk";
+           HARD_SETTING[] = "game.st_hard_disk", CONTROLLER_SETTING[] = "game.st_controller";
 const size_t MAX_DISK = 4 * 1024 * 1024;
 const size_t MAX_DISKS = 6;
 const uint32_t RAM = 2048 * 1024;  // Oxyd is content with 2 MB, but not with 1
 
 bool g_running, g_joystick, g_draw = true;
+bool g_pinball;        // the controller is keys that pinball games use: "game.st_controller"
 bool g_by_hand;        // the player has chosen: no more switching by itself
 uint8_t g_disagree;    // frames that the program has wanted the other one
 int g_notice;          // frames that the notice stays on the screen
@@ -657,22 +658,25 @@ std::string read_line(FILE* f) {
 
 // The player's choices for this game: the TOS by name, since a file may be
 // renamed, else the first; then the monitor, the player's disk in drive B,
-// the hard disk and the STE, a line each.
+// the hard disk, the STE and the pinball keys, a line each.
 size_t read_choices(int* own, bool* hard) {
 	std::string name;
 	bool mono = false, ste = false;
+	g_pinball = false;
 	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
 		name = read_line(f);
 		mono = read_line(f) == "monochrome";
 		for (std::string s; !(s = read_line(f)).empty();) {
 			if (s == "hard disk") *hard = true;
 			else if (s == "STE") ste = true;
+			else if (s == "pinball keys") g_pinball = true;
 			else sscanf(s.c_str(), "My disk %d", own);
 		}
 		fclose(f);
 	}
 	monitor_is(mono);
 	model_is(ste);
+	rm_settings_set(CONTROLLER_SETTING, g_pinball);
 	for (size_t i = 0; i < g_toses.size(); i++)
 		if (g_toses[i].name == name) return i;
 	return 0;
@@ -687,6 +691,7 @@ void keep_choices() {
 		if (g_own_no) fprintf(f, "My disk %d\n", g_own_no);
 		if (st_hard_on()) fprintf(f, "hard disk\n");
 		if (g_is_ste) fprintf(f, "STE\n");
+		if (g_pinball) fprintf(f, "pinball keys\n");
 		fclose(f);
 	}
 }
@@ -737,6 +742,11 @@ void configure(const char*) {
 	if (own != g_own_no) {
 		own_disk(own);
 		st_insert(1, disk_b());
+		keep_choices();
+	}
+	const bool pinball = rm_settings_get(CONTROLLER_SETTING) != 0;
+	if (pinball != g_pinball) {
+		g_pinball = pinball;
 		keep_choices();
 	}
 	const bool hard = rm_settings_get(HARD_SETTING) != 0;
@@ -1023,13 +1033,13 @@ void controls() {
 	uint8_t want[16] = {};
 	hold_keyboard(want);
 	if (g_escape) g_escape--;
-	if (b & RM_BTN_SELECT) {  // the digits; alone, Escape when it is let go
+	if (b & RM_BTN_SELECT) {  // the digits, or F1 to F10 for pinball; alone, Escape when it is let go
 		static const uint32_t ORDER[] = {RM_BTN_UP, RM_BTN_RIGHT, RM_BTN_DOWN, RM_BTN_LEFT, RM_BTN_A,
 		                                 RM_BTN_B,  RM_BTN_X,     RM_BTN_Y,    RM_BTN_L,    RM_BTN_R};
 		if (!g_select) g_select = 1;
 		for (int i = 0; i < 10; i++)
 			if (b & ORDER[i]) {
-				hold(want, (uint8_t)(2 + i));
+				hold(want, (uint8_t)((g_pinball ? 0x3b : 2) + i));
 				g_select = 2;
 			}
 		b = 0;
@@ -1042,7 +1052,16 @@ void controls() {
 	g_before = b;
 	const bool f11 = key_held(0x44), pressed = f11 && !g_f11;
 	g_f11 = f11;
-	if ((changed & b & RM_BTN_R) || pressed) {
+	if (g_pinball) {  // the flippers and the plunger; none of the usual below
+		static const struct {
+			uint32_t button;
+			uint8_t scancode;
+		} PINBALL[] = {{RM_BTN_L, 0x2a},    {RM_BTN_R, 0x36},     {RM_BTN_UP, 0x48}, {RM_BTN_DOWN, 0x50},
+		               {RM_BTN_LEFT, 0x4b}, {RM_BTN_RIGHT, 0x4d}, {RM_BTN_A, 0x39}};
+		for (const auto& k : PINBALL)
+			if (b & k.button) hold(want, k.scancode);
+		b &= ~(uint32_t)(RM_BTN_L | RM_BTN_R | RM_BTN_UP | RM_BTN_DOWN | RM_BTN_LEFT | RM_BTN_RIGHT | RM_BTN_A | RM_BTN_B);
+	} else if ((changed & b & RM_BTN_R) || pressed) {
 		g_by_hand = true;
 		use_joystick(!g_joystick);
 	} else if (g_by_hand || st_wants_joystick() == g_joystick) {
