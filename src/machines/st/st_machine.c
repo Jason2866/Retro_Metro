@@ -1070,13 +1070,19 @@ static int64_t access_time(void) {
 	return g.now + st_cpu_access();
 }
 
+// From one line of the monochrome picture to the next. The STE can skip some.
+static uint32_t mono_line_bytes(void) {
+	return MONO_LINE_BYTES + g_ste.line_offset * 2u + (g_ste.scroll ? 2 : 0);
+}
+
 static uint32_t video_counter(void) {
 	if (g_more.mono) {
 		const int line = g.line - MONO_FIRST_LINE;
 		if (line < 0) return g.video_at;
-		if (line >= MONO_PICTURE_LINES) return g.video_at + MONO_PICTURE_LINES * MONO_LINE_BYTES;
+		if (line >= MONO_PICTURE_LINES) return g.video_at + MONO_PICTURE_LINES * mono_line_bytes();
 		const int64_t in = access_time() - g.line_start;
-		return g.video_at + (uint32_t)(line * MONO_LINE_BYTES + (in < MONO_PICTURE_CYCLES ? (int)in / 4 * 2 : MONO_LINE_BYTES));
+		return g.video_at + (uint32_t)line * mono_line_bytes() +
+		       (in < MONO_PICTURE_CYCLES ? (uint32_t)in / 4 * 2 : mono_line_bytes());
 	}
 	video_steps(access_time(), false);
 	const int seen = g.video_cycle - 8;  // it is a little late
@@ -1533,19 +1539,17 @@ static void color_changes(int64_t t) {
 // The monochrome monitor's picture, whole, as the memory is when its last line
 // has been shown. There is nothing to change in the middle of it but the memory.
 static void draw_mono(void) {
-	const uint32_t at = g.video_at & 0x3ffffe;
-	if (at + MONO_PICTURE_LINES * MONO_LINE_BYTES > st_ram_size) {
+	const uint32_t at = g.video_at & 0x3ffffe, line = mono_line_bytes();
+	if (at + MONO_PICTURE_LINES * line > st_ram_size) {
 		memset(g_mono_frame, 0, MONO_PICTURE_LINES * MONO_LINE_BYTES);
 		return;
 	}
-	const uint32_t line = MONO_LINE_BYTES + g_ste.line_offset * 2u + (g_ste.scroll ? 2 : 0);
 	const uint16_t flip = g.palette[0] & 1 ? 0xffff : 0;  // color 0's lowest bit: whether a 0 is white
 	const uint16_t* p = st_ram + (at >> 1);
 	if (line == MONO_LINE_BYTES) {
 		for (int i = 0; i < MONO_PICTURE_LINES * MONO_LINE_BYTES / 2; i++) g_mono_frame[i] = p[i] ^ flip;
 		return;
 	}
-	if (at + MONO_PICTURE_LINES * line + 2 > st_ram_size) return;
 	uint16_t* out = g_mono_frame;
 	const int n = g_ste.scroll;
 	for (int y = 0; y < MONO_PICTURE_LINES; y++, p += line / 2)
