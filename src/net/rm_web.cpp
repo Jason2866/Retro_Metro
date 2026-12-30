@@ -434,8 +434,8 @@ void list(int sock, const std::string& full) {
 	DIR* d = opendir(full.empty() ? "/" : full.c_str());
 	if (!d) return reply(sock, 404, "No such folder");
 	std::string out = "[";
-	bool first = true;
-	while (struct dirent* e = g_paused ? nullptr : readdir(d)) {
+	bool first = true, cut = false;  // cut: a game started meanwhile, even if it has ended by now
+	while (struct dirent* e = (cut = g_paused) ? nullptr : readdir(d)) {
 		std::string name = e->d_name;
 		if (name == "." || name == "..") continue;
 		std::string p = full + "/" + name;
@@ -456,7 +456,7 @@ void list(int sock, const std::string& full) {
 		first = false;
 	}
 	closedir(d);
-	if (g_paused) return reply(sock, 503, PLAYING);
+	if (cut) return reply(sock, 503, PLAYING);
 	out += "]";
 	reply(sock, 200, out, "application/json");
 }
