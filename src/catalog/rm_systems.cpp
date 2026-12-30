@@ -4,8 +4,10 @@
 
 #include "catalog/rm_systems.h"
 
+#include <stdio.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 // Order here is the order systems appear in the launcher.
 // Extensions are what the planned cores load, plus .zip (a zip holding one
@@ -23,6 +25,7 @@ const rm_system_info_t RM_SYSTEMS[] = {
 	{"atari2600", "atari2600", "", "Atari 2600", "Atari 2600", ".a26 .bin .zip"},
 	{"arcade", "arcade", "mame mame-libretro fbneo", "Arcade", "Arcade", ".zip"},
 	{"zxspectrum", "zxspectrum", "spectrum zx", "Sinclair ZX Spectrum", "ZX Spectrum", ".tap .tzx .z80 .sna .zip"},
+	{"atarist", "atarist", "st", "Atari ST", "Atari ST", ".st .msa .stx .zip"},
 	{"atarilynx", "atarilynx", "", "Atari Lynx", "Lynx", ".lnx .zip"},
 	{"coleco", "coleco", "colecovision", "ColecoVision", "ColecoVision", ".col .rom .zip"},
 	{"doom", "ports/doom", "doom", "Doom", "Doom", ".wad"},
@@ -105,6 +108,17 @@ bool rm_is_basic(const char* path) {
 
 bool rm_is_own_program(const char* path) {
 	return strstr(path, "/" RM_PROGRAMS_FOLDER "/") != nullptr;
+}
+
+bool rm_read_tos_header(const char* path, uint8_t h[RM_TOS_HEADER]) {
+	struct stat st;
+	if (stat(path, &st) || st.st_size < 0x20000 || st.st_size > 0x100000) return false;
+	FILE* f = fopen(path, "rb");
+	if (!f) return false;
+	const bool read = fread(h, 1, RM_TOS_HEADER, f) == RM_TOS_HEADER;
+	fclose(f);
+	// It starts with a branch, and has its own address in the ST's memory at 8
+	return read && h[0] == 0x60 && !h[8] && (h[9] == 0xfc || h[9] == 0xe0) && !h[10] && !h[11];
 }
 
 const char* const* rm_spectrum_rom_names(bool is128) {

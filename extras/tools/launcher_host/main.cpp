@@ -451,8 +451,10 @@ static const launcher_platform_t g_platform = {on_play, on_action, on_info, on_s
 // ---- Interactive -------------------------------------------------------------
 
 static uint32_t keyboard_buttons(const rm_keyboard_t *keys) {
-  const bool spectrum = g_s.on && rm_game_runner_playing() && !strcmp(rm_game_system(), "zxspectrum");
-  const rm_keyboard_mode_t mode = spectrum ? RM_KEYBOARD_SPECTRUM : launcher_keyboard_open() ? RM_KEYBOARD_TEXT : RM_KEYBOARD_PAD;
+  const char *playing = g_s.on && rm_game_runner_playing() ? rm_game_system() : "";
+  const rm_keyboard_mode_t mode = !strcmp(playing, "zxspectrum") ? RM_KEYBOARD_SPECTRUM
+                                  : !strcmp(playing, "atarist") ? RM_KEYBOARD_ATARI_ST
+                                  : launcher_keyboard_open() ? RM_KEYBOARD_TEXT : RM_KEYBOARD_PAD;
   return rm_keyboard_update(keys, mode, rm_settings_get("input.keyboard"), launcher_type);
 }
 
@@ -866,7 +868,10 @@ static int run_script(const char *script) {
         for (int k = 0; k < 3 * 256; k++) {
           const uint8_t mods[] = {0, 0x02, 0x40}, m = mods[k / 256];
           if (rm_keyboard_char((uint8_t)k, m, rm_settings_get("input.keyboard")) != c) continue;
-          g_script_keys = {m, {(uint8_t)k}};
+          // Apple's keyboards report these two the other way round (rm_keyboard_update)
+          const bool apple = rm_settings_get("input.keyboard") == 2;
+          const uint8_t u = (uint8_t)k;
+          g_script_keys = {m, {(uint8_t)(apple && u == 0x35 ? 0x64 : apple && u == 0x64 ? 0x35 : u)}};
           advance(120, 0);
           g_script_keys = {};
           advance(120, 0);

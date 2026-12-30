@@ -11,6 +11,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -47,16 +48,22 @@ const rm_arcade_set_t* rm_arcade_set(const char* filename);
 // Its title ("pacman.zip" -> "Pac-Man"), NULL if Retro_Metro doesn't run that set.
 const char* rm_arcade_title(const char* filename);
 
-// ---- The Spectrum as a computer ----
+// ---- The Spectrum and the Atari ST as computers ----
 // Entries of the catalog that are no files: "48K BASIC.basic" and "128K
-// BASIC.basic" start the machine with nothing loaded. What the player writes
-// there is kept as a snapshot in this folder of the system's folder.
+// BASIC.basic", or the two of the ST below, start the machine with nothing
+// loaded. What the player writes on the Spectrum is kept as a snapshot in this
+// folder of the system's folder.
 #define RM_BASIC_EXT ".basic"
 #define RM_PROGRAMS_FOLDER "My programs"
 bool rm_is_basic(const char* path);       // one of those entries
 bool rm_is_own_program(const char* path);  // a file in RM_PROGRAMS_FOLDER
 // The file names a Spectrum ROM may have in <card>/bios, up to NULL.
 const char* const* rm_spectrum_rom_names(bool is128);
+#define RM_ST_COLOR "Atari ST Color" RM_BASIC_EXT
+#define RM_ST_MONO "Atari ST Monochrome" RM_BASIC_EXT
+#define RM_TOS_HEADER 0x30
+// Reads a file's first bytes. False: it isn't an Atari's TOS.
+bool rm_read_tos_header(const char* path, uint8_t h[RM_TOS_HEADER]);
 
 #ifdef __cplusplus
 }

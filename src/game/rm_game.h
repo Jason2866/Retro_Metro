@@ -60,6 +60,10 @@ typedef struct {
 	// the volume setting).
 	void (*audio_resume)(void* ctx);
 	void* ctx;
+	// Optional: like present(), for a machine's frame_1bit(). False if it can't
+	// show it (the size, no memory): the same frame then comes to present().
+	bool (*present_1bit)(const uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* rect, bool refit,
+	                     void* ctx);
 } rm_game_platform_t;
 
 typedef enum {

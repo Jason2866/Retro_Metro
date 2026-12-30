@@ -10,6 +10,7 @@
 #include <strings.h>
 
 #include <chrono>
+#include <string>
 
 // The board: esp_rom/include/miniz.h, whose functions live in the P4's mask
 // ROM. The host: extras/tools/host_common/miniz.
@@ -129,7 +130,7 @@ rm_rom_status_t for_each_member(const uint8_t* cd, size_t cd_size, uint16_t coun
 }
 
 // `want`: the member whose file name (last path component) is this,
-// ignoring case. Otherwise the first `sys` accepts, else the only file.
+// ignoring case; with a / in front, the member with exactly this path. Otherwise the first `sys` accepts, else the only file.
 rm_rom_status_t pick_member(const uint8_t* cd, size_t cd_size, uint16_t count, const rm_system_info_t* sys,
                             const char* want, Member* out) {
 	Member only = {};
@@ -139,6 +140,11 @@ rm_rom_status_t pick_member(const uint8_t* cd, size_t cd_size, uint16_t count, c
 	rm_rom_status_t st = for_each_member(cd, cd_size, count, [&](const Member& m) {
 		size_t leaf = leaf_offset(m.name, m.name_len);
 		if (want) {
+			if (*want == '/') {
+				found = m.name_len == want_len - 1 && !memcmp(m.name, want + 1, m.name_len);
+				if (found) *out = m;
+				return found;
+			}
 			if (m.name_len - leaf == want_len && !strncasecmp(m.name + leaf, want, want_len)) {
 				*out = m;
 				found = true;
@@ -381,7 +387,7 @@ rm_rom_status_t rm_rom_load_member(const char* zip_path, const char* member, siz
 	return RM_ROM_OK;
 }
 
-rm_rom_status_t rm_rom_list_zip(const char* zip_path, void (*fn)(const char* name, void* ctx), void* ctx) {
+static rm_rom_status_t list_zip(const char* zip_path, bool paths, void (*fn)(const char* name, void* ctx), void* ctx) {
 	FILE* f = fopen(zip_path, "rb");
 	if (!f) return RM_ROM_OPEN_FAILED;
 	long size = -1;
@@ -393,16 +399,22 @@ rm_rom_status_t rm_rom_list_zip(const char* zip_path, void (*fn)(const char* nam
 	fclose(f);
 	if (st != RM_ROM_OK) return st;
 	st = for_each_member(cd, cd_size, count, [&](const Member& m) {
-		size_t leaf = leaf_offset(m.name, m.name_len);
-		char name[256];
-		size_t n = m.name_len - leaf < sizeof(name) - 1 ? m.name_len - leaf : sizeof(name) - 1;
-		memcpy(name, m.name + leaf, n);
-		name[n] = 0;
-		fn(name, ctx);
+		size_t leaf = paths ? 0 : leaf_offset(m.name, m.name_len);
+		std::string name = paths ? "/" : "";
+		name.append(m.name + leaf, m.name_len - leaf);
+		fn(name.c_str(), ctx);
 		return false;
 	});
 	free(cd);
 	return st;
+}
+
+rm_rom_status_t rm_rom_list_zip(const char* zip_path, void (*fn)(const char* name, void* ctx), void* ctx) {
+	return list_zip(zip_path, false, fn, ctx);
+}
+
+rm_rom_status_t rm_rom_list_zip_paths(const char* zip_path, void (*fn)(const char* path, void* ctx), void* ctx) {
+	return list_zip(zip_path, true, fn, ctx);
 }
 
 void rm_rom_free(rm_rom_t* rom) {

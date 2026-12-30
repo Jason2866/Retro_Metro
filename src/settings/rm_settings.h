@@ -51,6 +51,7 @@ void rm_settings_reset(void);
 // themes found on the card). Call before rm_settings_load() so saved names
 // resolve; `choices` (NULL-terminated) must stay valid.
 void rm_settings_set_choices(const char* key, const char* const* choices);
+const char* const* rm_settings_choices(const char* key);  // the list in use; NULL if not a CHOICE
 
 // Per-system overrides of the video settings (game.aspect, game.overscan,
 // game.gb_palette, game.arcade_rotation), saved as "game.aspect@nes": "Pixel perfect".

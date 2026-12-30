@@ -23,6 +23,7 @@ const SystemFormat FORMATS[] = {
 	{"coleco", {256, 192, 4, 3, 0, 0, 0, 0}},
 	{"atari2600", {160, 192, 4, 3, 0, 0, 0, 0}},
 	{"zxspectrum", {320, 240, 4, 3, 0, 0, 0, 0}},  // the border included
+	{"atarist", {320, 200, 4, 3, 0, 0, 0, 0}},     // without the border
 	{"arcade", {224, 288, 3, 4, 0, 0, 0, 0}},  // Pac-Man upright; each game reports its own
 	{"gb", {160, 144, 0, 0, 0, 0, 0, 0}},
 	{"gbc", {160, 144, 0, 0, 0, 0, 0, 0}},
@@ -56,6 +57,7 @@ void rm_video_fit(const rm_video_format_t* fmt, rm_aspect_mode_t mode, bool crop
 	out->src_y = (uint16_t)ct;
 	out->src_w = (uint16_t)sw;
 	out->src_h = (uint16_t)sh;
+	out->whole = mode == RM_ASPECT_PIXEL_PERFECT;
 
 	int32_t dw, dh;
 	switch (mode) {
@@ -87,6 +89,12 @@ void rm_video_fit(const rm_video_format_t* fmt, rm_aspect_mode_t mode, bool crop
 				dw = (int32_t)((dh * an + ad / 2) / ad);
 				if (dw <= W || k == 1) break;
 				k--;
+			}
+			// Twice the usual lines (monochrome Atari ST, interlaced SNES) only fit
+			// once: half as much again is the size that the usual lines have at 3x.
+			if (k == 1 && sh * 3 / 2 <= H && (sh * 3 / 2 * an + ad / 2) / ad <= W) {
+				dh = sh * 3 / 2;
+				dw = (int32_t)((dh * an + ad / 2) / ad);
 			}
 			if (dw > W) {
 				dw = W;

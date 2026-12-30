@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // A USB keyboard, two ways: it stands in for a controller in the menus and
-// in games, and in a ZX Spectrum game it is the Spectrum's keyboard.
+// in games, and in a ZX Spectrum or Atari ST game it is that computer's keyboard.
 //
 // As a controller (RM_BTN_*):
 //   arrows      D-pad                 Q / W, Page Up / Down   L / R
@@ -13,6 +13,10 @@
 //
 // In a Spectrum game only F1 and Home do that, for the in-game menu; the
 // other keys go to rm_zx_keyboard() (src/machines/zx/rm_zx.h).
+//
+// In an Atari ST game F12 and Home do, since games use F1, and F11 switches the
+// controller between mouse and joystick. The other keys go to
+// rm_st_keyboard() (src/machines/st/rm_st.h).
 //
 // While the launcher asks for a text (a password, a program's name) it types.
 //
@@ -50,6 +54,7 @@ static inline bool rm_keyboard_decode(const uint8_t* report, uint16_t len, rm_ke
 typedef enum {
 	RM_KEYBOARD_PAD,       // a controller
 	RM_KEYBOARD_SPECTRUM,  // a ZX Spectrum game's keyboard
+	RM_KEYBOARD_ATARI_ST,  // an Atari ST's
 	RM_KEYBOARD_TEXT,      // typing into the launcher's text field
 } rm_keyboard_mode_t;
 
@@ -61,7 +66,10 @@ typedef enum {
 uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, int layout, void (*type)(char c));
 
 // The ASCII character of a key with these modifiers (Shift; Alt Gr on the
-// German layout), 0 if it has none. `layout` 0: American, 1: German.
+// German layout), 0 if it has none. `layout` 0: American, 1: German, 2: German on
+// an Apple keyboard, or one in Apple mode. There the keys ^ and < report each other's
+// usage; rm_keyboard_update() puts that right for everything behind it. And Option,
+// on either side, takes the place of Alt Gr, with the Mac's characters.
 char rm_keyboard_char(uint8_t usage, uint8_t modifiers, int layout);
 
 #ifdef __cplusplus

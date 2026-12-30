@@ -21,7 +21,8 @@ namespace {
 const char* const ASPECT[] = {"Original", "Pixel perfect", "Stretch", nullptr};
 const char* const LAYOUT[] = {"Nintendo (A right)", "Xbox (A bottom)", nullptr};
 // A USB keyboard's layout (src/input/rm_keyboard.h).
-const char* const KEYBOARD[] = {"American", "German", nullptr};
+const char* const KEYBOARD[] = {"American", "German", "German (Apple)", nullptr};
+const char* const MOUSE[] = {"Slow", "Normal", "Fast", nullptr};
 // The in-game menu: both buttons together, or a long press of Select (a tap
 // still reaches the game).
 const char* const HOTKEY[] = {"Select + Start", "Hold Select", nullptr};
@@ -44,6 +45,11 @@ const char* const GB_PALETTE[] = {
 const char* const ARCADE_ROTATION[] = {"0 Degrees", "90 Degrees", "180 Degrees", "270 Degrees", nullptr};
 // Bezel sets in <card>/bezels (src/video/rm_bezel), replaced at runtime.
 const char* const BEZELS_BUILTIN[] = {"Off", nullptr};
+// The Atari ST's TOS versions on the card, replaced when a game starts (src/machines/st).
+const char* const ST_TOS[] = {"None", nullptr};
+const char* const ST_MONITOR[] = {"Color", "Monochrome", nullptr};
+const char* const ST_DRIVE_B[] = {"Game's disk", "My disk 1", "My disk 2", "My disk 3", "My disk 4", "My disk 5",
+                                  "My disk 6",   "My disk 7", "My disk 8", "My disk 9", nullptr};
 const char* const SCRAPE_SHOT[] = {"In-game", "Title screen", nullptr};
 const char* const CLOCK[] = {"Off", "12-hour", "24-hour", nullptr};
 const char* const SORT[] = {"Name, A-Z", "Name, Z-A", "Release year", "Rating", "Developer", nullptr};
@@ -59,6 +65,10 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"game.snes_late", RM_SET_BOOL, 1, 0, 1, 1, nullptr, nullptr},  // faster, a frame's delay (src/machines/snes)
 	{"game.gba_bios", RM_SET_BOOL, 1, 0, 1, 1, nullptr, nullptr},  // the BIOS file on the card, if there is one
 	{"game.bezel", RM_SET_CHOICE, 0, 0, 0, 0, BEZELS_BUILTIN, nullptr},
+	{"game.st_tos", RM_SET_CHOICE, 0, 0, 0, 0, ST_TOS, nullptr},  // the running game's; it is kept beside its saves
+	{"game.st_monitor", RM_SET_CHOICE, 0, 0, 0, 0, ST_MONITOR, nullptr},  // the same
+	{"game.st_drive_b", RM_SET_CHOICE, 0, 0, 0, 0, ST_DRIVE_B, nullptr},  // the same
+	{"game.st_hard_disk", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},  // the same
 	{"game.slot", RM_SET_RANGE, 1, 1, 4, 1, nullptr,
 	 nullptr},     // save-state slot  // crop overscan (NES: 8 lines top and bottom)
 	{"game.show_fps", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},
@@ -70,6 +80,7 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"input.layout", RM_SET_CHOICE, 0, 0, 0, 0, LAYOUT, nullptr},
 	{"input.hotkey", RM_SET_CHOICE, 0, 0, 0, 0, HOTKEY, nullptr},
 	{"input.keyboard", RM_SET_CHOICE, 0, 0, 0, 0, KEYBOARD, nullptr},
+	{"input.mouse", RM_SET_CHOICE, 1, 0, 0, 0, MOUSE, nullptr},  // how fast it is, in the Atari ST
 	// User interface
 	{"ui.theme", RM_SET_CHOICE, 0, 0, 0, 0, THEMES_BUILTIN, nullptr},
 	{"ui.screensaver", RM_SET_CHOICE, 2, 0, 0, 0, SAVER, nullptr},
@@ -387,6 +398,12 @@ bool rm_settings_load(const char* path) {
 		if (d && parse_value(*d, val, &v)) rm_settings_set(d->key, v);
 	}
 	return true;
+}
+
+const char* const* rm_settings_choices(const char* key) {
+	ensure_init();
+	const int i = index_of(key);
+	return i < 0 || RM_SETTINGS[i].type != RM_SET_CHOICE ? nullptr : choices_of(RM_SETTINGS[i]);
 }
 
 void rm_settings_set_choices(const char* key, const char* const* choices) {

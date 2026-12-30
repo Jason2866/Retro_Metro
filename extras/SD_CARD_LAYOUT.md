@@ -26,6 +26,9 @@ RetroPie/EmulationStation style, so existing RetroPie ROM folders and Skyscraper
                              gamelist.xml's <favorite>
   saves/<system>/            battery saves (.sav), save states (.state1-4) and the
                              state saved on exit (.auto): keep these
+                             (Atari ST: the .sav has what was written to a game's
+                             disks, and "My disk 1.st" to "My disk 9.st" are your own,
+                             "Hard disk.img" is drive C)
   cache/art/<variant>/       box art converted once for the screen (cover, thumb,
                              marquee; LVGL .bin files named by a hash of the
                              source path); safe to delete, it is rebuilt
@@ -48,6 +51,7 @@ Folder names are matched case-insensitively. The aliases are other frontends' na
 | `pcengine` | PC Engine / TurboGrafx-16 | `tg16` | .pce |
 | `atari2600` | Atari 2600 | | .a26 .bin |
 | `zxspectrum` | Sinclair ZX Spectrum (see below) | `spectrum` `zx` | .tap .tzx .z80 .sna |
+| `atarist` | Atari ST, a prototype: needs a TOS in `/bios`, see [ATARI_ST.md](ATARI_ST.md) | `st` | .st .msa .stx |
 | `arcade` | Arcade (MAME ROM sets; see below) | `mame` `mame-libretro` `fbneo` | .zip |
 | `atarilynx` | Atari Lynx | | .lnx |
 | `coleco` | ColecoVision | `colecovision` | .col .rom |

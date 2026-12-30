@@ -1,0 +1,50 @@
+/* SPDX-FileCopyrightText: 2026 Retro_Metro contributors */
+/* SPDX-License-Identifier: MIT */
+
+/* Names of its own for this copy of Musashi: the Genesis core has an older one
+ * with the same names. Made from the object file's symbols. */
+
+#define m68k_context_size st_m68k_context_size
+#define m68k_cycles_remaining st_m68k_cycles_remaining
+#define m68k_cycles_run st_m68k_cycles_run
+#define m68k_end_timeslice st_m68k_end_timeslice
+#define m68k_execute st_m68k_execute
+#define m68k_get_context st_m68k_get_context
+#define m68k_get_reg st_m68k_get_reg
+#define m68k_get_virq st_m68k_get_virq
+#define m68k_init st_m68k_init
+#define m68k_modify_timeslice st_m68k_modify_timeslice
+#define m68k_pulse_bus_error st_m68k_pulse_bus_error
+#define m68k_pulse_halt st_m68k_pulse_halt
+#define m68k_pulse_reset st_m68k_pulse_reset
+#define m68k_set_bkpt_ack_callback st_m68k_set_bkpt_ack_callback
+#define m68k_set_cmpild_instr_callback st_m68k_set_cmpild_instr_callback
+#define m68k_set_context st_m68k_set_context
+#define m68k_set_cpu_type st_m68k_set_cpu_type
+#define m68k_set_fc_callback st_m68k_set_fc_callback
+#define m68k_set_illg_instr_callback st_m68k_set_illg_instr_callback
+#define m68k_set_instr_hook_callback st_m68k_set_instr_hook_callback
+#define m68k_set_int_ack_callback st_m68k_set_int_ack_callback
+#define m68k_set_irq st_m68k_set_irq
+#define m68k_set_pc_changed_callback st_m68k_set_pc_changed_callback
+#define m68k_set_reg st_m68k_set_reg
+#define m68k_set_reset_instr_callback st_m68k_set_reset_instr_callback
+#define m68k_set_rte_instr_callback st_m68k_set_rte_instr_callback
+#define m68k_set_tas_instr_callback st_m68k_set_tas_instr_callback
+#define m68k_set_trap_instr_callback st_m68k_set_trap_instr_callback
+#define m68k_set_virq st_m68k_set_virq
+#define m68ki_address_space st_m68ki_address_space
+#define m68ki_aerr_address st_m68ki_aerr_address
+#define m68ki_aerr_fc st_m68ki_aerr_fc
+#define m68ki_aerr_write_mode st_m68ki_aerr_write_mode
+#define m68ki_bus_error_jmp_buf st_m68ki_bus_error_jmp_buf
+#define m68ki_cpu st_m68ki_cpu
+#define m68ki_cpu_names st_m68ki_cpu_names
+#define m68ki_ea_idx_cycle_table st_m68ki_ea_idx_cycle_table
+#define m68ki_exception_cycle_table st_m68ki_exception_cycle_table
+#define m68ki_initial_cycles st_m68ki_initial_cycles
+#define m68ki_remaining_cycles st_m68ki_remaining_cycles
+#define m68ki_shift_16_table st_m68ki_shift_16_table
+#define m68ki_shift_32_table st_m68ki_shift_32_table
+#define m68ki_shift_8_table st_m68ki_shift_8_table
+#define m68ki_tracing st_m68ki_tracing

@@ -91,11 +91,19 @@ typedef struct {
 	// it isn't one.
 	bool (*program_save)(const char* path);
 	const char* program_ext;
+	// For a large black and white picture (the monochrome Atari ST): the frame
+	// as 16 pixels a word, the leftmost in bit 15, 1 is white, or NULL if it has
+	// colors now. As RGB565 it is 16 times as large, too much to be moved for
+	// each frame, so frame() only makes that when it is called. NULL: never.
+	const uint16_t* (*frame_1bit)(void);
+	// Whether this is a good moment for the save every few seconds of play, which
+	// is put off until it is. NULL: always.
+	bool (*may_save)(void);
 } rm_machine_t;
 
 // The machine for a Retro_Metro system id ("nes", "gb", "gbc", "mastersystem",
 // "gamegear", "pcengine", "megadrive", "snes", "atari2600", "arcade",
-// "zxspectrum"), or NULL if that system has no core yet.
+// "zxspectrum", "atarist"), or NULL if that system has no core yet.
 const rm_machine_t* rm_machine_for(const char* system_id);
 
 #ifdef __cplusplus

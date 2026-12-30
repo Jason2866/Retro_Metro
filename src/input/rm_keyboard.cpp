@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "machines/rm_machine.h"
+#include "machines/st/rm_st.h"
 #include "machines/zx/rm_zx.h"
 
 namespace {
@@ -31,7 +32,19 @@ const uint8_t HOME = 0x4a, F1 = 0x3a;
 }  // namespace
 
 char rm_keyboard_char(uint8_t u, uint8_t modifiers, int layout) {
-	const bool shift = modifiers & 0x22, german = layout == 1;
+	const bool shift = modifiers & 0x22, german = layout != 0;
+	if (layout == 2 && (modifiers & 0x44)) {  // Option, on either side, as on a Mac
+		switch (u) {
+			case 0x0f: return '@';  // L
+			case 0x11: return '~';  // N
+			case 0x22: return '[';  // 5 to 9
+			case 0x23: return ']';
+			case 0x24: return shift ? '\\' : '|';
+			case 0x25: return '{';
+			case 0x26: return '}';
+		}
+		return 0;
+	}
 	if (german && (modifiers & 0x40)) {  // Alt Gr
 		switch (u) {
 			case 0x14: return '@';
@@ -72,6 +85,12 @@ char rm_keyboard_char(uint8_t u, uint8_t modifiers, int layout) {
 }
 
 uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, int layout, void (*type)(char c)) {
+	rm_keyboard_t apple;
+	if (layout == 2) {
+		apple = *keys;
+		for (uint8_t& u : apple.usages) u = u == 0x35 ? 0x64 : u == 0x64 ? 0x35 : u;
+		keys = &apple;
+	}
 	static const rm_keyboard_t NONE = {};
 	static rm_keyboard_t before;
 	static rm_keyboard_mode_t was = RM_KEYBOARD_PAD;
@@ -80,6 +99,7 @@ uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, 
 		was = mode;
 		wait_release = true;
 		rm_zx_keyboard(0, NONE.usages);
+		rm_st_keyboard(0, NONE.usages);
 	}
 	if (wait_release) {
 		before = *keys;
@@ -91,6 +111,12 @@ uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, 
 		rm_zx_keyboard(keys->modifiers, keys->usages);
 		for (uint8_t u : keys->usages)
 			if (u == HOME || u == F1) m = RM_BTN_MENU;
+		return m;
+	}
+	if (mode == RM_KEYBOARD_ATARI_ST) {
+		rm_st_keyboard(keys->modifiers, keys->usages);
+		for (uint8_t u : keys->usages)
+			if (u == HOME || u == 0x45) m = RM_BTN_MENU;  // F12
 		return m;
 	}
 	if (mode == RM_KEYBOARD_TEXT) {

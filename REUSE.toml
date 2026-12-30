@@ -172,6 +172,14 @@ path = ["src/machines/zx/core/zx_*.h", "src/machines/zx/core/zx_z80.cpp", "src/m
 SPDX-FileCopyrightText = ["2023-2026 Víctor Iborra [Eremus]", "2023 David Crespo [dcrespo3d]", "2020-2022 David Crespo [dcrespo3d]", "Ramón Martinez and Jorge Fuertes", "2017-2020 jsanchezv (Z80 core)", "Hacker KAY and Sergey Bulba (AY noise generator)", "2026 Retro_Metro contributors"]
 SPDX-License-Identifier = "GPL-3.0-or-later"
 
+# Vendored 68000 of the Atari ST (src/machines/st/core/VENDORED.md): Musashi,
+# with Retro_Metro's changes. MIT, as m68k.h says. The Genesis core has an older
+# copy under a different license.
+[[annotations]]
+path = ["src/machines/st/core/m68k.h", "src/machines/st/core/m68kcpu.h", "src/machines/st/core/m68kcpu.inc", "src/machines/st/core/m68kops.inc"]
+SPDX-FileCopyrightText = ["Karl Stenerud", "2026 Retro_Metro contributors"]
+SPDX-License-Identifier = "MIT"
+
 # superzazu/6502's license file, vendored with Adafruit_Arcade_Machines'
 # src/cpu/m6502 for the arcade machines (BurgerTime).
 [[annotations]]

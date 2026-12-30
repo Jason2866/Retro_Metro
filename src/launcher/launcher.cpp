@@ -65,7 +65,7 @@ uint32_t accent_for(const char* id) {
 	} map[] = {
 		{"nes", 0xD9453B},      {"snes", 0x7B5FD3},      {"gb", 0x8DB43A},           {"gbc", 0xE0A526},
 		{"gba", 0x4C6FD8},      {"megadrive", 0x3F7FE0}, {"mastersystem", 0x29A3A3}, {"gamegear", 0x2E6EB0},
-		{"pcengine", 0xE07B2B}, {"atari2600", 0xB5651D}, {"zxspectrum", 0xD7263D}, {"atarilynx", 0xC9A227},    {"coleco", 0x5577AA},
+		{"pcengine", 0xE07B2B}, {"atari2600", 0xB5651D}, {"zxspectrum", 0xD7263D}, {"atarist", 0x3FA34D}, {"atarilynx", 0xC9A227},    {"coleco", 0x5577AA},
 		{"doom", 0xA3231F},
 	};
 	for (auto& m : map)
@@ -131,7 +131,8 @@ struct Row {
 
 // SYSSET: per-system override. REMAP: one of a system's buttons (`id` the
 // system, `sub` the control). REMAPSYS: opens that system's REMAP menu.
-enum class MI { SUB, SET, ACTION, INFO, LETTER, HEADER, SYSSET, REMAP, REMAPSYS, FAVORITE, NETWORK };
+// PICK: one value (`sub`) of the setting `id`, in a menu that lists them all.
+enum class MI { SUB, SET, ACTION, INFO, LETTER, HEADER, SYSSET, REMAP, REMAPSYS, FAVORITE, NETWORK, PICK };
 
 struct MenuItem {
 	MI type;
@@ -141,6 +142,8 @@ struct MenuItem {
 	int sub;            // SUB: index into menus()
 	const char* note;   // ACTION: shown when the device can't do it
 };
+
+const char IN_GAME_KEYBOARD[] = "USB keyboard layout";  // on the computers: row_applies()
 
 struct Menu {
 	const char* title;
@@ -163,6 +166,7 @@ enum {
 	M_REMAP_SYS,
 	M_REMAP,
 	M_WIFI,
+	M_TOS,
 	M_COUNT
 };
 
@@ -238,6 +242,7 @@ const std::vector<Menu>& menu_templates() {
 					{MI::SET, "", "Web file manager", "net.web", 0, nullptr},
 					{MI::INFO, "", "Web address", "net.url", 0, nullptr},
 				}};
+	m[M_TOS] = {"TOS version (restarts the ST)", {}};  // the ones on the card: tos_open()
 	m[M_WIFI] = {"Choose a Wi-Fi network", {}};  // the last scan: fit_wifi_menu()
 	m[M_SCRAPER] = {"Scraper",
 	                {
@@ -306,6 +311,12 @@ const std::vector<Menu>& menu_templates() {
 			{MI::SYSSET, "", "Palette", "game.gb_palette", 0, nullptr},
 			{MI::SYSSET, "", "Screen rotation", "game.arcade_rotation", 0, nullptr},
 			{MI::SET, "", "Faster, 1 frame delay", "game.snes_late", 0, nullptr},
+			{MI::SUB, "", "TOS version", "game.st_tos", M_TOS, nullptr},
+			{MI::SET, "", "Drive B", "game.st_drive_b", 0, nullptr},
+			{MI::SET, "", "Hard disk C (restarts the ST)", "game.st_hard_disk", 0, nullptr},
+			{MI::SET, "", "Monitor (restarts the ST)", "game.st_monitor", 0, nullptr},
+			{MI::SET, "", IN_GAME_KEYBOARD, "input.keyboard", 0, nullptr},
+			{MI::SET, "", "USB mouse speed", "input.mouse", 0, nullptr},
 			{MI::SUB, "", "Buttons", "this", M_REMAP, nullptr},
 			{MI::ACTION, LV_SYMBOL_CLOSE, "Quit game", "game.quit", 0, nullptr},
 		}};
@@ -479,7 +490,7 @@ bool gba_bios_on_card() {
 	return stat(HAL_STORAGE_ROOT "/gba_bios.bin", &st) == 0 || stat(HAL_STORAGE_ROOT "/bios/gba_bios.bin", &st) == 0;
 }
 
-// Rows that only some systems have: "Crop overscan" where the picture has
+// Rows that only some systems have: the computers' keyboard; "Crop overscan" where the picture has
 // overscan to crop (NES, Master System...), not on a Game Boy; "Palette"
 // only on the Game Boy; "Screen rotation" only on Arcade; "Faster" only on SNES.
 bool row_applies(const MenuItem& it) {
@@ -508,6 +519,11 @@ bool row_applies(const MenuItem& it) {
 		char v[96];
 		return ui && ui->platform.info && ui->platform.info("bt.status", v, sizeof(v), ui->platform.ctx);
 	}
+	if (!strcmp(it.id, "game.st_tos") || !strcmp(it.id, "game.st_monitor") || !strcmp(it.id, "game.st_drive_b") ||
+	    !strcmp(it.id, "game.st_hard_disk") || !strcmp(it.id, "input.mouse"))
+		return ui && cur_sys() && !strcmp(game_sys()->info->id, "atarist");
+	if (!strcmp(it.label, IN_GAME_KEYBOARD))  // the controller settings have the same one for all systems
+		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") || !strcmp(game_sys()->info->id, "zxspectrum"));
 	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.overscan") && ui && cur_sys()) {
 		const rm_video_format_t* f = rm_video_system_format(game_sys()->info->id);
@@ -2018,7 +2034,15 @@ void render_menu() {
 
 		char v[96];
 		switch (it.type) {
-			case MI::SUB: m_text(m.value, LV_SYMBOL_RIGHT); break;
+			case MI::SUB:
+				if (rm_settings_choices(it.id)) {  // a list to pick from: what is picked now
+					rm_settings_format(it.id, v, sizeof(v));
+					m_text_fmt(m.value, "%s   " LV_SYMBOL_RIGHT, v);
+				} else {
+					m_text(m.value, LV_SYMBOL_RIGHT);
+				}
+				break;
+			case MI::PICK: m_text(m.value, rm_settings_get(it.id) == it.sub ? LV_SYMBOL_OK : ""); break;
 			case MI::ACTION: m_text(m.value, ""); break;
 			case MI::HEADER: {  // "NES settings", a divider the cursor skips
 				m_text_fmt(m.label, "%s %s", game_sys()->info->short_name, it.label);
@@ -2393,6 +2417,16 @@ void fit_wifi_menu() {
 		if (lv.top > lv.sel) lv.top = lv.sel;
 		if (lv.sel >= lv.top + MENU_ROWS) lv.top = lv.sel - MENU_ROWS + 1;
 	}
+}
+
+// Opening TOS version: every one that the running Atari ST found on the card,
+// with the cursor on the one it has.
+void tos_open() {
+	Menu& m = g_menus[M_TOS];
+	m.items.clear();
+	const char* const* names = rm_settings_choices("game.st_tos");
+	for (int i = 0; names && names[i]; i++) m.items.push_back({MI::PICK, "", names[i], "game.st_tos", i, nullptr});
+	ui->menu.back().sel = rm_settings_get("game.st_tos");
 }
 
 // Opening Choose a network: Wi-Fi on if it was off, and a fresh scan.
@@ -2953,6 +2987,11 @@ void menu_press(uint32_t btn, bool repeat) {
 			int sub = it.sub;
 			ui->menu.push_back({sub, 0, 0});
 			if (sub == M_WIFI) wifi_open();  // refills the menu (`it` may be gone)
+			if (sub == M_TOS) tos_open();
+		} else if (it.type == MI::PICK) {  // back to the game, which applies it
+			ui_sound(RM_UI_SOUND_SELECT);
+			rm_settings_set(it.id, it.sub);
+			return close_menu();
 		} else if (it.type == MI::SET) {
 			if (setting_unavailable(it.id)) return;
 			int before = rm_settings_get(it.id);

@@ -87,6 +87,9 @@ These lines in `console.log` are normal here, since no Wi-Fi module is connected
 |---|---|
 | `5:key:28` | presses a key for 120 ms |
 | `5:key:4f:1500` | holds it for 1500 ms |
+| `5:move:40:-10` | moves the USB mouse by 40 to the right and 10 up |
+| `5:click:1` | presses its left button for 120 ms (2: the right one) |
+| `5:click:1:1500` | holds it for 1500 ms, also while the mouse moves |
 | `5:tap:512,300` | touches the panel at x,y |
 | `5:shot:NAME` | saves `NAME.png` |
 
