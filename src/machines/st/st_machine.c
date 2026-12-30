@@ -694,6 +694,7 @@ static void fdc_due(void) {
 			if (c & 0x20) {
 				st_disk_write(g_disk[drive()]);
 				dma_from_ram(s->data, st_sector_size(s));
+				st_disk_wrote(g_disk[drive()], s->data, st_sector_size(s));
 			} else if (sectors_turn(t)) {
 				// Piece by piece: copy protections measure how fast the data comes
 				read_sector_data(s, g.fdc_at, 16);
@@ -803,6 +804,10 @@ static uint8_t fdc_status(void) {
 		if (selected() && t < disk_from()) s |= 0x40;
 	}
 	return s;
+}
+
+bool st_drive_runs(void) {
+	return g.now < g.motor_off;
 }
 
 void st_change_disk(int to, st_disk_t* d) {

@@ -96,6 +96,9 @@ typedef struct {
 	// colors now. As RGB565 it is 16 times as large, too much to be moved for
 	// each frame, so frame() only makes that when it is called. NULL: never.
 	const uint16_t* (*frame_1bit)(void);
+	// Whether this is a good moment for the save every few seconds of play, which
+	// is put off until it is. NULL: always.
+	bool (*may_save)(void);
 } rm_machine_t;
 
 // The machine for a Retro_Metro system id ("nes", "gb", "gbc", "mastersystem",

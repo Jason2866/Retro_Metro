@@ -227,7 +227,7 @@ rm_game_event_t rm_game_tick(uint32_t held) {
 		present(g.refit);
 		g.refit = false;
 		// Keep the battery save current: a power cut loses at most a few seconds.
-		if ((g.frames - g.last_battery) * 1000.0 / m->fps >= RM_GAME_BATTERY_SAVE_MS) {
+		if ((g.frames - g.last_battery) * 1000.0 / m->fps >= RM_GAME_BATTERY_SAVE_MS && (!m->may_save || m->may_save())) {
 			m->save();
 			g.last_battery = g.frames;
 		}

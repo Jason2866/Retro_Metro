@@ -123,14 +123,25 @@ Disks such as Oxyd and GFA BASIC don't start by themselves:
 1. Move the pointer to the upper disk drive and press **A** twice, quickly.
 2. Do the same with the program. Its name ends in `.PRG`, `.TOS` or `.APP`.
 
+## Writing your own programs
+
+With a USB keyboard, the ST is a computer to work on. With GFA BASIC, for example:
+
+1. Choose **My disk 1** as **Drive B** in the in-game menu.
+2. Start `GFABASIC.PRG` and write a program.
+3. Click **Save**, choose drive **B** and type a name.
+
 ## Saving
 
-- **What a game writes to its disk is lost when you quit.** This goes for high scores, saved games and your own programs. The files on the card are never changed.
-- **Use Save state in the in-game menu instead.** It also keeps what was written to the disks.
+- **What a game writes to its disks is kept,** such as high scores and saved games. The disk images on the card are never changed: the changes are in `/retro_metro/saves/atarist/<name of the game>.sav`. Delete that file to have the original disks back.
+- **Your own disks** are for programs and files of your own. Choose **Drive B** in the in-game menu, then **My disk 1** to **My disk 9**. A new one is empty and formatted, with 720 KB. Every game and program can use the same disks, and you can change them at any time. For the second disk of a game, choose **Game's disk** again.
+- Your disks are in `/retro_metro/saves/atarist` as `My disk 1.st` and so on. They are plain disk images, which other emulators and many computers can read.
+- **Save state** in the in-game menu keeps the computer as it is, with the game's disks. Loading one takes these back to how they were then. Your own disks stay as they are.
+- Changes are written to the card a few seconds after the ST has stopped using its drive, when you open the in-game menu and when you quit.
 - A save state belongs to the TOS it was made with. Retro_Metro doesn't check this.
 
 ## What is missing
 
 - the STE's sound, colors and scrolling, and the blitter
-- hard disks, and changes written back to the disk image
+- hard disks, and formatting disks
 - a second joystick

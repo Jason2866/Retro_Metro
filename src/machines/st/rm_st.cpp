@@ -5,14 +5,17 @@
 #include "machines/st/rm_st.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <time.h>
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <vector>
 
@@ -24,6 +27,7 @@
 
 namespace {
 
+const char TOS_SETTING[] = "game.st_tos", MONITOR_SETTING[] = "game.st_monitor", DRIVE_B_SETTING[] = "game.st_drive_b";
 const size_t MAX_DISK = 4 * 1024 * 1024;
 const size_t MAX_DISKS = 6;
 const uint32_t RAM = 2048 * 1024;  // Oxyd is content with 2 MB, but not with 1
@@ -39,10 +43,13 @@ int g_speed;
 struct Disk {
 	rm_rom_t file;
 	st_disk_t disk;
+	uint32_t crc;  // of the file as it is on the card: the game's disks only
 };
 std::vector<Disk> g_disks;
 uint32_t g_in, g_in_b;  // the ones in drives A and B; g_in_b is NO_DISK if there is only one
 const uint32_t NO_DISK = 0xffffffff;
+Disk g_own;     // the player's disk, in drive B instead of the game's
+int g_own_no;   // 1-9: "My disk 1.st" and so on; 0: none
 // The USB mouse's: moved and not yet taken over, held, and pressed since then
 std::atomic<int> g_usb_dx, g_usb_dy;
 std::atomic<uint8_t> g_usb_held, g_usb_pressed;
@@ -62,6 +69,7 @@ std::vector<Tos> g_toses;
 std::vector<const char*> g_tos_names;  // for the menu: "game.st_tos"
 size_t g_tos;                          // the one that runs
 bool g_mono;                           // the monitor: "game.st_monitor"
+std::string g_disks_file;              // what is written to the disks ("" if nowhere)
 std::string g_bios, g_choice_file;     // the folder; where the game's choice is kept ("" if nowhere)
 uint16_t g_spt, g_sides;
 rm_video_format_t g_format = {320, 200, 4, 3, 0, 0, 0, 0};
@@ -165,7 +173,7 @@ bool geometry(const rm_rom_t& d) {
 }
 
 // Takes over the file. NULL, or what is wrong with it
-const char* add_disk(rm_rom_t* file) {
+const char* open_disk(rm_rom_t* file, Disk* into) {
 	Disk d = {};
 	const char* ext = strrchr(file->name, '.');
 	g_spt = g_sides = 0;
@@ -186,8 +194,20 @@ const char* add_disk(rm_rom_t* file) {
 		return wrong;
 	}
 	d.file = *file;
-	g_disks.push_back(d);
+	*into = d;
 	return nullptr;
+}
+
+const char* add_disk(rm_rom_t* file) {
+	Disk d;
+	const char* wrong = open_disk(file, &d);
+	if (!wrong) g_disks.push_back(d);
+	return wrong;
+}
+
+void close_disk(Disk* d) {
+	st_disk_close(&d->disk);
+	rm_rom_free(&d->file);
 }
 
 // All disks of a game: the ones in its zip, in the order of their names
@@ -219,12 +239,16 @@ const char* load_disks(const char* path) {
 	return nullptr;
 }
 
+bool save_disks();
+bool save_own();
+
 void stop() {
+	if (g_running) save_disks();
+	save_own();
+	if (g_own_no) close_disk(&g_own);
+	g_own_no = 0;
 	st_stop();
-	for (Disk& d : g_disks) {
-		st_disk_close(&d.disk);
-		rm_rom_free(&d.file);
-	}
+	for (Disk& d : g_disks) close_disk(&d);
 	g_disks.clear();
 	g_running = false;
 }
@@ -235,6 +259,210 @@ void notice(const char* text) {
 	g_notice = g_mono ? 142 : 100;
 }
 
+// ---- What is written to the disks --------------------------------------------------------
+//
+// The images on the card stay as they are. The parts of them that the ST has
+// changed are kept in the game's .sav file and put in again at the next start:
+//   "RMSTDSK1", the number of disks, and for each of them which one it is, its
+//   size, the original's CRC-32 and the number of parts; for each part its
+//   number and its bytes. All numbers have 32 bits.
+
+const char DISKS_MAGIC[8] = {'R', 'M', 'S', 'T', 'D', 'S', 'K', '1'};
+const size_t PART = ST_DISK_PART;
+
+bool part_changed(const st_disk_t& d, uint32_t i) {
+	return d.parts[i / 8] >> i % 8 & 1;
+}
+
+size_t part_size(size_t size, uint32_t i) {
+	return std::min<size_t>(PART, size - i * PART);
+}
+
+// It takes the game's time, so it is logged how much
+struct Timer {
+	std::chrono::steady_clock::time_point from = std::chrono::steady_clock::now();
+	void log(const char* what, unsigned parts) const {
+		const auto t = std::chrono::steady_clock::now() - from;
+		printf("st: kept %u KB of %s in %d ms\n", (unsigned)(parts * PART / 1024), what,
+		       (int)std::chrono::duration_cast<std::chrono::milliseconds>(t).count());
+	}
+};
+
+// Only what the ST writes counts as a change. Loading a state also changes the
+// disks, but as long as nothing is written after that, the file stays.
+bool save_disks() {
+	bool changed = false;
+	uint32_t count = 0;
+	for (const Disk& d : g_disks) {
+		changed |= d.disk.changed;
+		count += d.disk.written;
+	}
+	if (!changed || g_disks_file.empty()) return false;
+	const Timer timer;
+	unsigned kept = 0;
+	const std::string tmp = g_disks_file + ".tmp";
+	for (size_t i = 1; (i = tmp.find('/', i)) != std::string::npos; i++) mkdir(tmp.substr(0, i).c_str(), 0755);
+	FILE* f = fopen(tmp.c_str(), "wb");
+	if (!f) return false;
+	bool ok = fwrite(DISKS_MAGIC, 1, 8, f) == 8 && fwrite(&count, 4, 1, f) == 1;
+	for (uint32_t i = 0; ok && i < g_disks.size(); i++) {
+		const st_disk_t& d = g_disks[i].disk;
+		if (!d.written) continue;
+		std::vector<uint32_t> parts;
+		for (uint32_t k = 0; k * PART < d.size; k++)
+			if (part_changed(d, k)) parts.push_back(k);
+		kept += parts.size();
+		const uint32_t head[4] = {i, (uint32_t)d.size, g_disks[i].crc, (uint32_t)parts.size()};
+		ok = fwrite(head, sizeof(head), 1, f) == 1;
+		for (uint32_t k : parts) {
+			const size_t n = part_size(d.size, k);
+			ok = ok && fwrite(&k, 4, 1, f) == 1 && fwrite(d.data + k * PART, 1, n, f) == n;
+		}
+	}
+	ok = fclose(f) == 0 && ok;
+	if (ok) {
+		remove(g_disks_file.c_str());  // FAT's rename won't overwrite
+		ok = rename(tmp.c_str(), g_disks_file.c_str()) == 0;
+	} else {
+		remove(tmp.c_str());
+	}
+	if (!ok) {
+		printf("st: couldn't write %s\n", g_disks_file.c_str());
+		return false;  // again next time
+	}
+	for (Disk& d : g_disks) d.disk.changed = false;
+	timer.log("the game's disks", kept);
+	return true;
+}
+
+// Reads the file, or only looks whether it is whole. A disk whose image isn't
+// the one that was written to any more is left alone.
+bool read_disks_file(FILE* f, bool apply) {
+	char magic[8];
+	uint32_t count = 0, head[4], k;
+	uint8_t part[PART];
+	rewind(f);
+	if (fread(magic, 1, 8, f) != 8 || memcmp(magic, DISKS_MAGIC, 8) || fread(&count, 4, 1, f) != 1) return false;
+	for (; count; count--) {
+		if (fread(head, sizeof(head), 1, f) != 1) return false;
+		const size_t size = head[1];
+		st_disk_t* d = head[0] < g_disks.size() ? &g_disks[head[0]].disk : nullptr;
+		if (d && (d->size != size || (apply && g_disks[head[0]].crc != head[2]))) d = nullptr;
+		if (apply && d) st_disk_write(d);
+		if (apply && !d) printf("st: disk %u has changed on the card, what was written to it isn't used\n", (unsigned)head[0] + 1);
+		for (uint32_t i = 0; i < head[3]; i++) {
+			if (fread(&k, 4, 1, f) != 1 || k >= (size + PART - 1) / PART) return false;
+			const size_t n = part_size(size, k);
+			if (fread(part, 1, n, f) != n) return false;
+			if (apply && d) {
+				memcpy(d->data + k * PART, part, n);
+				d->parts[k / 8] |= 1 << k % 8;
+			}
+		}
+	}
+	return fgetc(f) == EOF;
+}
+
+void load_disks_file() {
+	for (Disk& d : g_disks) d.crc = rm_crc32(0, d.disk.data, d.disk.size);  // now: it takes too long in a game
+	// The .tmp is left if the power went off between the two steps of saving
+	for (const std::string& name : {g_disks_file, g_disks_file + ".tmp"}) {
+		FILE* f = g_disks_file.empty() ? nullptr : fopen(name.c_str(), "rb");
+		if (!f) continue;
+		const bool ok = read_disks_file(f, false) && read_disks_file(f, true);
+		fclose(f);
+		if (ok) return;
+		printf("st: %s is damaged\n", name.c_str());
+	}
+}
+
+// ---- The player's disks -----------------------------------------------------------------
+//
+// Plain images in the folder of the ST's saves, the same ones for every game
+// and program. What the ST writes goes into the file itself. Save states leave
+// them out: loading one must not take back what was saved to such a disk.
+
+std::string own_path(int no) {
+	const size_t at = g_disks_file.rfind('/');
+	if (at == std::string::npos) return "";
+	return g_disks_file.substr(0, at + 1) + "My disk " + std::to_string(no) + ".st";
+}
+
+bool save_own() {
+	if (!g_own_no || !g_own.disk.changed) return false;
+	st_disk_t& d = g_own.disk;
+	FILE* f = fopen(own_path(g_own_no).c_str(), "r+b");
+	if (!f) return false;
+	const Timer timer;
+	unsigned kept = 0;
+	bool ok = true;
+	for (uint32_t k = 0; ok && k * PART < d.size; k++) {
+		if (!part_changed(d, k)) continue;
+		const size_t at = k * PART, n = part_size(d.size, k);
+		ok = !fseek(f, (long)at, SEEK_SET) && fwrite(d.data + at, 1, n, f) == n;
+		kept++;
+	}
+	ok = fclose(f) == 0 && ok;
+	if (!ok) return printf("st: couldn't write My disk %d\n", g_own_no), false;  // again next time
+	memset(d.parts, 0, d.size / PART / 8 + 1);
+	d.changed = false;
+	timer.log("the player's disk", kept);
+	return true;
+}
+
+// An empty disk as TOS formats them, 720 KB, that PCs can read as well
+bool create_own(int no) {
+	const size_t size = 80 * 2 * 9 * 512;
+	uint8_t* p = (uint8_t*)calloc(1, size);
+	if (!p) return false;
+	static const uint8_t BOOT[] = {0xeb, 0x3c, 0x90, 'R', 'e', 't', 'r', 'o', 0, 0, 0,  // three bytes of serial number
+	                               0, 2, 2, 1, 0, 2, 112, 0, 0xa0, 5, 0xf9, 3, 0, 9, 0, 2, 0};
+	memcpy(p, BOOT, sizeof(BOOT));
+	// TOS takes disks with the same number for the same disk
+	const uint32_t serial = (uint32_t)time(nullptr) * 10 + (uint32_t)no;
+	for (int i = 0; i < 3; i++) p[8 + i] = (uint8_t)(serial >> (8 * i));
+	for (int fat = 0; fat < 2; fat++) {
+		uint8_t* const f = p + (1 + fat * 3) * 512;
+		f[0] = 0xf9;
+		f[1] = f[2] = 0xff;
+	}
+	const std::string path = own_path(no);
+	for (size_t i = 1; (i = path.find('/', i)) != std::string::npos; i++) mkdir(path.substr(0, i).c_str(), 0755);
+	FILE* f = fopen(path.c_str(), "wb");
+	bool ok = f && fwrite(p, 1, size, f) == size;
+	if (f) ok = fclose(f) == 0 && ok;
+	if (f && !ok) remove(path.c_str());
+	free(p);
+	return ok;
+}
+
+// Takes the player's disk out of drive B and puts another one in. 0: none.
+// The caller tells the ST.
+void own_disk(int no) {
+	save_own();
+	if (g_own_no) close_disk(&g_own);
+	g_own_no = 0;
+	struct stat st;
+	if (no && !own_path(no).empty()) {
+		const std::string path = own_path(no);
+		rm_rom_t f = {};
+		const char* wrong = "no room for it on the card";
+		// Only one that surely isn't there is made: it would replace the old one
+		if (!stat(path.c_str(), &st) || (errno == ENOENT && create_own(no) && !stat(path.c_str(), &st))) {
+			const rm_rom_status_t s = rm_rom_load(path.c_str(), nullptr, MAX_DISK, &f);
+			wrong = s == RM_ROM_OK ? open_disk(&f, &g_own) : rm_rom_status_str(s);
+			if (!wrong && g_own.file.size != (size_t)st.st_size) {  // was unpacked: it can't be written in place
+				close_disk(&g_own);
+				wrong = "not a plain image";
+			}
+		}
+		if (wrong) printf("st: %s: %s\n", path.c_str(), wrong);
+		else g_own_no = no;
+		if (!wrong) g_own.disk.written = true;  // no copy of how it was: states don't have it
+	}
+	rm_settings_set(DRIVE_B_SETTING, g_own_no);
+}
+
 // ---- Drives ----------------------------------------------------------------------------
 
 // The disk for drive B while a disk is in A: the next one, or none
@@ -243,6 +471,7 @@ uint32_t other_disk(uint32_t in) {
 }
 
 st_disk_t* disk_b() {
+	if (g_own_no) return &g_own.disk;
 	return g_in_b == NO_DISK ? nullptr : &g_disks[g_in_b].disk;
 }
 
@@ -253,7 +482,7 @@ void next_disk() {
 	st_insert(0, &g_disks[g_in].disk);
 	if (g_in == g_in_b) {
 		g_in_b = before;
-		st_insert(1, disk_b());
+		if (!g_own_no) st_insert(1, disk_b());
 	}
 	char text[12];
 	snprintf(text, sizeof(text), "DISK %u", (unsigned)(g_in + 1) % 10);
@@ -263,7 +492,6 @@ void next_disk() {
 
 // ---- TOS versions ----------------------------------------------------------------------
 
-const char TOS_SETTING[] = "game.st_tos", MONITOR_SETTING[] = "game.st_monitor";
 const char* const COUNTRIES[] = {"US",      "German",  "French", "UK",     "Spanish", "Italian",      "Swedish",     "Swiss French",
                                  "Swiss German", "Turkish", "Finnish", "Norwegian", "Danish", "Saudi", "Dutch", "Czech", "Hungarian"};
 
@@ -339,13 +567,15 @@ std::string read_line(FILE* f) {
 }
 
 // The player's choices for this game: the TOS by name, since a file may be
-// renamed, else the first; and the monitor, in a second line.
-size_t read_choices() {
+// renamed, else the first; then the monitor and the player's disk
+// in drive B, a line each.
+size_t read_choices(int* own) {
 	std::string name;
 	bool mono = false;
 	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
 		name = read_line(f);
 		mono = read_line(f) == "monochrome";
+		sscanf(read_line(f).c_str(), "My disk %d", own);
 		fclose(f);
 	}
 	monitor_is(mono);
@@ -360,6 +590,7 @@ void keep_choices() {
 		mkdir(g_choice_file.substr(0, i).c_str(), 0755);
 	if (FILE* f = fopen(g_choice_file.c_str(), "w")) {
 		fprintf(f, "%s\n%s\n", g_toses[g_tos].name.c_str(), g_mono ? "monochrome" : "color");
+		if (g_own_no) fprintf(f, "My disk %d\n", g_own_no);
 		fclose(f);
 	}
 }
@@ -386,7 +617,13 @@ void configure(const char*) {
 	g_select = g_escape = 0;  // Select opened the menu that was just closed: not Escape
 	const size_t want = (size_t)rm_settings_get(TOS_SETTING);
 	const bool mono = rm_settings_get(MONITOR_SETTING) != 0;
+	const int own = rm_settings_get(DRIVE_B_SETTING);
 	bool changed = false;
+	if (own != g_own_no) {
+		own_disk(own);
+		st_insert(1, disk_b());
+		keep_choices();
+	}
 	if (want != g_tos) {
 		rm_rom_t tos = {};
 		if (read_tos(want, &tos) && st_change_tos(tos.data, tos.size)) {
@@ -421,7 +658,8 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 	if (save) g_choice_file = g_choice_file.substr(0, g_choice_file.rfind('.')) + ".tos";
 	find_toses();
 	rm_rom_t tos = {};
-	g_tos = read_choices();
+	int own = 0;
+	g_tos = read_choices(&own);
 	if (!read_tos(g_tos, &tos)) read_tos(g_tos = 0, &tos);
 	if (!tos.data) {
 		snprintf(err, cap, "Needs the Atari's TOS on the card, in /bios: TOS 1.04 UK, or EmuTOS (etos192uk.img)");
@@ -437,6 +675,9 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 		stop();
 		return false;
 	}
+	g_disks_file = save ? save : "";
+	load_disks_file();
+	own_disk(own > 0 && own < 10 ? own : 0);
 	st_insert(0, &g_disks[g_in = 0].disk);
 	g_in_b = other_disk(g_in);
 	st_insert(1, disk_b());
@@ -487,7 +728,11 @@ void hold_keyboard(uint8_t* want) {
 }
 
 void press_keys(const uint8_t* want) {
-	for (int i = 0; i < 128; i++) {
+	// Control, both Shifts and Alternate first: with them, a key pressed in the
+	// same frame is another character
+	static const uint8_t FIRST[] = {0x1d, 0x2a, 0x36, 0x38};
+	for (int n = -(int)sizeof(FIRST); n < 128; n++) {
+		const int i = n < 0 ? FIRST[n + sizeof(FIRST)] : n;
 		const bool down = want[i >> 3] >> (i & 7) & 1, was = g_keys[i >> 3] >> (i & 7) & 1;
 		// Without room it stays as it was, for the next frame: a key must not
 		// stay down because the ST didn't hear that it was let go.
@@ -632,6 +877,7 @@ const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '4'};
 // At the end, so that older states, which lack them, still load: the keys that
 // are held, then drive B and the monitor
 const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'}, MORE[4] = {'M', 'O', 'R', 'E'};
+const uint32_t OWN_IN_B = 0x100;  // in place of the disk in drive B: one of the player's, over the game's
 
 bool put(void* f, void* data, size_t n) {
 	return fwrite(data, 1, n, (FILE*)f) == n;
@@ -658,7 +904,8 @@ bool state_save(const char* path) {
 	ok = ok && put(f, magic, 4) && put(f, g_keys, sizeof(g_keys));
 	memcpy(magic, MORE, 4);
 	st_more_t more = st_more();
-	ok = ok && put(f, magic, 4) && put(f, &g_in_b, sizeof(g_in_b)) && put(f, &more, sizeof(more));
+	uint32_t in_b = g_own_no ? OWN_IN_B | (g_in_b & 0xff) : g_in_b;
+	ok = ok && put(f, magic, 4) && put(f, &in_b, sizeof(in_b)) && put(f, &more, sizeof(more));
 	ok = fclose(f) == 0 && ok;
 	if (!ok) return remove(tmp.c_str()), false;
 	remove(path);  // FAT's rename won't overwrite
@@ -700,6 +947,16 @@ void put_back(Disk* d, const uint8_t* saved) {
 	} else if (d->disk.written) {
 		memcpy(d->file.data, d->disk.original, d->file.size);
 		d->disk.written = false;
+		memset(d->disk.parts, 0, d->file.size / PART / 8 + 1);
+	}
+	if (!saved) return;
+	for (uint32_t k = 0; k * PART < d->file.size; k++) {
+		const size_t at = k * PART;
+		// Without the original, any part may differ
+		if (!d->disk.original || memcmp(saved + at, d->disk.original + at, part_size(d->file.size, k)))
+			d->disk.parts[k / 8] |= 1 << k % 8;
+		else
+			d->disk.parts[k / 8] &= ~(1 << k % 8);
 	}
 }
 
@@ -730,11 +987,17 @@ bool state_load(const char* path) {
 	st_more_t more = {};  // an older state: a color monitor
 	uint32_t in_b = 0;
 	ok = ok && find_section(f, MORE, &has_more);
-	if (has_more)
-		ok = ok && get(f, &in_b, sizeof(in_b)) && get(f, &more, sizeof(more)) &&
-		     (in_b < g_disks.size() ? in_b != in : in_b == NO_DISK);
-	else
+	bool own = g_own_no != 0;  // now or then: what the ST remembers of drive B's disk is wrong
+	if (has_more) {
+		ok = ok && get(f, &in_b, sizeof(in_b)) && get(f, &more, sizeof(more));
+		if (in_b >> 8 == OWN_IN_B >> 8) {
+			own = true;
+			in_b = (in_b & 0xff) == 0xff ? NO_DISK : in_b & 0xff;
+		}
+		ok = ok && (in_b < g_disks.size() ? in_b != in : in_b == NO_DISK);
+	} else {
 		in_b = other_disk(in);
+	}
 	if (ok) {
 		ok = !fseek(f, machine, SEEK_SET) && st_state(get, f, true);
 		if (!ok) {  // half of a state is none
@@ -749,6 +1012,7 @@ bool state_load(const char* path) {
 	g_in_b = in_b;
 	st_change_disk(1, disk_b());
 	st_set_more(&more);
+	if (own) st_insert(1, disk_b());
 	monitor_is(more.mono);
 	g_select = g_escape = 0;
 	if (has_keys) memcpy(g_keys, keys, sizeof(g_keys));  // the ones let go since are released
@@ -790,8 +1054,12 @@ rm_machine_t g_machine = {
 		return st_frame(&w, &h);
 	},
 	st_audio,
-	[]() { return false; },  // has_battery
-	[]() { return false; },  // save
+	[]() { return true; },  // has_battery: the disks
+	[]() {
+		if (!g_running) return false;
+		const bool disks = save_disks();
+		return save_own() || disks;
+	},
 	state_save,
 	state_load,
 	[]() {
@@ -811,6 +1079,7 @@ rm_machine_t g_machine = {
 	nullptr,  // program_save
 	nullptr,  // program_ext
 	[]() -> const uint16_t* { return st_frame_1bit(); },
+	[]() { return !g_running || !st_drive_runs(); },  // not while it loads or writes
 };
 
 }  // namespace

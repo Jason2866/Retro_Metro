@@ -51,6 +51,7 @@ void st_stop(void);
 void st_reset(void);
 void st_set_monitor(bool mono);  // and the reset that goes with it, since TOS only looks when it starts
 void st_insert(int drive, st_disk_t* d);  // changes the disk in drive A (0) or B (1); NULL: takes it out
+bool st_drive_runs(void);  // the motor of one of them: until 2 s after the last access
 void st_change_disk(int drive, st_disk_t* d);  // the same unseen, for a loaded state
 void st_run_frame(bool draw);
 void st_frame_size(uint16_t* w, uint16_t* h);        // 320x200, 640x200 or, in monochrome, 640x400

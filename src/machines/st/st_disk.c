@@ -141,7 +141,9 @@ static bool is_usual(const st_track_t* t, int number) {
 
 bool st_disk_open(st_disk_t* d) {
 	d->sectors = NULL;
-	d->written = false;
+	d->written = d->changed = false;
+	d->parts = calloc(d->size / ST_DISK_PART / 8 + 1, 1);
+	if (!d->parts) return false;
 	d->track = calloc(ST_DISK_TRACKS * 2 + 2 * 128, sizeof(st_track_t));  // a damaged file can name track 127
 	if (!d->track || !(d->spt ? open_plain(d) : open_stx(d))) return st_disk_close(d), false;
 	for (int i = 0; i < ST_DISK_TRACKS * 2; i++) {
@@ -158,7 +160,15 @@ void st_disk_write(st_disk_t* d) {
 	memcpy(d->original, d->data, d->size);
 }
 
+void st_disk_wrote(st_disk_t* d, const uint8_t* at, int n) {
+	d->changed = true;
+	const size_t from = (size_t)(at - d->data);  // a sector of an .stx image can be in two parts
+	for (size_t i = from / ST_DISK_PART; i <= (from + n - 1) / ST_DISK_PART; i++) d->parts[i / 8] |= 1 << i % 8;
+}
+
 void st_disk_close(st_disk_t* d) {
+	free(d->parts);
+	d->parts = NULL;
 	free(d->original);
 	d->original = NULL;
 	free(d->track);
