@@ -167,6 +167,30 @@ With a USB keyboard, the ST is a computer to work on. With GFA BASIC, for exampl
 2. Start `GFABASIC.PRG` and write a program.
 3. Click **Save**, choose drive **B** and type a name.
 
+### Your computer's files on a disk
+
+`st_disk.py` puts files and folders from your computer on a disk image. It needs only Python:
+
+```sh
+extras/tools/st_disk.py GAME.PRG DATA          # a program and its folder: GAME.st
+extras/tools/st_disk.py -o Tools.st tools/     # everything in the folder "tools"
+```
+
+`st_disk_gui.py` does the same with a window. Drop files and folders on it, or choose them with the buttons, and click **Save disk**. It needs Qt, which is installed once:
+
+```sh
+python3 -m venv ~/st_disk_env
+~/st_disk_env/bin/pip install PySide6-Essentials
+~/st_disk_env/bin/python extras/tools/st_disk_gui.py
+```
+
+Copy the `.st` file to `/roms/atarist`, and the disk is in the list of games.
+
+- A disk has 720 KB. If the files need more, the tool makes one with 800 or 880 KB, which other emulators and real drives may not read. What is still bigger belongs on the [hard disk](#a-hard-disk).
+- The Atari has names of 8 letters and 3 after the dot. Longer ones are shortened, and both tools show which.
+- TOS starts `.PRG` programs in a folder named `AUTO` by itself, before the desktop. That works only for programs without windows and menus.
+- What the ST writes to the disk is kept as [a game's changes](#saving) are. If you make the disk again with other files, those changes no longer count.
+
 ### A hard disk
 
 For more than a few disks' worth of files there is a hard disk with 60 MB, drive C:
