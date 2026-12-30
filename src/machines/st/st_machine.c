@@ -1015,6 +1015,7 @@ static bool io_answers(uint32_t a) {
 }
 
 static void video_until(int64_t t);
+static void color_changes(int64_t t);
 static void video_steps(int64_t t, bool draw);
 
 // When the current instruction is at its register. Close enough for the ones
@@ -1126,7 +1127,7 @@ bool st_io_read(uint32_t a, bool word, uint32_t* v) {
 bool st_io_write(uint32_t a, bool word, uint32_t v) {
 	if (!io_answers(a)) return false;
 	if (a >= 0xff8240 && a < 0xff8260) {  // a byte goes to both halves
-		video_until(access_time());
+		color_changes(access_time());
 		g.palette[(a - 0xff8240) >> 1] = (uint16_t)((word ? v : v << 8 | v) & 0x777);
 	} else if ((a & ~1u) == 0xff8604) {
 		if (word || (a & 1)) dma_write_data((uint16_t)v);
@@ -1333,6 +1334,18 @@ static void video_steps(int64_t t, bool draw) {
 
 static void video_until(int64_t t) {
 	video_steps(t, true);
+}
+
+// A pixel is on the screen this long after its cycle, when its words have gone
+// through the shifter. What color a number has is only looked up then, so a new
+// color shows on pixels that were read before it. Pictures with more than 16
+// colors count on it.
+#define COLOR_DELAY 30
+
+static void color_changes(int64_t t) {
+	if (g_more.mono) return;
+	video_steps(t, false);
+	draw_until(g.video_cycle - COLOR_DELAY);
 }
 
 // The monochrome monitor's picture, whole, as the memory is when its last line

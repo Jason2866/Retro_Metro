@@ -57,10 +57,24 @@ static SLOW unsigned read_other(unsigned a, bool word) {
 	return word ? 0xffff : 0xff;
 }
 
+// Pictures with more than 16 colors change them with instructions that write
+// several words. Each takes the memory for 4 cycles, and the core counts them
+// for the whole instruction. This is for the one that is being written, from
+// the instruction's last place for an access (st_cpu_access).
+static int g_access_shift;
+static int movem_shift(unsigned a, bool word);
+
 static SLOW void write_other(unsigned a, bool word, unsigned v) {
 	if (word && (a & 1)) address_error(a, true);
 	if (a >= 0xff8000) {
-		if (!st_io_write(a, word, v)) bus_error(a, true);
+		const int before = g_access_shift;
+		g_access_shift += movem_shift(a, word);
+		const bool there = st_io_write(a, word, v);
+		g_access_shift = before;
+		if (!there) {
+			g_access_shift = 0;
+			bus_error(a, true);
+		}
 	} else if (a >= 0x400000) {
 		bus_error(a, true);
 	}
@@ -103,7 +117,15 @@ static inline void m68k_write_memory_8(unsigned a, unsigned v) {
 	}
 }
 
+static SLOW void write_other_32(unsigned a, unsigned v) {
+	g_access_shift = -4;
+	m68k_write_memory_16(a, v >> 16);
+	g_access_shift = 0;
+	m68k_write_memory_16((a + 2) & 0xffffff, v & 0xffff);
+}
+
 static inline void m68k_write_memory_32(unsigned a, unsigned v) {
+	if (__builtin_expect(a >= 0xff8000, 0)) return write_other_32(a, v);
 	m68k_write_memory_16(a, v >> 16);
 	m68k_write_memory_16((a + 2) & 0xffffff, v & 0xffff);
 }
@@ -128,6 +150,19 @@ static void m68ki_build_opcode_table(void);
 
 static unsigned cartridge(unsigned a) {
 	return st_hard_cartridge(a, REG_PC, REG_A[7]);
+}
+
+// MOVEM's registers come one after the other, from the end of the cycles that
+// it takes without any. The core adds theirs when all are written.
+static int movem_shift(unsigned a, bool word) {
+	static unsigned pc, next;
+	static int cycles, count;
+	if ((REG_IR & 0xfb80) != 0x4880 || !word) return 0;
+	if (pc != REG_PPC || cycles != GET_CYCLES() || next != a) count = 0;
+	pc = REG_PPC;
+	cycles = GET_CYCLES();
+	next = a + 2;
+	return 4 + 4 * count++ - g_access_shift;
 }
 
 uint32_t st_cpu_d0(void) {
@@ -296,7 +331,7 @@ int st_cpu_elapsed(void) {
 
 int st_cpu_access(void) {
 	const int all = (int)(g_instructions[g_number[REG_IR]].cycles + 3) & ~3;
-	return st_cpu_elapsed() + (all > 4 ? all - 4 : 0);
+	return st_cpu_elapsed() + (all > 4 ? all - 4 : 0) + g_access_shift;
 }
 
 void st_cpu_cut(void) {

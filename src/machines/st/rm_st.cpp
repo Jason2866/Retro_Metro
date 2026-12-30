@@ -219,8 +219,34 @@ void close_disk(Disk* d) {
 	rm_rom_free(&d->file);
 }
 
+const size_t EMPTY_DISK = 80 * 2 * 9 * 512;
+
+// An empty disk as TOS formats them, 720 KB, that PCs can read as well.
+// TOS takes disks with the same serial number for the same disk.
+uint8_t* empty_disk(uint32_t serial) {
+	uint8_t* p = (uint8_t*)calloc(1, EMPTY_DISK);
+	if (!p) return nullptr;
+	static const uint8_t BOOT[] = {0xeb, 0x3c, 0x90, 'R', 'e', 't', 'r', 'o', 0, 0, 0,  // three bytes of serial number
+	                               0, 2, 2, 1, 0, 2, 112, 0, 0xa0, 5, 0xf9, 3, 0, 9, 0, 2, 0};
+	memcpy(p, BOOT, sizeof(BOOT));
+	for (int i = 0; i < 3; i++) p[8 + i] = (uint8_t)(serial >> (8 * i));
+	for (int fat = 0; fat < 2; fat++) {
+		uint8_t* const f = p + (1 + fat * 3) * 512;
+		f[0] = 0xf9;
+		f[1] = f[2] = 0xff;
+	}
+	return p;
+}
+
 // All disks of a game: the ones in its zip, in the order of their names
 const char* load_disks(const char* path) {
+	if (rm_is_basic(path)) {  // no game: TOS looks for a disk for long if there is none
+		rm_rom_t f = {};
+		f.data = empty_disk(1);  // always the same one, as what is written to it is kept like a game's
+		f.size = EMPTY_DISK;
+		snprintf(f.name, sizeof(f.name), "Empty disk.st");
+		return f.data ? add_disk(&f) : "Out of memory";
+	}
 	const rm_system_info_t* sys = rm_system_by_id("atarist");
 	std::vector<std::string> names;
 	const char* dot = strrchr(path, '.');
@@ -438,26 +464,13 @@ bool save_own() {
 	return true;
 }
 
-// An empty disk as TOS formats them, 720 KB, that PCs can read as well
 bool create_own(int no) {
-	const size_t size = 80 * 2 * 9 * 512;
-	uint8_t* p = (uint8_t*)calloc(1, size);
+	uint8_t* p = empty_disk((uint32_t)time(nullptr) * 10 + (uint32_t)no);
 	if (!p) return false;
-	static const uint8_t BOOT[] = {0xeb, 0x3c, 0x90, 'R', 'e', 't', 'r', 'o', 0, 0, 0,  // three bytes of serial number
-	                               0, 2, 2, 1, 0, 2, 112, 0, 0xa0, 5, 0xf9, 3, 0, 9, 0, 2, 0};
-	memcpy(p, BOOT, sizeof(BOOT));
-	// TOS takes disks with the same number for the same disk
-	const uint32_t serial = (uint32_t)time(nullptr) * 10 + (uint32_t)no;
-	for (int i = 0; i < 3; i++) p[8 + i] = (uint8_t)(serial >> (8 * i));
-	for (int fat = 0; fat < 2; fat++) {
-		uint8_t* const f = p + (1 + fat * 3) * 512;
-		f[0] = 0xf9;
-		f[1] = f[2] = 0xff;
-	}
 	const std::string path = own_path(no);
 	for (size_t i = 1; (i = path.find('/', i)) != std::string::npos; i++) mkdir(path.substr(0, i).c_str(), 0755);
 	FILE* f = fopen(path.c_str(), "wb");
-	bool ok = f && fwrite(p, 1, size, f) == size;
+	bool ok = f && fwrite(p, 1, EMPTY_DISK, f) == EMPTY_DISK;
 	if (f) ok = fclose(f) == 0 && ok;
 	if (f && !ok) remove(path.c_str());
 	free(p);
@@ -501,12 +514,17 @@ void own_disk(int no) {
 // One file beside the player's disks, for every program that has it switched
 // on. The ST has to start again to see it.
 
+// Its file, beside this one
+std::string hard_path(const std::string& save) {
+	return save.substr(0, save.rfind('/') + 1) + "Hard disk.img";
+}
+
 void hard_disk(bool on) {
 	const size_t at = g_disks_file.rfind('/');
 	if (!on) {
 		st_hard_close();
 	} else if (!st_hard_on() && at != std::string::npos) {
-		const std::string path = g_disks_file.substr(0, at + 1) + "Hard disk.img";
+		const std::string path = hard_path(g_disks_file);
 		for (size_t i = 1; (i = path.find('/', i)) != std::string::npos; i++) mkdir(path.substr(0, i).c_str(), 0755);
 		if (const char* wrong = st_hard_open(path.c_str())) printf("st: %s: %s\n", path.c_str(), wrong);
 	}
@@ -547,15 +565,8 @@ const char* const COUNTRIES[] = {"US",      "German",  "French", "UK",     "Span
 
 // Names a file from its header. False: it isn't a TOS for this computer.
 bool identify(const std::string& path, Tos* t) {
-	struct stat st;
-	if (stat(path.c_str(), &st) || st.st_size < 0x20000 || st.st_size > 0x100000) return false;
-	uint8_t h[0x30];
-	FILE* f = fopen(path.c_str(), "rb");
-	if (!f) return false;
-	const bool read = fread(h, 1, sizeof(h), f) == sizeof(h);
-	fclose(f);
-	const int base = be16(h + 8);
-	if (!read || h[0] != 0x60 || (base != 0xfc && base != 0xe0) || be16(h + 10)) return false;
+	uint8_t h[RM_TOS_HEADER];
+	if (!rm_read_tos_header(path.c_str(), h)) return false;
 	const int version = be16(h + 2);
 	const size_t country = be16(h + 0x1c) >> 1;
 	const bool emutos = !memcmp(h + 0x2c, "ETOS", 4);
@@ -741,7 +752,11 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 	rm_rom_t tos = {};
 	int own = 0;
 	bool hard = false;
+	struct stat there;
+	// The computer by itself has the hard disk at once, if the player has one
+	if (rm_is_basic(path) && save && stat(g_choice_file.c_str(), &there)) hard = !stat(hard_path(save).c_str(), &there);
 	g_tos = read_choices(&own, &hard);
+	if (rm_is_basic(path)) monitor_is(!strcmp(path + p.rfind('/') + 1, RM_ST_MONO));
 	if (!read_tos(g_tos, &tos)) read_tos(g_tos = 0, &tos);
 	if (!tos.data) {
 		snprintf(err, cap, "Needs the Atari's TOS on the card, in /bios: TOS 1.04 UK, or EmuTOS (etos192uk.img)");

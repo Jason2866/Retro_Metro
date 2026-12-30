@@ -114,6 +114,8 @@ The buttons can be changed in the in-game menu under **Buttons**.
 
 **A USB keyboard** is the Atari's keyboard. **F11** does the same as R, **Print Screen** (Druck on a German keyboard) does the same as L, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo.
 
+**If the function keys do nothing,** hold **Fn** as well. On many keyboards, such as Logitech's and Apple's, F1 to F12 change the brightness or the volume unless Fn is held, and Retro_Metro doesn't use those keys. Many Logitech keyboards switch to plain function keys for good with **Fn + Esc**.
+
 **For a German keyboard,** set **USB keyboard layout** to German in the in-game menu. For an Apple keyboard, or one that is switched to a Mac, choose **German (Apple)**: otherwise the keys `^` and `<` are the wrong way round. As on a Mac, Option then types `@` with L, `[ ]` with 5 and 6, `|` with 7, `\` with Shift and 7, `{ }` with 8 and 9, and `~` with N. With other keys, Option is the Atari's Alternate, and Command always is. It is the same setting as Controller settings > USB keyboard. Keys then type what is printed on them, whatever the country of the TOS. A TOS only knows the characters of its country, though: for umlauts and ß, choose a German one, such as TOS 1.04 German, under **TOS version**.
 
 **A USB mouse** is the Atari's mouse, also while the controller is the joystick. It can share a wireless receiver with a keyboard. If the pointer is too fast or too slow, change **USB mouse speed** in the in-game menu. The mouse does nothing in the menus and in other systems' games.
@@ -124,6 +126,14 @@ Disks such as Oxyd and GFA BASIC don't start by themselves:
 
 1. Move the pointer to the upper disk drive and press **A** twice, quickly.
 2. Do the same with the program. Its name ends in `.PRG`, `.TOS` or `.APP`.
+
+## The ST as a computer
+
+If there is a TOS in `/bios`, the list of games also has **Atari ST Color** and **Atari ST Monochrome**. They start the ST with that monitor and no program, up to the desktop.
+
+- Drive A has an empty disk. What you write to it is kept, separately for each of the two.
+- If you already have the [hard disk](#a-hard-disk), it is switched on from the start. Otherwise switch it on in the in-game menu.
+- TOS version, drive B and the hard disk are remembered for each of the two. The monitor is always the one in the name.
 
 ## Writing your own programs
 
