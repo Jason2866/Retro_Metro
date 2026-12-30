@@ -149,7 +149,7 @@ static bool on_info(const char *id, char *out, size_t cap, void *) {
   if (!strncmp(id, "game.program.exists:", 20)) return rm_game_program_exists(id + 20);
   if (!strcmp(id, "pad.1")) return snprintf(out, cap, "Keyboard"), true;
   if (!strncmp(id, "pad.", 4)) return snprintf(out, cap, "Not connected"), true;
-  if (!strcmp(id, "version")) return snprintf(out, cap, "0.6.0 (computer preview)"), true;
+  if (!strcmp(id, "version")) return snprintf(out, cap, "0.7.0 (computer preview)"), true;
   if (!strcmp(id, "hardware")) return snprintf(out, cap, "Computer preview"), true;
   if (!strcmp(id, "storage")) {
     struct statvfs v;
