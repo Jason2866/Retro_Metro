@@ -1270,11 +1270,12 @@ static void make_pairs(void) {
 	g_pairs_ste = g_ste.on;
 }
 
-// A whole line of the picture without tricks
-static void draw_line(uint16_t* out, const uint16_t* p) {
+// So many cycles of a line, from the beginning of a group of the memory's words
+// on: 16 cycles with four words in the low resolution, 8 with two in the others
+static void draw_groups(uint16_t* out, const uint16_t* p, int cycles) {
 	if (g.res == 0) {
 		uint32_t* two = (uint32_t*)out;
-		for (int x = 0; x < 20; x++, p += 4) {
+		for (int x = cycles / 16; x > 0; x--, p += 4) {
 			for (int half = 8; half >= 0; half -= 8) {
 				const uint32_t eight = g_planes[p[0] >> half & 255] | g_planes[p[1] >> half & 255] << 1 |
 				                       g_planes[p[2] >> half & 255] << 2 | g_planes[p[3] >> half & 255] << 3;
@@ -1291,7 +1292,7 @@ static void draw_line(uint16_t* out, const uint16_t* p) {
 		}
 	} else {  // 640 wide; the monochrome mode doesn't exist on a color monitor
 		const int step = g_w == 640 ? 1 : 2;
-		for (int x = 0; x < 40; x++, p += 2) {
+		for (int x = cycles / 8; x > 0; x--, p += 2) {
 			for (int half = 8; half >= 0; half -= 8) {
 				const uint32_t two = g_planes[p[0] >> half & 255] | g_planes[p[1] >> half & 255] << 1;
 				for (int s = 28; s >= 0; s -= 4 * step) *out++ = (uint16_t)g_pairs[(two >> s & 3) * 17];
@@ -1305,41 +1306,43 @@ static void draw_line(uint16_t* out, const uint16_t* p) {
 static void draw_part(uint16_t* out, const uint16_t* p, int from, int to) {
 	const uint16_t border = (uint16_t)g_pairs[0];
 	const int wide = g_w / 320, group = g.res == 1 ? 8 : 16;  // cycles that a group lasts
-	int have = -1;
-	uint16_t pixel[16];
-	for (int c = from; c < to; c++) {
-		uint16_t left = border, right = border;
-		if (g.video_from >= 0 && c >= g.video_from && (g.video_to < 0 || c < g.video_to)) {
-			const int at = c - g.video_from, n = at / group;
-			if (n != have) {
-				have = n;
-				const uint16_t* w = p + n * (g.res == 1 ? 2 : 4);
-				for (int i = 0; i < 16; i++) {
-					const int b = 15 - i;
-					int color = (w[0] >> b & 1) | (w[1] >> b & 1) << 1;
-					if (g.res != 1) color |= (w[2] >> b & 1) << 2 | (w[3] >> b & 1) << 3;
-					pixel[i] = (uint16_t)g_pairs[color * 17];
-				}
-			}
-			const int i = at % group;
-			left = pixel[g.res == 1 ? i * 2 : i];
-			right = pixel[g.res == 1 ? i * 2 + 1 : i];
-		}
-		uint16_t* o = out + (c - LEFT) * wide;
-		o[0] = left;
-		if (wide == 2) o[1] = right;
+	int begin = to, end = to;                                 // of the picture in this part
+	if (g.video_from >= 0) {
+		if (g.video_to >= 0 && g.video_to < end) end = g.video_to;
+		if (end < from) end = from;
+		begin = g.video_from < from ? from : g.video_from < end ? g.video_from : end;
 	}
+	out += (from - LEFT) * wide;
+	for (int n = (begin - from) * wide; n > 0; n--) *out++ = border;
+	for (int c = begin; c < end;) {
+		const int at = c - g.video_from, skip = at % group;
+		const uint16_t* w = p + (at - skip) / 4;
+		int n = (end - c) / group * group;
+		if (!skip && n) {
+			draw_groups(out, w, n);
+		} else {  // not the whole group
+			uint32_t pixels[16];
+			draw_groups((uint16_t*)pixels, w, group);
+			n = group - skip < end - c ? group - skip : end - c;
+			memcpy(out, (uint16_t*)pixels + skip * wide, (size_t)(n * wide) * 2);
+		}
+		out += n * wide;
+		c += n;
+	}
+	for (int n = (to - end) * wide; n > 0; n--) *out++ = border;
 }
 
 // The words of a line as an STE moves them to the left. Without the group read
 // before it, the line begins with 16 empty pixels, of which it moves out some.
-static const uint16_t* scrolled(const uint16_t* p, int cycles) {
+// Only the groups between two cycles from its beginning are there.
+static const uint16_t* scrolled(const uint16_t* p, int from, int to) {
 	static uint16_t moved[ST_LINE_CYCLES / 4 + 4];
-	const int n = g_ste.line_scroll, planes = g.res == 1 ? 2 : 4, words = cycles / 4 + planes;
+	const int n = g_ste.line_scroll, planes = g.res == 1 ? 2 : 4;
+	const int first = from > 0 ? from / 16 * 4 : 0, words = to / 4 + planes;
 	if (g_ste.line_prefetch) {
-		for (int i = 0; i < words; i++) moved[i] = (uint16_t)(p[i] << n | p[i + planes] >> (16 - n));
+		for (int i = first; i < words; i++) moved[i] = (uint16_t)(p[i] << n | p[i + planes] >> (16 - n));
 	} else {
-		for (int i = 0; i < words; i++) moved[i] = (uint16_t)((i < planes ? 0 : p[i - planes] << n) | p[i] >> (16 - n));
+		for (int i = first; i < words; i++) moved[i] = (uint16_t)((i < planes ? 0 : p[i - planes] << n) | p[i] >> (16 - n));
 	}
 	return moved;
 }
@@ -1355,11 +1358,11 @@ static void draw_until(int cycle) {
 	const uint32_t at = g.video_at & 0x3ffffe;
 	const bool none = !g.video_on || at + 288 > st_ram_size;
 	const uint16_t* p = st_ram + (at >> 1);
-	if (!none && g_ste.line_scroll && g.video_from >= 0) p = scrolled(p, RIGHT - g.video_from);
+	if (!none && g_ste.line_scroll && g.video_from >= 0) p = scrolled(p, from - g.video_from, cycle - g.video_from);
 	if (none) {
 		for (int i = (from - LEFT) * g_w / 320; i < (cycle - LEFT) * g_w / 320; i++) out[i] = (uint16_t)g_pairs[0];
 	} else if (from == LEFT && cycle == RIGHT && g.video_from == LEFT && g.video_to == RIGHT) {
-		draw_line(out, p);
+		draw_groups(out, p, RIGHT - LEFT);
 	} else {
 		draw_part(out, p, from, cycle);
 	}
