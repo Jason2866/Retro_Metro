@@ -92,6 +92,7 @@ bool st_cpu_init(void);
 void st_cpu_free(void);
 void st_cpu_reset(void);
 int st_cpu_run(int cycles);        // returns the cycles used, a few more than asked
+uint32_t st_cpu_d0(void);
 int st_cpu_elapsed(void);          // in the current st_cpu_run()
 int st_cpu_access(void);           // the same up to where the instruction reads or writes
 void st_cpu_done(void);            // its cycles are counted: nothing has elapsed

@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "machines/st/st.h"
+#include "machines/st/st_hard.h"
 
 #pragma GCC diagnostic ignored "-Wunused-function"
 #pragma GCC diagnostic ignored "-Wunused-variable"
@@ -29,6 +30,7 @@ static void bus_error(unsigned address, bool write);
 static void address_error(unsigned address, bool write);
 static unsigned next_pc(void);
 static void overwritten(void);
+static unsigned cartridge(unsigned a);
 
 #define SLOW __attribute__((noinline, cold))
 
@@ -51,6 +53,7 @@ static SLOW unsigned read_other(unsigned a, bool word) {
 	}
 	// Up to 4 MB the memory controller answers, and the cartridge port always does
 	if (a >= 0x400000 && !(a >= 0xfa0000 && a < 0xfc0000)) bus_error(a, false);
+	if (a >= 0xfa0000 && a < 0xfc0000) return word ? cartridge(a) : cartridge(a & ~1u) >> (a & 1 ? 0 : 8) & 0xff;
 	return word ? 0xffff : 0xff;
 }
 
@@ -122,6 +125,15 @@ static void (**m68ki_instruction_jump_table)(void);  // never set: only m68k_exe
 static void m68ki_build_opcode_table(void);
 
 #include "machines/st/core/m68kcpu.inc"
+
+static unsigned cartridge(unsigned a) {
+	return st_hard_cartridge(a, REG_PC, REG_A[7]);
+}
+
+uint32_t st_cpu_d0(void) {
+	return REG_D[0];
+}
+
 // The other trace bit, which branches look at, is the 68020's
 #undef m68ki_trace_t0
 #define m68ki_trace_t0()

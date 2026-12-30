@@ -31,7 +31,7 @@ What is special about Atari ST games on Retro_Metro, and what to try when one do
 
 - **Several disks:** put all disks of a game in one `.zip` (up to six). They are used in the order of their names, so end the names in 1, 2, 3.
 - **Two drives:** the first disk is in drive A and the second one in drive B when the game starts. Games that know about a second drive then ask for fewer changes. **L** or **Print Screen** puts the next disk into drive A, and its number appears at the top of the picture; if that one is in drive B, the two change places. With a single disk, drive B is empty.
-- **Not supported:** `.ipf`, `.scp`, `.hfe`, `.dim` and hard disk images.
+- **Not supported:** `.ipf`, `.scp`, `.hfe`, `.dim` and hard disk images from elsewhere.
 
 ## Copy protection
 
@@ -131,17 +131,30 @@ With a USB keyboard, the ST is a computer to work on. With GFA BASIC, for exampl
 2. Start `GFABASIC.PRG` and write a program.
 3. Click **Save**, choose drive **B** and type a name.
 
+### A hard disk
+
+For more than a few disks' worth of files there is a hard disk with 60 MB, drive C:
+
+1. Set **Hard disk C** to **On** in the in-game menu. The ST restarts, and the desktop shows the new drive. The first time, this takes a moment and needs 60 MB on the card.
+2. Copy programs to it on the desktop: open a disk and drag its files to drive C. They start much faster from there.
+
+**Use TOS 1.04 or newer with the hard disk.** That is TOS 1.04, TOS 2.06 or EmuTOS; choose it under **TOS version** in the in-game menu. TOS 1.02 can use the hard disk as well, but it gets very slow as the disk fills up.
+
+It is off by default, and you choose it for each game or program. All of them see the same hard disk. The ST still starts from the disk in drive A, so most games don't need it, and it takes about 10 KB of the ST's memory.
+
+The hard disk is one file, `Hard disk.img`, next to your own disks. It is a FAT16 disk image, which many computers can open. Make a copy of it now and then: it is a single file with everything in it.
+
 ## Saving
 
 - **What a game writes to its disks is kept,** such as high scores and saved games. The disk images on the card are never changed: the changes are in `/retro_metro/saves/atarist/<name of the game>.sav`. Delete that file to have the original disks back.
 - **Your own disks** are for programs and files of your own. Choose **Drive B** in the in-game menu, then **My disk 1** to **My disk 9**. A new one is empty and formatted, with 720 KB. Every game and program can use the same disks, and you can change them at any time. For the second disk of a game, choose **Game's disk** again.
 - Your disks are in `/retro_metro/saves/atarist` as `My disk 1.st` and so on. They are plain disk images, which other emulators and many computers can read.
-- **Save state** in the in-game menu keeps the computer as it is, with the game's disks. Loading one takes these back to how they were then. Your own disks stay as they are.
+- **Save state** in the in-game menu keeps the computer as it is, with the game's disks. Loading one takes these back to how they were then. Your own disks and the hard disk stay as they are. Don't save a state while a program is writing a file to one of them, or has it open: after loading that state, the program would go on with a file that has changed.
 - Changes are written to the card a few seconds after the ST has stopped using its drive, when you open the in-game menu and when you quit.
 - A save state belongs to the TOS it was made with. Retro_Metro doesn't check this.
 
 ## What is missing
 
 - the STE's sound, colors and scrolling, and the blitter
-- hard disks, and formatting disks
+- formatting disks, and hard disk images with partitions
 - a second joystick

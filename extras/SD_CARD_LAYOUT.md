@@ -27,7 +27,8 @@ RetroPie/EmulationStation style, so existing RetroPie ROM folders and Skyscraper
   saves/<system>/            battery saves (.sav), save states (.state1-4) and the
                              state saved on exit (.auto): keep these
                              (Atari ST: the .sav has what was written to a game's
-                             disks, and "My disk 1.st" to "My disk 9.st" are your own)
+                             disks, and "My disk 1.st" to "My disk 9.st" are your own,
+                             "Hard disk.img" is drive C)
   cache/art/<variant>/       box art converted once for the screen (cover, thumb,
                              marquee; LVGL .bin files named by a hash of the
                              source path); safe to delete, it is rebuilt
