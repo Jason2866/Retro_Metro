@@ -6,12 +6,14 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <atomic>
@@ -25,6 +27,9 @@
 #include "machines/st/st_hard.h"
 #include "rom/rm_rom_loader.h"
 #include "settings/rm_settings.h"
+#ifdef ESP_PLATFORM
+#include "esp_heap_caps.h"
+#endif
 
 namespace {
 
@@ -1114,19 +1119,119 @@ const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'}, MORE[4] = {'M', 'O', 'R', 'E'}, 
            STE[4] = {'S', 'T', 'E', '1'};
 const uint32_t OWN_IN_B = 0x100;  // in place of the disk in drive B: one of the player's, over the game's
 
+// A state's file, read and written in large pieces. The card's driver takes
+// memory as it is only from an aligned address; from anywhere else, and the
+// ST's 2 MB are never aligned to the file, it copies 8 KB at a time or less.
+class StateFile {
+  public:
+	StateFile(const char* path, bool write) : write_(write) {
+#ifdef ESP_PLATFORM  // a line of the cache, so that the card reaches it in PSRAM
+		buf_ = (uint8_t*)heap_caps_aligned_alloc(128, SIZE, MALLOC_CAP_SPIRAM);
+#else
+		buf_ = (uint8_t*)malloc(SIZE);
+#endif
+		if (buf_) fd_ = write ? open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644) : open(path, O_RDONLY);
+	}
+	~StateFile() {
+		close();
+		free(buf_);
+	}
+	StateFile(const StateFile&) = delete;
+	StateFile& operator=(const StateFile&) = delete;
+
+	bool is_open() const { return fd_ >= 0; }
+	size_t tell() const { return base_ + at_; }
+	// Whether a read found nothing more, and not because it failed
+	bool at_end() const { return end_; }
+
+	bool put(const void* data, size_t n) {
+		for (const uint8_t* p = (const uint8_t*)data; n;) {
+			const size_t k = std::min(n, SIZE - at_);
+			memcpy(buf_ + at_, p, k);
+			p += k, n -= k, at_ += k;
+			if (at_ == SIZE && !flush()) return false;
+		}
+		return true;
+	}
+
+	// How much there was, up to n
+	size_t get(void* data, size_t n) {
+		size_t done = 0;
+		while (done < n) {
+			if (at_ >= have_ && !fill()) break;
+			const size_t k = std::min(n - done, have_ - at_);
+			memcpy((uint8_t*)data + done, buf_ + at_, k);
+			done += k, at_ += k;
+		}
+		return done;
+	}
+
+	void seek(size_t to) {  // only to read
+		if (to >= base_ && to <= base_ + have_) {
+			at_ = to - base_;
+		} else {
+			base_ = to, at_ = have_ = 0;
+		}
+	}
+
+	bool close() {
+		if (fd_ < 0) return false;
+		bool ok = !write_ || flush();
+		ok = ::close(fd_) == 0 && ok;
+		fd_ = -1;
+		return ok;
+	}
+
+  private:
+	static constexpr size_t SIZE = 64 * 1024, SECTOR = 4096;
+
+	bool flush() {
+		for (size_t done = 0; done < at_;) {
+			const ssize_t k = ::write(fd_, buf_ + done, at_ - done);
+			if (k <= 0) return false;
+			done += (size_t)k;
+		}
+		base_ += at_;
+		at_ = 0;
+		return true;
+	}
+
+	bool fill() {  // from the start of a sector on
+		const size_t to = tell(), from = to / SECTOR * SECTOR;
+		base_ = to, at_ = have_ = 0;
+		if (lseek(fd_, (off_t)from, SEEK_SET) < 0) return false;
+		const ssize_t k = ::read(fd_, buf_, SIZE);
+		if (k < 0) return false;
+		end_ = from + (size_t)k <= to;
+		if (end_) return false;
+		base_ = from, at_ = to - from, have_ = (size_t)k;
+		return true;
+	}
+
+	uint8_t* buf_ = nullptr;
+	int fd_ = -1;
+	bool write_, end_ = false;
+	size_t base_ = 0, at_ = 0, have_ = 0;  // where in the file the buffer is, and where in the buffer we are
+};
+
 bool put(void* f, void* data, size_t n) {
-	return fwrite(data, 1, n, (FILE*)f) == n;
+	return ((StateFile*)f)->put(data, n);
 }
 bool get(void* f, void* data, size_t n) {
-	return fread(data, 1, n, (FILE*)f) == n;
+	return ((StateFile*)f)->get(data, n) == n;
+}
+
+int ms_since(std::chrono::steady_clock::time_point from) {
+	return (int)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - from).count();
 }
 
 bool state_save(const char* path) {
 	if (!g_running || !path) return false;
 	const std::string file = path, tmp = file + ".tmp";
 	for (size_t i = 1; (i = file.find('/', i)) != std::string::npos; i++) mkdir(file.substr(0, i).c_str(), 0755);
-	FILE* f = fopen(tmp.c_str(), "wb");
-	if (!f) return false;
+	const auto from = std::chrono::steady_clock::now();
+	StateFile out(tmp.c_str(), true), *f = &out;
+	if (!out.is_open()) return false;
 	char magic[8];
 	memcpy(magic, MAGIC, 8);
 	uint8_t stick = (uint8_t)(g_joystick | g_by_hand << 1 | g_disagree << 2 | 0x80);
@@ -1149,10 +1254,13 @@ bool state_save(const char* path) {
 		memcpy(magic, STE, 4);
 		ok = ok && put(f, magic, 4) && put(f, &ste, sizeof(ste));
 	}
-	ok = fclose(f) == 0 && ok;
+	const size_t size = out.tell();
+	ok = out.close() && ok;
 	if (!ok) return remove(tmp.c_str()), false;
 	remove(path);  // FAT's rename won't overwrite
-	return rename(tmp.c_str(), path) == 0;
+	ok = rename(tmp.c_str(), path) == 0;
+	if (ok) printf("st: state of %u KB saved in %d ms\n", (unsigned)(size / 1024), ms_since(from));
+	return ok;
 }
 
 // The disks as they were when a state was saved, read before anything is changed
@@ -1165,10 +1273,10 @@ struct SavedDisks {
 
 // From behind the machine in the file. False: the file ends too early, or the
 // disk that it needs isn't known any more.
-bool read_disks(FILE* f, SavedDisks* saved) {
+bool read_disks(StateFile* f, SavedDisks* saved) {
 	size_t machine = 0;
 	st_state([](void* n, void*, size_t size) { return *(size_t*)n += size, true; }, &machine, false);
-	if (fseek(f, (long)machine, SEEK_CUR)) return false;
+	f->seek(f->tell() + machine);
 	for (size_t i = 0; i < g_disks.size(); i++) {
 		const Disk& d = g_disks[i];
 		uint8_t written = 0;
@@ -1206,24 +1314,25 @@ void put_back(Disk* d, const uint8_t* saved) {
 
 // Whether the file goes on with this section. It may end here, as older states
 // do. False: something else follows, or only a part.
-bool find_section(FILE* f, const char tag[4], bool* there) {
+bool find_section(StateFile* f, const char tag[4], bool* there) {
 	char got[4];
-	const size_t n = fread(got, 1, sizeof(got), f);
+	const size_t n = f->get(got, sizeof(got));
 	*there = n == sizeof(got) && !memcmp(got, tag, sizeof(got));
-	return *there || (!n && feof(f));
+	return *there || (!n && f->at_end());
 }
 
 bool state_load(const char* path) {
 	if (!g_running || !path) return false;
-	FILE* f = fopen(path, "rb");
-	if (!f) return false;
+	const auto from = std::chrono::steady_clock::now();
+	StateFile file(path, false), *f = &file;
+	if (!file.is_open()) return false;
 	char magic[8];
 	uint32_t in = 0;
 	uint8_t stick = 0;
 	SavedDisks saved;
 	bool ok = get(f, magic, 8) && !memcmp(magic, MAGIC, 8) && get(f, &stick, 1) && get(f, &in, sizeof(in)) &&
 	          in < g_disks.size();
-	const long machine = ftell(f);
+	const size_t machine = f->tell();
 	ok = ok && read_disks(f, &saved);
 	uint8_t keys[sizeof(g_keys)];
 	bool has_keys = false, has_more = false;
@@ -1254,13 +1363,14 @@ bool state_load(const char* path) {
 		ok = st_hard_on();
 	}
 	if (ok) {
-		ok = !fseek(f, machine, SEEK_SET) && st_state(get, f, true);
+		f->seek(machine);
+		ok = st_state(get, f, true);
 		if (!ok) {  // half of a state is none
 			st_reset();
 			restart_controls();
 		}
 	}
-	fclose(f);
+	f->close();
 	if (!ok) {
 		if (!had_hard) hard_disk(false);
 		return false;
@@ -1283,6 +1393,7 @@ bool state_load(const char* path) {
 	g_disagree = stick >> 2 & 31;
 	if (!(stick & 0x80)) g_by_hand = g_joystick;  // from when only the player could switch
 	g_notice = 0;
+	printf("st: state loaded in %d ms\n", ms_since(from));
 	return true;
 }
 
