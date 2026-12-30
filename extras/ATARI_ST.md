@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Atari ST
 
-What is special about Atari ST games on Retro_Metro, and what to try when one doesn't work. The Atari ST is still a prototype. It is a plain ST with 2 MB of memory, two floppy drives and a color or monochrome monitor, not an STE, TT or Falcon.
+What is special about Atari ST games on Retro_Metro, and what to try when one doesn't work. The Atari ST is still a prototype. It is an ST or [STE](#st-or-ste) with 2 MB of memory, two floppy drives and a color or monochrome monitor, not a TT or Falcon.
 
 ## If a game doesn't work
 
@@ -19,7 +19,8 @@ What is special about Atari ST games on Retro_Metro, and what to try when one do
 | The game asks for another disk | Press **L** once, or **Print Screen** on a USB keyboard. Wait for a second, then go on in the game |
 | The picture stands still after a choice | The game may be loading. Dungeon Master takes about 85 seconds to enter the dungeon |
 | The picture is garbled, or the game says that it needs a color monitor (or a monochrome one) | Choose the other [monitor](#the-monitor) |
-| A white screen from the start | The chosen TOS is for another Atari, such as TOS 1.62 for the STE. Choose another one |
+| A white screen from the start | The chosen TOS is for another Atari, such as TOS 1.62 with **Computer** set to ST. Choose another one |
+| The game says that it needs an STE | Set **Computer** to [STE](#st-or-ste) |
 | A crash after loading a save state | The state was saved with another TOS. Choose that TOS, then load the state again |
 
 ## Files on the card
@@ -65,9 +66,21 @@ The choice is kept for this game only. Other games keep theirs.
 |---|---|
 | 1.04 | recommended |
 | 1.02 | works. For games that don't like 1.04 |
-| 2.06 | works, but takes over a minute to start |
+| 2.06 | works on the ST and the STE, but tests the memory for over a minute at the start. A key on a USB keyboard skips the test |
 | EmuTOS | free. Use the 192 KB images, such as `etos192uk.img` or `etos192de.img` |
-| 1.06, 1.62 | "STE only" in the menu: 1.62 doesn't start, 1.06 hasn't been tried |
+| 1.62 | "STE only" in the menu. Recommended for the [STE](#st-or-ste) |
+| 1.06 | "STE only" in the menu, not tried |
+
+## ST or STE
+
+The STE of 1989 is an ST with 4096 colors instead of 512, sampled sound, smooth scrolling, and the blitter, a chip that copies pictures. Few games need it. They usually have "STE" in their name or say so when they start.
+
+1. Copy an STE's TOS to `/bios`, best **TOS 1.62**. The usual TOS 1.04 doesn't work on an STE.
+2. Start the game, open the in-game menu and set **Computer** to **STE**. The Atari starts again, so **anything you haven't saved is lost**.
+
+If you haven't chosen a TOS for this game yourself, a fitting one is taken: TOS 1.62 for the STE and TOS 1.04 for the ST. The choice is kept for this game only, and a save state brings its computer with it.
+
+Leave everything else on ST, the default: some older games don't run on an STE.
 
 ## The monitor
 
@@ -167,6 +180,7 @@ The hard disk is one file, `Hard disk.img`, next to your own disks. It is a FAT1
 
 ## What is missing
 
-- the STE's sound, colors and scrolling, and the blitter
+- on the STE: bass and treble, stereo (both channels are mixed), and the extra joystick ports
+- pictures in the border: games that draw above, below or beside the normal picture lose that part
 - formatting disks, and hard disk images with partitions
 - a second joystick

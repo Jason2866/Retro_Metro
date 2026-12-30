@@ -28,7 +28,7 @@
 
 namespace {
 
-const char TOS_SETTING[] = "game.st_tos", MONITOR_SETTING[] = "game.st_monitor", DRIVE_B_SETTING[] = "game.st_drive_b",
+const char TOS_SETTING[] = "game.st_tos", MODEL_SETTING[] = "game.st_model", MONITOR_SETTING[] = "game.st_monitor", DRIVE_B_SETTING[] = "game.st_drive_b",
            HARD_SETTING[] = "game.st_hard_disk";
 const size_t MAX_DISK = 4 * 1024 * 1024;
 const size_t MAX_DISKS = 6;
@@ -72,11 +72,14 @@ uint8_t g_select, g_escape;   // Select: 1 held, 2 used for a digit; frames that
 struct Tos {
 	std::string file, name;  // "tos104uk.img", "TOS 1.04 UK"
 	int rank;
+	bool st;  // whether it runs on an ST
+	int ste;  // and on an STE: 0 no, else the lower, the better
 };
 std::vector<Tos> g_toses;
 std::vector<const char*> g_tos_names;  // for the menu: "game.st_tos"
 size_t g_tos;                          // the one that runs
 bool g_mono;                           // the monitor: "game.st_monitor"
+bool g_is_ste;                         // the computer: "game.st_model"
 std::string g_disks_file;              // what is written to the disks ("" if nowhere)
 bool g_only_tmp;                       // all that is left of it is the .tmp
 std::string g_bios, g_choice_file;     // the folder; where the game's choice is kept ("" if nowhere)
@@ -583,6 +586,9 @@ bool identify(const std::string& path, Tos* t) {
 	snprintf(name + n, sizeof(name) - n, " %s%s",
 	         country < sizeof(COUNTRIES) / sizeof(COUNTRIES[0]) ? COUNTRIES[country] : "international", other);
 	t->name = name;
+	// 2.06 tests the memory for more than a minute, unless a key is pressed
+	t->ste = emutos ? 4 : version == 0x162 ? 1 : version >= 0x200 && version < 0x300 ? 2 : version == 0x106 ? 3 : 0;
+	t->st = !*other;
 	t->rank = *other ? 900 : emutos ? 600 : version == 0x104 ? 0 : version == 0x102 ? 100 : version < 0x200 ? 200 : 300;
 	t->rank += country == 3 ? 0 : country == 0 ? 1 : 2 + (int)country;  // UK, US, the others
 	return true;
@@ -625,6 +631,23 @@ void monitor_is(bool mono) {
 	rm_settings_set(MONITOR_SETTING, mono);
 }
 
+void model_is(bool ste) {
+	g_is_ste = ste;
+	rm_settings_set(MODEL_SETTING, ste);
+}
+
+// The TOS for the ST or the STE when the one that runs isn't made for it. It is
+// only a proposal: the player can choose any other one after that.
+size_t tos_for(bool ste) {
+	if (ste ? g_toses[g_tos].ste : g_toses[g_tos].st) return g_tos;
+	size_t best = g_toses.size();
+	for (size_t i = 0; i < g_toses.size(); i++) {  // the best ones for the ST come first
+		if (!(ste ? g_toses[i].ste != 0 : g_toses[i].st)) continue;
+		if (best == g_toses.size() || (ste && g_toses[i].ste < g_toses[best].ste)) best = i;
+	}
+	return best < g_toses.size() ? best : g_tos;
+}
+
 std::string read_line(FILE* f) {
 	std::string s;
 	for (int c; (c = fgetc(f)) != EOF && c != '\n';)
@@ -633,21 +656,23 @@ std::string read_line(FILE* f) {
 }
 
 // The player's choices for this game: the TOS by name, since a file may be
-// renamed, else the first; then the monitor, the player's disk in drive B and
-// the hard disk, a line each.
+// renamed, else the first; then the monitor, the player's disk in drive B,
+// the hard disk and the STE, a line each.
 size_t read_choices(int* own, bool* hard) {
 	std::string name;
-	bool mono = false;
+	bool mono = false, ste = false;
 	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
 		name = read_line(f);
 		mono = read_line(f) == "monochrome";
 		for (std::string s; !(s = read_line(f)).empty();) {
 			if (s == "hard disk") *hard = true;
+			else if (s == "STE") ste = true;
 			else sscanf(s.c_str(), "My disk %d", own);
 		}
 		fclose(f);
 	}
 	monitor_is(mono);
+	model_is(ste);
 	for (size_t i = 0; i < g_toses.size(); i++)
 		if (g_toses[i].name == name) return i;
 	return 0;
@@ -661,6 +686,7 @@ void keep_choices() {
 		fprintf(f, "%s\n%s\n", g_toses[g_tos].name.c_str(), g_mono ? "monochrome" : "color");
 		if (g_own_no) fprintf(f, "My disk %d\n", g_own_no);
 		if (st_hard_on()) fprintf(f, "hard disk\n");
+		if (g_is_ste) fprintf(f, "STE\n");
 		fclose(f);
 	}
 }
@@ -694,7 +720,7 @@ void restart_controls() {
 	memset(g_keys, 0, sizeof(g_keys));  // the computer has forgotten them, too
 }
 
-// After the menu: starts the computer again if another TOS or monitor was chosen
+// After the menu: starts the computer again if another TOS, computer or monitor was chosen
 // there, or the hard disk switched.
 void configure(const char*) {
 	g_layout = rm_settings_get("input.keyboard");
@@ -703,7 +729,8 @@ void configure(const char*) {
 	g_usb_speed = SPEEDS[rm_settings_get("input.mouse")];
 	if (!g_running) return;
 	g_select = g_escape = 0;  // Select opened the menu that was just closed: not Escape
-	const size_t want = (size_t)rm_settings_get(TOS_SETTING);
+	size_t want = (size_t)rm_settings_get(TOS_SETTING);
+	const bool ste = rm_settings_get(MODEL_SETTING) != 0;
 	const bool mono = rm_settings_get(MONITOR_SETTING) != 0;
 	const int own = rm_settings_get(DRIVE_B_SETTING);
 	bool changed = false;
@@ -719,6 +746,12 @@ void configure(const char*) {
 			st_reset();
 			changed = true;
 		}
+	}
+	if (ste != g_is_ste) {
+		if (want == g_tos) want = tos_for(ste);
+		st_set_model(ste);
+		model_is(ste);
+		changed = true;
 	}
 	if (want != g_tos) {
 		rm_rom_t tos = {};
@@ -769,7 +802,7 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 		return false;
 	}
 	rm_settings_set(TOS_SETTING, (int)g_tos);
-	const st_config_t c = {tos.data, tos.size, RAM, rate, g_mono};
+	const st_config_t c = {tos.data, tos.size, RAM, rate, g_mono, g_is_ste};
 	const bool ok = st_start(&c);
 	read_key_tables(tos);
 	rm_rom_free(&tos);
@@ -1049,8 +1082,9 @@ void controls() {
 const char MAGIC[8] = {'R', 'M', 'S', 'T', '0', '0', '0', '4'};
 
 // At the end, so that older states, which lack them, still load: the keys that
-// are held, then drive B and the monitor, then the hard disk
-const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'}, MORE[4] = {'M', 'O', 'R', 'E'}, HARD[4] = {'H', 'A', 'R', 'D'};
+// are held, then drive B and the monitor, then the hard disk, then the STE
+const char KEYS_HELD[4] = {'K', 'E', 'Y', 'S'}, MORE[4] = {'M', 'O', 'R', 'E'}, HARD[4] = {'H', 'A', 'R', 'D'},
+           STE[4] = {'S', 'T', 'E', '1'};
 const uint32_t OWN_IN_B = 0x100;  // in place of the disk in drive B: one of the player's, over the game's
 
 bool put(void* f, void* data, size_t n) {
@@ -1083,6 +1117,11 @@ bool state_save(const char* path) {
 	memcpy(magic, HARD, 4);
 	st_hard_t hard = st_hard_state();
 	ok = ok && put(f, magic, 4) && put(f, &hard, sizeof(hard));
+	st_ste_t ste = st_ste();
+	if (ste.on) {
+		memcpy(magic, STE, 4);
+		ok = ok && put(f, magic, 4) && put(f, &ste, sizeof(ste));
+	}
 	ok = fclose(f) == 0 && ok;
 	if (!ok) return remove(tmp.c_str()), false;
 	remove(path);  // FAT's rename won't overwrite
@@ -1179,6 +1218,9 @@ bool state_load(const char* path) {
 	st_hard_t hard = {};
 	bool has_hard = false;
 	ok = ok && find_section(f, HARD, &has_hard) && (!has_hard || get(f, &hard, sizeof(hard)));
+	st_ste_t ste = {};  // without it: an ST
+	bool has_ste = false;
+	ok = ok && find_section(f, STE, &has_ste) && (!has_ste || get(f, &ste, sizeof(ste)));
 	const bool had_hard = st_hard_on();
 	if (ok && hard.on && !had_hard) {  // the driver is in the state, so the disk has to be there
 		hard_disk(true);
@@ -1201,6 +1243,8 @@ bool state_load(const char* path) {
 	g_in_b = in_b;
 	st_change_disk(1, disk_b());
 	st_set_more(&more);
+	st_set_ste(&ste);
+	model_is(ste.on);
 	if (own) st_insert(1, disk_b());
 	monitor_is(more.mono);
 	hard_disk(hard.on != 0);  // TOS in the state knows the drive, or it doesn't
@@ -1217,7 +1261,7 @@ bool state_load(const char* path) {
 
 const char* info() {
 	static char s[80];
-	snprintf(s, sizeof(s), "%u KB, %s, %s, %u disk%s", (unsigned)(RAM / 1024), g_toses[g_tos].name.c_str(),
+	snprintf(s, sizeof(s), "%s, %u KB, %s, %s, %u disk%s", g_is_ste ? "STE" : "ST", (unsigned)(RAM / 1024), g_toses[g_tos].name.c_str(),
 	         g_mono ? "monochrome" : "color", (unsigned)g_disks.size(),
 	         g_disks.size() == 1 ? "" : "s");
 	return s;

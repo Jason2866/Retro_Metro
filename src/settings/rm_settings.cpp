@@ -47,6 +47,7 @@ const char* const ARCADE_ROTATION[] = {"0 Degrees", "90 Degrees", "180 Degrees",
 const char* const BEZELS_BUILTIN[] = {"Off", nullptr};
 // The Atari ST's TOS versions on the card, replaced when a game starts (src/machines/st).
 const char* const ST_TOS[] = {"None", nullptr};
+const char* const ST_MODEL[] = {"ST", "STE", nullptr};
 const char* const ST_MONITOR[] = {"Color", "Monochrome", nullptr};
 const char* const ST_DRIVE_B[] = {"Game's disk", "My disk 1", "My disk 2", "My disk 3", "My disk 4", "My disk 5",
                                   "My disk 6",   "My disk 7", "My disk 8", "My disk 9", nullptr};
@@ -66,6 +67,7 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"game.gba_bios", RM_SET_BOOL, 1, 0, 1, 1, nullptr, nullptr},  // the BIOS file on the card, if there is one
 	{"game.bezel", RM_SET_CHOICE, 0, 0, 0, 0, BEZELS_BUILTIN, nullptr},
 	{"game.st_tos", RM_SET_CHOICE, 0, 0, 0, 0, ST_TOS, nullptr},  // the running game's; it is kept beside its saves
+	{"game.st_model", RM_SET_CHOICE, 0, 0, 0, 0, ST_MODEL, nullptr},  // the same
 	{"game.st_monitor", RM_SET_CHOICE, 0, 0, 0, 0, ST_MONITOR, nullptr},  // the same
 	{"game.st_drive_b", RM_SET_CHOICE, 0, 0, 0, 0, ST_DRIVE_B, nullptr},  // the same
 	{"game.st_hard_disk", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},  // the same

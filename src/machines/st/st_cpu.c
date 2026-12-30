@@ -334,6 +334,10 @@ int st_cpu_access(void) {
 	return st_cpu_elapsed() + (all > 4 ? all - 4 : 0) + g_access_shift;
 }
 
+void st_cpu_use(int cycles) {
+	USE_CYCLES(cycles);
+}
+
 void st_cpu_cut(void) {
 	const int left = GET_CYCLES();
 	if (left <= 0) return;
