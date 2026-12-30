@@ -37,6 +37,8 @@ bool (*g_space)(uint64_t*, uint64_t*) = nullptr;
 int g_server = -1;
 void (*g_log)(const char*) = nullptr;
 std::atomic<bool> g_roms_dirty{false};
+std::atomic<bool> g_paused{false};  // a game is running
+const char PLAYING[] = "A game is running on the console. Quit it to use the web file manager.";
 std::atomic<uint32_t> g_roms_at{0};
 uint32_t g_retry_at = 0;
 
@@ -433,7 +435,7 @@ void list(int sock, const std::string& full) {
 	if (!d) return reply(sock, 404, "No such folder");
 	std::string out = "[";
 	bool first = true;
-	while (struct dirent* e = readdir(d)) {
+	while (struct dirent* e = g_paused ? nullptr : readdir(d)) {
 		std::string name = e->d_name;
 		if (name == "." || name == "..") continue;
 		std::string p = full + "/" + name;
@@ -454,6 +456,7 @@ void list(int sock, const std::string& full) {
 		first = false;
 	}
 	closedir(d);
+	if (g_paused) return reply(sock, 503, PLAYING);
 	out += "]";
 	reply(sock, 200, out, "application/json");
 }
@@ -474,7 +477,7 @@ void download(int sock, const std::string& full) {
 	std::vector<char> buf(CARD_IO);
 	size_t n;
 	uint64_t t0 = now_us(), card = 0, net = 0, sent = 0;
-	for (;;) {
+	while (!g_paused) {
 		uint64_t a = now_us();
 		n = fread(buf.data(), 1, buf.size(), f);
 		uint64_t b = now_us();
@@ -513,6 +516,10 @@ void upload(int sock, const Request& r, const std::string& full) {
 	uint64_t t0 = now_us(), card = 0, net = 0, idle = 0;
 	unsigned reads = 0, empty = 0;
 	while (ok && left > 0) {
+		if (g_paused) {
+			ok = false;
+			break;
+		}
 		uint64_t a = now_us();
 		size_t room = std::min<size_t>(IO, buf.size() - fill);
 		int n = hal_net_read(sock, buf.data() + fill, (size_t)std::min<long long>((long long)room, left));
@@ -557,6 +564,7 @@ void upload(int sock, const Request& r, const std::string& full) {
 	if (fclose(f) != 0) ok = false;
 	if (!ok) {
 		remove(part.c_str());
+		if (g_paused) return reply(sock, 503, PLAYING);
 		return reply(sock, 500,
 		             left > 0 ? "The upload stopped part way" : "Couldn't write to the SD card (is it full?)");
 	}
@@ -580,6 +588,7 @@ void touched(const std::string& path) {
 void handle(int sock, bool on) {
 	Request r;
 	if (!read_request(sock, &r)) return;
+	if (g_paused) return reply(sock, 503, PLAYING);
 	if (on && r.method != "GET" && r.path.compare(0, 5, "/api/") == 0) touched(arg(r, "path"));
 	if (!on) return reply(sock, 503, "The web file manager is off. Turn it on in the console's Network settings.");
 	if (r.path == "/" || r.path == "/index.html") {
@@ -652,7 +661,15 @@ bool rm_web_roms_changed(uint32_t quiet_ms) {
 	return true;
 }
 
+void rm_web_pause(bool paused) {
+	g_paused = paused;
+}
+
 void rm_web_poll(bool on) {
+	if (g_paused) {
+		if (g_server >= 0 && hal_net_unlisten(g_server)) g_server = -1;
+		return;
+	}
 	if (g_server < 0) {
 		if (!on || (int32_t)(now_ms() - g_retry_at) < 0) return;
 		g_server = hal_net_listen(PORT);

@@ -530,6 +530,10 @@ int hal_net_listen(uint16_t port) {
 	return sock;
 }
 
+bool hal_net_unlisten(int) {
+	return false;  // nina-fw can't close a listening socket to listen again
+}
+
 int hal_net_accept(int server) {
 	if (!s_ok || server < 0) return -1;
 	uint8_t s = (uint8_t)server, accept = 1, r[64];

@@ -891,12 +891,18 @@ static bool game_start_now(const rm_system_t* sys, const rm_entry_t* entry, char
 	return true;
 }
 
+// The scraper and the web file manager, off while a game is loaded.
+static void net_pause(bool paused) {
+	rm_scrape_pause(paused);
+	rm_web_pause(paused);
+}
+
 static bool game_start(const rm_system_t* sys, const rm_entry_t* entry, char* err, size_t cap) {
-	rm_scrape_pause(true);  // the card is the game's while it plays
+	net_pause(true);  // the card is the game's while it plays
 	lv_obj_t* loading = show_note(lv_layer_top(), "Loading...");
 	bool ok = game_start_now(sys, entry, err, cap);
 	lv_obj_delete(loading);
-	if (!ok) rm_scrape_pause(false);
+	if (!ok) net_pause(false);
 	return ok;
 }
 
@@ -947,7 +953,7 @@ static void game_stop() {  // the UI owns the game (from the in-game menu)
 	g_have_prev = false;                    // ...into both framebuffers
 	g_wait_release = true;
 	printf("%s\n", "game: stopped");
-	rm_scrape_pause(false);
+	net_pause(false);
 }
 
 static bool game_action(const char* id) {
