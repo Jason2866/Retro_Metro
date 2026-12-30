@@ -21,7 +21,7 @@ namespace {
 const char* const ASPECT[] = {"Original", "Pixel perfect", "Stretch", nullptr};
 const char* const LAYOUT[] = {"Nintendo (A right)", "Xbox (A bottom)", nullptr};
 // A USB keyboard's layout (src/input/rm_keyboard.h).
-const char* const KEYBOARD[] = {"American", "German", nullptr};
+const char* const KEYBOARD[] = {"American", "German", "German (Apple)", nullptr};
 const char* const MOUSE[] = {"Slow", "Normal", "Fast", nullptr};
 // The in-game menu: both buttons together, or a long press of Select (a tap
 // still reaches the game).

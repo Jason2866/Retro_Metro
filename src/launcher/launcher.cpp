@@ -143,6 +143,8 @@ struct MenuItem {
 	const char* note;   // ACTION: shown when the device can't do it
 };
 
+const char IN_GAME_KEYBOARD[] = "USB keyboard layout";  // on the computers: row_applies()
+
 struct Menu {
 	const char* title;
 	std::vector<MenuItem> items;
@@ -313,6 +315,7 @@ const std::vector<Menu>& menu_templates() {
 			{MI::SET, "", "Drive B", "game.st_drive_b", 0, nullptr},
 			{MI::SET, "", "Hard disk C (restarts the ST)", "game.st_hard_disk", 0, nullptr},
 			{MI::SET, "", "Monitor (restarts the ST)", "game.st_monitor", 0, nullptr},
+			{MI::SET, "", IN_GAME_KEYBOARD, "input.keyboard", 0, nullptr},
 			{MI::SET, "", "USB mouse speed", "input.mouse", 0, nullptr},
 			{MI::SUB, "", "Buttons", "this", M_REMAP, nullptr},
 			{MI::ACTION, LV_SYMBOL_CLOSE, "Quit game", "game.quit", 0, nullptr},
@@ -487,7 +490,7 @@ bool gba_bios_on_card() {
 	return stat(HAL_STORAGE_ROOT "/gba_bios.bin", &st) == 0 || stat(HAL_STORAGE_ROOT "/bios/gba_bios.bin", &st) == 0;
 }
 
-// Rows that only some systems have: "Crop overscan" where the picture has
+// Rows that only some systems have: the computers' keyboard; "Crop overscan" where the picture has
 // overscan to crop (NES, Master System...), not on a Game Boy; "Palette"
 // only on the Game Boy; "Screen rotation" only on Arcade; "Faster" only on SNES.
 bool row_applies(const MenuItem& it) {
@@ -519,6 +522,8 @@ bool row_applies(const MenuItem& it) {
 	if (!strcmp(it.id, "game.st_tos") || !strcmp(it.id, "game.st_monitor") || !strcmp(it.id, "game.st_drive_b") ||
 	    !strcmp(it.id, "game.st_hard_disk") || !strcmp(it.id, "input.mouse"))
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "atarist");
+	if (!strcmp(it.label, IN_GAME_KEYBOARD))  // the controller settings have the same one for all systems
+		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") || !strcmp(game_sys()->info->id, "zxspectrum"));
 	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.overscan") && ui && cur_sys()) {
 		const rm_video_format_t* f = rm_video_system_format(game_sys()->info->id);

@@ -66,7 +66,10 @@ typedef enum {
 uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, int layout, void (*type)(char c));
 
 // The ASCII character of a key with these modifiers (Shift; Alt Gr on the
-// German layout), 0 if it has none. `layout` 0: American, 1: German.
+// German layout), 0 if it has none. `layout` 0: American, 1: German, 2: German on
+// an Apple keyboard, or one in Apple mode. There the keys ^ and < report each other's
+// usage; rm_keyboard_update() puts that right for everything behind it. And Option,
+// on either side, takes the place of Alt Gr, with the Mac's characters.
 char rm_keyboard_char(uint8_t usage, uint8_t modifiers, int layout);
 
 #ifdef __cplusplus

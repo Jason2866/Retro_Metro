@@ -112,7 +112,9 @@ With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4,
 
 The buttons can be changed in the in-game menu under **Buttons**.
 
-**A USB keyboard** is the Atari's keyboard. **F11** does the same as R, **Print Screen** (Druck on a German keyboard) does the same as L, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo. Set the layout in the menu under Controller settings > USB keyboard.
+**A USB keyboard** is the Atari's keyboard. **F11** does the same as R, **Print Screen** (Druck on a German keyboard) does the same as L, and **F12** or **Home** opens the in-game menu. Page Up is Help, and End is Undo.
+
+**For a German keyboard,** set **USB keyboard layout** to German in the in-game menu. For an Apple keyboard, or one that is switched to a Mac, choose **German (Apple)**: otherwise the keys `^` and `<` are the wrong way round. As on a Mac, Option then types `@` with L, `[ ]` with 5 and 6, `|` with 7, `\` with Shift and 7, `{ }` with 8 and 9, and `~` with N. With other keys, Option is the Atari's Alternate, and Command always is. It is the same setting as Controller settings > USB keyboard. Keys then type what is printed on them, whatever the country of the TOS. A TOS only knows the characters of its country, though: for umlauts and ß, choose a German one, such as TOS 1.04 German, under **TOS version**.
 
 **A USB mouse** is the Atari's mouse, also while the controller is the joystick. It can share a wireless receiver with a keyboard. If the pointer is too fast or too slow, change **USB mouse speed** in the in-game menu. The mouse does nothing in the menus and in other systems' games.
 

@@ -106,8 +106,10 @@ void press_keyboard(uint8_t* rows, uint8_t* stick, uint8_t mods, const uint8_t u
 			done = true;
 		}
 		if (done) continue;
+		// Apple's Option works on both sides, but in a game the left one is the joystick's button
+		const uint8_t alt_gr = !g_layout ? 0 : g_layout == 2 && g_computer ? 0x44 : 0x40;
 		const char plain = rm_keyboard_char(u, 0, g_layout);
-		if (plain >= 'a' && plain <= 'z' && !(g_layout == 1 && (mods & 0x40))) {
+		if (plain >= 'a' && plain <= 'z' && !(mods & alt_gr)) {
 			press(rows, LETTERS[plain - 'a']);
 			continue;
 		}
@@ -123,7 +125,7 @@ void press_keyboard(uint8_t* rows, uint8_t* stick, uint8_t mods, const uint8_t u
 			{')', K_9}, {'_', K_0}, {'<', K_R}, {'>', K_T}, {';', K_O}, {'"', K_P}, {'-', K_J},  {'+', K_K},
 			{'=', K_L}, {':', K_Z}, {'?', K_C}, {'/', K_V}, {'*', K_B}, {',', K_N}, {'.', K_M},  {'^', K_H},
 		};
-		const char c = rm_keyboard_char(u, mods, g_layout);
+		const char c = rm_keyboard_char(u, g_computer ? mods : mods & ~0x04, g_layout);
 		for (const auto& s : SYMBOLS)
 			if (c && s.c == c) {
 				press(rows, s.key);

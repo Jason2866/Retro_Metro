@@ -61,6 +61,12 @@ int g_usb_speed = 2;   // 1/8 of its pixels for each step of the mouse ("input.m
 std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one whole report
 int g_layout;                 // the USB keyboard's ("input.keyboard")
 uint8_t g_keys[16];           // held, a bit for each scancode
+uint8_t g_tos_keys[2][128];   // the character of each scancode in this TOS, plain and with Shift; all 0: not known
+bool g_tos_german;
+struct Key {
+	uint8_t usage, scancode;
+	int8_t shift, alt;  // 1: with it, -1: without it, 0: as on the keyboard
+} g_held[6];            // what each key of the USB keyboard stands for until it is let go
 uint8_t g_select, g_escape;   // Select: 1 held, 2 used for a digit; frames that Escape stays down
 // The TOS versions in <card>/bios, the preferred one first
 struct Tos {
@@ -72,6 +78,7 @@ std::vector<const char*> g_tos_names;  // for the menu: "game.st_tos"
 size_t g_tos;                          // the one that runs
 bool g_mono;                           // the monitor: "game.st_monitor"
 std::string g_disks_file;              // what is written to the disks ("" if nowhere)
+bool g_only_tmp;                       // all that is left of it is the .tmp
 std::string g_bios, g_choice_file;     // the folder; where the game's choice is kept ("" if nowhere)
 uint16_t g_spt, g_sides;
 rm_video_format_t g_format = {320, 200, 4, 3, 0, 0, 0, 0};
@@ -291,6 +298,12 @@ struct Timer {
 	}
 };
 
+bool use_tmp() {
+	remove(g_disks_file.c_str());  // FAT's rename won't overwrite
+	g_only_tmp = rename((g_disks_file + ".tmp").c_str(), g_disks_file.c_str()) != 0;
+	return !g_only_tmp;
+}
+
 // Only what the ST writes counts as a change. Loading a state also changes the
 // disks, but as long as nothing is written after that, the file stays.
 bool save_disks() {
@@ -304,6 +317,7 @@ bool save_disks() {
 	const Timer timer;
 	unsigned kept = 0;
 	const std::string tmp = g_disks_file + ".tmp";
+	if (g_only_tmp && !use_tmp()) return false;  // it would be overwritten
 	for (size_t i = 1; (i = tmp.find('/', i)) != std::string::npos; i++) mkdir(tmp.substr(0, i).c_str(), 0755);
 	FILE* f = fopen(tmp.c_str(), "wb");
 	if (!f) return false;
@@ -324,8 +338,7 @@ bool save_disks() {
 	}
 	ok = fclose(f) == 0 && ok;
 	if (ok) {
-		remove(g_disks_file.c_str());  // FAT's rename won't overwrite
-		ok = rename(tmp.c_str(), g_disks_file.c_str()) == 0;
+		ok = use_tmp();
 	} else {
 		remove(tmp.c_str());
 	}
@@ -368,13 +381,17 @@ bool read_disks_file(FILE* f, bool apply) {
 
 void load_disks_file() {
 	for (Disk& d : g_disks) d.crc = rm_crc32(0, d.disk.data, d.disk.size);  // now: it takes too long in a game
+	g_only_tmp = false;
 	// The .tmp is left if the power went off between the two steps of saving
 	for (const std::string& name : {g_disks_file, g_disks_file + ".tmp"}) {
 		FILE* f = g_disks_file.empty() ? nullptr : fopen(name.c_str(), "rb");
 		if (!f) continue;
 		const bool ok = read_disks_file(f, false) && read_disks_file(f, true);
 		fclose(f);
-		if (ok) return;
+		if (ok) {
+			if (name != g_disks_file) use_tmp();
+			return;
+		}
 		printf("st: %s is damaged\n", name.c_str());
 	}
 }
@@ -443,6 +460,11 @@ bool create_own(int no) {
 // The caller tells the ST.
 void own_disk(int no) {
 	save_own();
+	if (g_own_no && g_own.disk.changed) {  // that didn't work: what was written is only here
+		rm_settings_set(DRIVE_B_SETTING, g_own_no);
+		notice("SAVE FAILED");
+		return;
+	}
 	if (g_own_no) close_disk(&g_own);
 	g_own_no = 0;
 	struct stat st;
@@ -619,6 +641,22 @@ void keep_choices() {
 	}
 }
 
+// Which key types what depends on the TOS's country. Its tables are in the ROM:
+// 128 characters each for plain keys, with Shift and with Caps Lock.
+void read_key_tables(const rm_rom_t& tos) {
+	memset(g_tos_keys, 0, sizeof(g_tos_keys));
+	g_tos_german = tos.size > 0x1e && be16(tos.data + 0x1c) >> 1 == 1;
+	const auto table = [](const uint8_t* t) {
+		return !t[0] && t[0x01] == 0x1b && t[0x0e] == '\b' && t[0x0f] == '\t' && t[0x1c] == '\r' && t[0x39] == ' ';
+	};
+	for (size_t i = 0; i + 3 * 128 <= tos.size; i++) {
+		const uint8_t* const t = tos.data + i;
+		if (!table(t) || !table(t + 128) || !table(t + 256)) continue;
+		memcpy(g_tos_keys, t, sizeof(g_tos_keys));
+		return;
+	}
+}
+
 bool read_tos(size_t i, rm_rom_t* tos) {
 	return i < g_toses.size() && rm_rom_load((g_bios + g_toses[i].file).c_str(), nullptr, 1024 * 1024, tos) == RM_ROM_OK;
 }
@@ -636,6 +674,7 @@ void restart_controls() {
 // there, or the hard disk switched.
 void configure(const char*) {
 	g_layout = rm_settings_get("input.keyboard");
+	memset(g_held, 0, sizeof(g_held));
 	static const int SPEEDS[] = {1, 2, 4};
 	g_usb_speed = SPEEDS[rm_settings_get("input.mouse")];
 	if (!g_running) return;
@@ -660,6 +699,7 @@ void configure(const char*) {
 	if (want != g_tos) {
 		rm_rom_t tos = {};
 		if (read_tos(want, &tos) && st_change_tos(tos.data, tos.size)) {
+			read_key_tables(tos);
 			g_tos = want;
 			changed = true;
 		}
@@ -703,6 +743,7 @@ bool start_file(const char* path, uint32_t rate, const char* save, char* err, si
 	rm_settings_set(TOS_SETTING, (int)g_tos);
 	const st_config_t c = {tos.data, tos.size, RAM, rate, g_mono};
 	const bool ok = st_start(&c);
+	read_key_tables(tos);
 	rm_rom_free(&tos);
 	if (!ok) {
 		snprintf(err, cap, "/bios/%s is not a TOS for the ST, or out of memory", g_toses[g_tos].file.c_str());
@@ -732,9 +773,52 @@ void hold(uint8_t* want, uint8_t scancode) {
 	want[scancode >> 3] |= 1 << (scancode & 7);
 }
 
-// The ST numbers its keys as the first PC did, by place. Letters are taken by
-// what is printed on the key, so that a German keyboard's Z is a Z.
-void hold_keyboard(uint8_t* want) {
+// What is printed on a key, in the ST's character set: 0 if nothing is, or
+// for keys that aren't in the main block
+uint8_t printed(uint8_t u, uint8_t modifiers) {
+	if (g_layout && !(modifiers & (g_layout == 2 ? 0x44 : 0x40))) {  // German: what ASCII doesn't have
+		const bool shift = modifiers & 0x22;
+		switch (u) {
+			case 0x2f: return shift ? 0x9a : 0x81;  // U umlaut
+			case 0x33: return shift ? 0x99 : 0x94;  // O umlaut
+			case 0x34: return shift ? 0x8e : 0x84;  // A umlaut
+			case 0x2d: if (!shift) return 0x9e; break;  // sharp s
+			case 0x20: if (shift) return 0xdd; break;   // paragraph
+			case 0x35: if (shift) return 0xf8; break;   // degree
+		}
+	}
+	const bool main = (u >= 0x04 && u <= 0x27) || (u >= 0x2d && u <= 0x38) || u == 0x64;
+	return main ? (uint8_t)rm_keyboard_char(u, modifiers, g_layout) : 0;
+}
+
+// The ST's key for a character in this TOS. False: there is none.
+bool find_key(uint8_t c, Key* k) {
+	if (!c) return false;
+	const bool letter = (c | 0x20) >= 'a' && (c | 0x20) <= 'z';
+	for (int shift = 0; shift < 2; shift++)
+		for (int i = 2; i < 0x61; i++) {
+			if (i == 0x4a || i == 0x4e) continue;  // the number pad's - and +
+			if (g_tos_keys[shift][i] != (letter && !shift ? c | 0x20 : c)) continue;
+			k->scancode = (uint8_t)i;
+			k->shift = letter ? 0 : shift ? 1 : -1;
+			return true;
+		}
+	// The German TOS has these on the umlauts, with Alternate
+	static const struct {
+		char plain, shifted;
+		uint8_t scancode;
+	} GERMAN[] = {{'@', '\\', 0x1a}, {'[', '{', 0x27}, {']', '}', 0x28}};
+	for (const auto& g : GERMAN)
+		if (g_tos_german && (c == g.plain || c == g.shifted)) {
+			*k = {k->usage, g.scancode, (int8_t)(c == g.shifted ? 1 : -1), 1};
+			return true;
+		}
+	return false;
+}
+
+// A key types what is printed on it, whatever the TOS's country. If that TOS
+// lacks the character, and for all other keys, it is the ST's key in the same place.
+Key find_key(uint8_t u, uint8_t modifiers) {
 	static const uint8_t LETTERS[26] = {0x1e, 0x30, 0x2e, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
 	                                    0x31, 0x18, 0x19, 0x10, 0x13, 0x1f, 0x14, 0x16, 0x2f, 0x11, 0x2d, 0x15, 0x2c};
 	// From usage 0x1e: 1-0, Return, Esc, Backspace, Tab, Space, - = [ ] \ (twice) ; ' ` , . / Caps Lock,
@@ -746,20 +830,41 @@ void hold_keyboard(uint8_t* want) {
 	                                 0,    0x52, 0,    0x62, 0x53, 0x61, 0,    0x4d, 0x4b, 0x50, 0x48, 0,    0x65, 0x66,
 	                                 0x4a, 0x4e, 0x72, 0x6d, 0x6e, 0x6f, 0x6a, 0x6b, 0x6c, 0x67, 0x68, 0x69, 0x70, 0x71,
 	                                 0x60};
-	const uint64_t k = g_kbd.load();
-	for (int i = 0; i < 6; i++) {
-		const uint8_t u = (uint8_t)(k >> (8 * i));
-		const char c = u ? rm_keyboard_char(u, 0, g_layout) : 0;
-		if (c >= 'a' && c <= 'z')
-			hold(want, LETTERS[c - 'a']);
-		else if (u >= 0x1e && u < 0x1e + sizeof(OTHERS) && OTHERS[u - 0x1e])
-			hold(want, OTHERS[u - 0x1e]);
+	Key k = {u, 0, 0, 0};
+	if (find_key(printed(u, modifiers), &k)) {
+		if (g_layout == 2 && !k.alt && (modifiers & 0x44)) k.alt = -1;  // Option was only for the character
+		return k;
 	}
-	const uint8_t mods = (uint8_t)(k >> 48);
+	const char c = rm_keyboard_char(u, 0, g_layout);
+	if (c >= 'a' && c <= 'z') k.scancode = LETTERS[c - 'a'];
+	else if (u >= 0x1e && u < 0x1e + sizeof(OTHERS)) k.scancode = OTHERS[u - 0x1e];
+	return k;
+}
+
+void hold_keyboard(uint8_t* want) {
+	const uint64_t kbd = g_kbd.load();
+	const uint8_t mods = (uint8_t)(kbd >> 48);
+	bool left = mods & 0x02, right = mods & 0x20;
+	// Alt Gr is only for its characters. An Apple keyboard's Option is Alternate as
+	// well, where it has none, and Command always is.
+	bool alt = mods & (g_layout == 2 ? 0xcc : g_layout ? 0x04 : 0x44);
+	Key now[6] = {};
+	for (int i = 0; i < 6; i++) {
+		const uint8_t u = (uint8_t)(kbd >> (8 * i));
+		if (!u) continue;
+		// A key that is down stays the same one when Shift is let go first
+		const Key* const was = std::find_if(g_held, g_held + 6, [u](const Key& h) { return h.usage == u; });
+		const Key k = now[i] = was < g_held + 6 ? *was : find_key(u, mods);
+		if (k.scancode) hold(want, k.scancode);
+		if (k.shift < 0) left = right = false;
+		if (k.shift > 0 && !right) left = true;
+		if (k.alt) alt = k.alt > 0;
+	}
+	memcpy(g_held, now, sizeof(g_held));
 	if (mods & 0x11) hold(want, 0x1d);  // Control
-	if (mods & 0x02) hold(want, 0x2a);  // Shift
-	if (mods & 0x20) hold(want, 0x36);
-	if (mods & 0x44) hold(want, 0x38);  // Alternate
+	if (left) hold(want, 0x2a);         // Shift
+	if (right) hold(want, 0x36);
+	if (alt) hold(want, 0x38);  // Alternate
 }
 
 void press_keys(const uint8_t* want) {
@@ -798,6 +903,8 @@ void draw_notice() {
 		{'1', {0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e}}, {'2', {0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f}},
 		{'3', {0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e}}, {'4', {0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02}},
 		{'5', {0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e}}, {'6', {0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e}},
+		{'A', {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}}, {'F', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10}},
+		{'L', {0x10, 0x10, 0x10, 0x10, 0x10, 0x10, 0x1f}}, {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04}},
 		{'D', {0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c}},
 		{'C', {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}}, {'E', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
 		{'I', {0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}}, {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c}},
@@ -979,6 +1086,7 @@ bool read_disks(FILE* f, SavedDisks* saved) {
 }
 
 void put_back(Disk* d, const uint8_t* saved) {
+	d->disk.changed = false;  // what couldn't be saved so far is gone with this
 	if (saved) {
 		st_disk_write(&d->disk);
 		memcpy(d->file.data, saved, d->file.size);
@@ -1039,6 +1147,11 @@ bool state_load(const char* path) {
 	st_hard_t hard = {};
 	bool has_hard = false;
 	ok = ok && find_section(f, HARD, &has_hard) && (!has_hard || get(f, &hard, sizeof(hard)));
+	const bool had_hard = st_hard_on();
+	if (ok && hard.on && !had_hard) {  // the driver is in the state, so the disk has to be there
+		hard_disk(true);
+		ok = st_hard_on();
+	}
 	if (ok) {
 		ok = !fseek(f, machine, SEEK_SET) && st_state(get, f, true);
 		if (!ok) {  // half of a state is none
@@ -1047,7 +1160,10 @@ bool state_load(const char* path) {
 		}
 	}
 	fclose(f);
-	if (!ok) return false;
+	if (!ok) {
+		if (!had_hard) hard_disk(false);
+		return false;
+	}
 	for (size_t i = 0; i < g_disks.size(); i++) put_back(&g_disks[i], saved.data[i]);
 	st_change_disk(0, &g_disks[g_in = in].disk);
 	g_in_b = in_b;
