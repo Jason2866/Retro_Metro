@@ -1257,17 +1257,36 @@ static uint16_t rgb565(uint16_t c) {
 	return (uint16_t)((r << 2 | r >> 1) << 11 | (gr << 3 | gr) << 5 | (b << 2 | b >> 1));
 }
 
+static uint16_t g_colors[16];
+static uint16_t g_colors_of[16];  // the palette they are made from
+static bool g_colors_ste;         // and the computer: the numbers mean other colors
+
 // Two pixels at a time: their colors by both numbers, the left one's in the high bits
 static uint32_t g_pairs[256];
-static uint16_t g_pairs_of[16];  // the palette they are made from
-static bool g_pairs_ste;         // and the computer: the numbers mean other colors
+static unsigned g_pairs_old;  // a bit for each color that isn't in them yet
+
+static void make_colors(void) {
+	for (int c = 0; c < 16; c++) {
+		if (g_colors_of[c] == g.palette[c] && g_colors_ste == g_ste.on) continue;
+		g_colors_of[c] = g.palette[c];
+		g_colors[c] = rgb565(g.palette[c]);
+		g_pairs_old |= 1u << c;
+	}
+	g_colors_ste = g_ste.on;
+}
 
 static void make_pairs(void) {
-	uint16_t colors[16];
-	for (int i = 0; i < 16; i++) colors[i] = rgb565(g.palette[i]);
-	for (int i = 0; i < 256; i++) g_pairs[i] = (uint32_t)colors[i & 15] << 16 | colors[i >> 4];
-	memcpy(g_pairs_of, g.palette, sizeof(g_pairs_of));
-	g_pairs_ste = g_ste.on;
+	for (int c = 0; c < 16; c++) {
+		if (!(g_pairs_old >> c & 1)) continue;
+		const uint32_t color = g_colors[c];
+		for (int i = 0; i < 16; i++) {
+			uint32_t* const first = &g_pairs[c << 4 | i];
+			*first = (*first & 0xffff0000) | color;
+			uint32_t* const second = &g_pairs[i << 4 | c];
+			*second = (*second & 0xffff) | color << 16;
+		}
+	}
+	g_pairs_old = 0;
 }
 
 // So many cycles of a line, from the beginning of a group of the memory's words
@@ -1304,7 +1323,7 @@ static void draw_groups(uint16_t* out, const uint16_t* p, int cycles) {
 // Part of a line, between two cycles, each a pixel of the low resolution. The
 // memory's words come in groups, counted from where the line began to read.
 static void draw_part(uint16_t* out, const uint16_t* p, int from, int to) {
-	const uint16_t border = (uint16_t)g_pairs[0];
+	const uint16_t border = g_colors[0];
 	const int wide = g_w / 320, group = g.res == 1 ? 8 : 16;  // cycles that a group lasts
 	int begin = to, end = to;                                 // of the picture in this part
 	if (g.video_from >= 0) {
@@ -1318,7 +1337,13 @@ static void draw_part(uint16_t* out, const uint16_t* p, int from, int to) {
 		const int at = c - g.video_from, skip = at % group;
 		const uint16_t* w = p + (at - skip) / 4;
 		int n = (end - c) / group * group;
-		if (!skip && n) {
+		if (g_pairs_old) {  // pixel by pixel: see draw_until()
+			const int half = skip & 8 ? 0 : 8;
+			const uint32_t eight = g_planes[w[0] >> half & 255] | g_planes[w[1] >> half & 255] << 1 |
+			                       g_planes[w[2] >> half & 255] << 2 | g_planes[w[3] >> half & 255] << 3;
+			n = 8 - (skip & 7) < end - c ? 8 - (skip & 7) : end - c;
+			for (int i = 0, s = 28 - 4 * (skip & 7); i < n; i++, s -= 4) out[i] = g_colors[eight >> s & 15];
+		} else if (!skip && n) {
 			draw_groups(out, w, n);
 		} else {  // not the whole group
 			uint32_t pixels[16];
@@ -1353,14 +1378,16 @@ static void draw_until(int cycle) {
 	if (cycle <= from) return;
 	g.video_drawn = (int16_t)cycle;
 	if (!g_draw || y < 0 || y >= PICTURE_LINES) return;
-	if (g_pairs_ste != g_ste.on || memcmp(g_pairs_of, g.palette, sizeof(g_pairs_of))) make_pairs();
+	if (g_colors_ste != g_ste.on || memcmp(g_colors_of, g.palette, sizeof(g_colors_of))) make_colors();
+	// Some demos set a color every few pixels. For so few the pairs aren't worth it.
+	if (g_pairs_old && (cycle - from > 48 || g.res != 0 || g_w != 320)) make_pairs();
 	uint16_t* out = g_frame + y * g_w;
 	const uint32_t at = g.video_at & 0x3ffffe;
 	const bool none = !g.video_on || at + 288 > st_ram_size;
 	const uint16_t* p = st_ram + (at >> 1);
 	if (!none && g_ste.line_scroll && g.video_from >= 0) p = scrolled(p, from - g.video_from, cycle - g.video_from);
 	if (none) {
-		for (int i = (from - LEFT) * g_w / 320; i < (cycle - LEFT) * g_w / 320; i++) out[i] = (uint16_t)g_pairs[0];
+		for (int i = (from - LEFT) * g_w / 320; i < (cycle - LEFT) * g_w / 320; i++) out[i] = g_colors[0];
 	} else if (from == LEFT && cycle == RIGHT && g.video_from == LEFT && g.video_to == RIGHT) {
 		draw_groups(out, p, RIGHT - LEFT);
 	} else {
@@ -1752,7 +1779,6 @@ bool st_start(const st_config_t* c) {
 	g_mono_frame = malloc(MONO_PICTURE_LINES * MONO_LINE_BYTES);
 	if (!st_ram || !g_frame || !g_mono_frame || !st_cpu_init()) return st_stop(), false;
 	g_rate = c->sample_rate;
-	make_pairs();
 	for (int i = 0; i < 256; i++) {
 		g_planes[i] = 0;
 		for (int b = 0; b < 8; b++)
