@@ -9,6 +9,7 @@
 #include <lvgl.h>
 #include "lvgl_private.h"  // lv_image_cache_drop()
 
+#include <esp_rom_sys.h>
 #include <esp_heap_caps.h>
 #include <esp_system.h>
 #include <esp_timer.h>
@@ -50,6 +51,7 @@
 #include "launcher/rm_fonts.h"
 #include "machines/st/rm_st.h"
 #include "machines/rm_machine.h"
+#include "boards/esp32_p4_ev/cpu_400mhz.h"
 #include "boards/rm_psram_clock.h"
 #include "machines/gba/rm_gba.h"  // gba_perf_stats() for the game log
 #include "rom/rm_rom_loader.h"
@@ -1118,7 +1120,15 @@ static bool on_info(const char* id, char* out, size_t cap, void*) {
 		}
 		return snprintf(out, cap, "%s", text), true;
 	}
-	if (!strcmp(id, "version")) return snprintf(out, cap, "%s", RETRO_METRO_VERSION), true;
+	if (!strcmp(id, "version")) {
+#if RM_CPU_400MHZ
+		return snprintf(out, cap, "%s, test with the CPU at %u MHz", RETRO_METRO_VERSION,
+		                (unsigned)esp_rom_get_cpu_ticks_per_us()),
+		       true;
+#else
+		return snprintf(out, cap, "%s", RETRO_METRO_VERSION), true;
+#endif
+	}
 	if (!strcmp(id, "hardware")) return snprintf(out, cap, "Metro ESP32-P4, %s", hal_display_name()), true;
 	if (!strcmp(id, "storage")) {
 		uint64_t total_bytes = 0, free_bytes = 0;
@@ -1383,6 +1393,9 @@ static void launcher_task(void*) {
 }
 
 extern "C" void app_main(void) {
+#if RM_CPU_400MHZ
+	rm_cpu_400mhz_begin();
+#endif
 	printf("psram: %d MHz\n", rm_psram_mhz());
 
 	// Initialize NVS on app_main's internal-RAM stack before spawning

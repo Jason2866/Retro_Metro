@@ -17,6 +17,8 @@ dependencies.lock
 compile_commands.json
 .claude/settings.local.json
 sdkconfig*
+# Your own settings for PlatformIO, see platformio.ini
+/platformio_local.ini
 !extras/bt_controller_esp32/sdkconfig.defaults
 /CMakeLists.txt
 

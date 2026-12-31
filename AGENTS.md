@@ -23,12 +23,14 @@ This repository is a fork of `adafruit/Adafruit_Retro_Metro`. Work happens on th
 pio run -e esp32_p4_ev              # firmware
 pio run -e esp32_p4_ev -t upload    # flash it
 pio run -e esp32_p4_ev_bench        # GBA benchmark firmware, see GBA_PERFORMANCE.md
+pio run -e esp32_p4_ev_400mhz       # CPU at 400 MHz, outside the specification: never for releases
 ```
 
 If `pio` isn't in the PATH, it is `~/.platformio/penv/bin/pio`. The result is `.pio/build/esp32_p4_ev/firmware.factory.bin` (everything, for offset 0x0) and `firmware.elf` (for decoding crashes).
 
 Traps:
 
+- **Releases build `default_envs` of `platformio.ini`:** keep it at `esp32_p4_ev`. A default for one computer goes into `platformio_local.ini`, which git ignores. Name the environment with `-e` when it matters.
 - **`sdkconfig.defaults` doesn't reach an existing `sdkconfig.esp32_p4_ev`** (git-ignored). Change the value there too, or delete that file so that it is generated again. Check with `grep` before you trust a build.
 - **A new source file isn't compiled** until `.pio/build/esp32_p4_ev/CMakeCache.txt` is deleted.
 - **After changing the chip revision setting**, delete `.pio/build/<env>` and `sdkconfig.<env>`, or the link fails (`_bss_start_low undefined`).
