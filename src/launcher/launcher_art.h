@@ -46,7 +46,8 @@ std::string art_cache_path(const std::string& src, ArtVariant v);
 // For the start's box-art pass, and for showing pictures after it: reads the
 // pictures' folders, `dirs` (no trailing "/"), and the cache's cover, thumb
 // and marquee folders, once each, so art_cache_path() and art_cache_build_fit() answer
-// from memory, not with a search of the card per picture. Until
+// from memory, not with a search of the card per picture. Folders that the catalog's
+// scan has just read come from there (rm_catalog_pictures()). Until
 // art_cache_index_end() or the next begin; a picture changed in the meantime
 // isn't seen.
 void art_cache_index_begin(const std::vector<std::string>& dirs);

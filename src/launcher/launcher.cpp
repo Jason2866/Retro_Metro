@@ -3412,6 +3412,7 @@ void launcher_art_begin(const char* card_root) {
 	}
 	launcher_splash_status("CHECKING BOX ART");
 	art_cache_index_begin(dirs);
+	rm_catalog_forget_pictures();
 }
 
 bool launcher_art_step(void) {

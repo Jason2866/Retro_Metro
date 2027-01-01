@@ -155,6 +155,16 @@ bool path_less(const char* a, const char* b) {
 
 // ---- Building one system --------------------------------------------------
 
+struct PictureFolder {
+	struct File {
+		std::string name;
+		struct stat st;
+	};
+	std::string dir;
+	std::vector<File> files;
+};
+std::vector<PictureFolder> g_pictures;
+
 struct Extra {  // per-entry scratch, parallel to Build::e
 	bool hidden;
 	bool named;   // name came from gamelist.xml
@@ -445,13 +455,19 @@ struct Build {
 			std::vector<std::pair<std::string, std::string>> files;
 			DIR* d = opendir(kdir.c_str());
 			if (!d) continue;
+			PictureFolder pictures{kdir, {}};
 			while (struct dirent* de = readdir(d)) {
 				if (de->d_name[0] == '.') continue;
 				const char* dot = strrchr(de->d_name, '.');
 				if (!dot) continue;
 				files.push_back({std::string(de->d_name, dot - de->d_name), de->d_name});
+				// Straight after readdir(), the board's FAT driver has it in memory
+				struct stat st;
+				if (k != VIDEOS && !stat((kdir + "/" + de->d_name).c_str(), &st) && S_ISREG(st.st_mode))
+					pictures.files.push_back({de->d_name, st});
 			}
 			closedir(d);
+			if (k != VIDEOS) g_pictures.push_back(std::move(pictures));
 			std::sort(files.begin(), files.end(),
 			          [](const auto& a, const auto& b) { return strcasecmp(a.first.c_str(), b.first.c_str()) < 0; });
 			for (size_t i = 0; i < e.size(); i++) {
@@ -583,7 +599,21 @@ struct Build {
 
 // ---- Public API -----------------------------------------------------------
 
+bool rm_catalog_pictures(const char* dir, void (*fn)(void* ctx, const char* name, const struct stat* st), void* ctx) {
+	for (const PictureFolder& p : g_pictures) {
+		if (p.dir != dir) continue;
+		for (const PictureFolder::File& f : p.files) fn(ctx, f.name.c_str(), &f.st);
+		return true;
+	}
+	return false;
+}
+
+void rm_catalog_forget_pictures(void) {
+	std::vector<PictureFolder>().swap(g_pictures);
+}
+
 void rm_catalog_free(void) {
+	rm_catalog_forget_pictures();
 	g_systems.clear();
 	g_systems.shrink_to_fit();
 	g_fav.clear();
@@ -807,7 +837,9 @@ bool rm_catalog_rescan_system(const char* id) {
 		Build b;
 		b.root = g_root;
 		b.sys = &sys;
-		if (!b.run(s.dir) || !sys.game_count) return false;
+		const bool ok = b.run(s.dir);
+		rm_catalog_forget_pictures();
+		if (!ok || !sys.game_count) return false;
 		s = sys;
 		for (const auto& c : g_fav_changes) apply_fav_change(c.first, c.second);
 		rebuild_favorites();
