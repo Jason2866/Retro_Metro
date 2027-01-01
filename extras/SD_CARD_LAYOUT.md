@@ -20,15 +20,23 @@ RetroPie/EmulationStation style, so existing RetroPie ROM folders and Skyscraper
 /themes/<theme name>/        launcher themes, converted for the board (see Themes below)
 /retro_metro/                Retro_Metro's own files
   settings.json              the settings (defaults come back if it's deleted),
-                             button remaps included: "map.snes.b": "Y"
+                             button remaps included: "map.snes.b": "Y". Those of
+                             the board are in its flash instead: volume, brightness,
+                             time zone, Wi-Fi and web page on or off, touch,
+                             Bluetooth, keyboard and mouse
+  wifi.txt                   optional, to give the board a network by hand:
+                             "ssid=..." and "password=..." on a line each. When
+                             Wi-Fi starts, the board moves it into its flash and
+                             removes the file
   favorites.txt              favorites marked on the board (SELECT > Favorite):
                              "+nes/Foo.nes" or "-nes/Foo.nes" a line, over
                              gamelist.xml's <favorite>
   saves/<system>/            battery saves (.sav), save states (.state1-4) and the
                              state saved on exit (.auto): keep these
-                             (Atari ST: the .sav has what was written to a game's
-                             disks, and "My disk 1.st" to "My disk 9.st" are your own,
-                             "Hard disk.img" is drive C)
+                             (Atari ST and Amiga: the .sav has what was written to
+                             a game's disks. Atari ST: "My disk 1.st" to "My disk 9.st" are your own,
+                             "Hard disk.img" is drive C. Amiga: a .cfg keeps the
+                             choice of "Pinball keys" for a game)
   cache/art/<variant>/       box art converted once for the screen (cover, thumb,
                              marquee; LVGL .bin files named by a hash of the
                              source path); safe to delete, it is rebuilt
@@ -52,6 +60,7 @@ Folder names are matched case-insensitively. The aliases are other frontends' na
 | `atari2600` | Atari 2600 | | .a26 .bin |
 | `zxspectrum` | Sinclair ZX Spectrum (see below) | `spectrum` `zx` | .tap .tzx .z80 .sna |
 | `atarist` | Atari ST, a prototype: needs a TOS in `/bios`, see [ATARI_ST.md](ATARI_ST.md) | `st` | .st .msa .stx |
+| `amiga` | Commodore Amiga 500, a prototype: needs Kickstart 1.3 in `/bios`, see [AMIGA.md](AMIGA.md) | `amiga500` | .adf .adz |
 | `arcade` | Arcade (MAME ROM sets; see below) | `mame` `mame-libretro` `fbneo` | .zip |
 | `atarilynx` | Atari Lynx | | .lnx |
 | `coleco` | ColecoVision | `colecovision` | .col .rom |

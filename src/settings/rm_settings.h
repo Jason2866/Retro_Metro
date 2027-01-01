@@ -3,7 +3,8 @@
 // SPDX-License-Identifier: MIT
 
 // Retro_Metro settings: a fixed table of named values with defaults, kept in
-// /retro_metro/settings.json on the SD card (extras/SD_CARD_LAYOUT.md).
+// /retro_metro/settings.json on the SD card (extras/SD_CARD_LAYOUT.md), those of the
+// board in its flash (rm_settings_set_store).
 //
 // Every setting is an int underneath:
 //   BOOL    0/1, saved as true/false
@@ -68,6 +69,12 @@ bool rm_settings_set_text(const char* key, const char* value);    // NULL remove
 // Changes whenever a text value may have (set, reset, load): a cue to
 // re-read them.
 unsigned rm_settings_text_generation(void);
+
+// Settings that fit the board and not the card, such as its volume and whether Wi-Fi is
+// on, can be kept elsewhere: give these before rm_settings_load(). They then count,
+// and not what the file says, which no longer has them. read: free() its result; NULL
+// if there is nothing yet, and then the file's are taken over.
+void rm_settings_set_store(char* (*read)(void), bool (*write)(const char* text));
 
 // `path` is remembered for rm_settings_save(). Missing file = all defaults
 // (returns false). Save creates the folder if needed.

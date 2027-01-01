@@ -219,10 +219,11 @@ static const rm_game_platform_t g_game_platform = {
     rm_fps_shown();
     if (rm_settings_get("game.show_fps")) {  // "Show frame rate": over the picture's top-left corner
       uint16_t w, h;
-      if (const uint16_t *img = rm_fps_image(now_ms(), &w, &h))
-        for (int y = 0; y < h && rect->dst_y + RM_FPS_MARGIN + y < RM_SCREEN_H; y++) {
+      const uint16_t *img = rm_fps_image(now_ms(), &w, &h);
+      if (img && rect->dst_y + rect->dst_h >= RM_FPS_MARGIN + h)  // not above the screen, in a bezel's tiny window
+        for (int y = 0; y < h && rect->dst_y + rect->dst_h - RM_FPS_MARGIN - h + y < RM_SCREEN_H; y++) {
           int x0 = rect->dst_x + RM_FPS_MARGIN, n = std::min<int>(w, RM_SCREEN_W - x0);
-          if (n > 0) std::copy(img + y * w, img + y * w + n, &g_s.back[(size_t)(rect->dst_y + RM_FPS_MARGIN + y) * RM_SCREEN_W + x0]);
+          if (n > 0) std::copy(img + y * w, img + y * w + n, &g_s.back[(size_t)(rect->dst_y + rect->dst_h - RM_FPS_MARGIN - h + y) * RM_SCREEN_W + x0]);
         }
     }
     g_s.back_seq++;
@@ -454,6 +455,7 @@ static uint32_t keyboard_buttons(const rm_keyboard_t *keys) {
   const char *playing = g_s.on && rm_game_runner_playing() ? rm_game_system() : "";
   const rm_keyboard_mode_t mode = !strcmp(playing, "zxspectrum") ? RM_KEYBOARD_SPECTRUM
                                   : !strcmp(playing, "atarist") ? RM_KEYBOARD_ATARI_ST
+                                  : !strcmp(playing, "amiga") ? RM_KEYBOARD_AMIGA
                                   : launcher_keyboard_open() ? RM_KEYBOARD_TEXT : RM_KEYBOARD_PAD;
   return rm_keyboard_update(keys, mode, rm_settings_get("input.keyboard"), launcher_type);
 }

@@ -417,6 +417,65 @@ rm_rom_status_t rm_rom_list_zip_paths(const char* zip_path, void (*fn)(const cha
 	return list_zip(zip_path, true, fn, ctx);
 }
 
+// Where the packed data of a gzip file begins, or 0 if its header is damaged.
+static size_t gzip_data(const uint8_t* p, size_t n) {
+	enum { HEADER_CRC = 2, EXTRA = 4, NAME = 8, COMMENT = 16, RESERVED = 0xe0 };
+	if (n < 18 || p[2] != 8 || (p[3] & RESERVED)) return 0;
+	const size_t end = n - 8;  // the CRC-32 and the size are behind the data
+	size_t at = 10;
+	if (p[3] & EXTRA) {
+		if (at + 2 > end) return 0;
+		at += 2 + (size_t)le16(p + at);
+	}
+	for (const int text : {NAME, COMMENT}) {
+		if (!(p[3] & text)) continue;
+		while (at < end && p[at]) at++;
+		at++;
+	}
+	if (p[3] & HEADER_CRC) at += 2;
+	return at < end ? at : 0;
+}
+
+rm_rom_status_t rm_rom_gunzip(rm_rom_t* rom, size_t max_size) {
+	const uint8_t* p = rom->data;
+	const size_t n = rom->size;
+	if (n < 2 || p[0] != 0x1f || p[1] != 0x8b) return RM_ROM_OK;
+	rm_rom_status_t st = RM_ROM_ZIP_CORRUPT;
+	uint8_t* dst = nullptr;
+	if (const size_t at = gzip_data(p, n)) {
+		const uint32_t crc = le32(p + n - 8), size = le32(p + n - 4);
+		if (size == 0) {
+			st = RM_ROM_EMPTY;
+		} else if (max_size && size > max_size) {
+			st = RM_ROM_TOO_BIG;
+		} else {
+			dst = rom_alloc(size);
+			tinfl_decompressor* d = (tinfl_decompressor*)fast_alloc(sizeof(tinfl_decompressor));
+			if (!dst || !d) {
+				st = RM_ROM_NO_MEMORY;
+			} else {
+				tinfl_init(d);
+				size_t in = n - 8 - at, out = size;
+				const tinfl_status s =
+				    tinfl_decompress(d, p + at, &in, dst, dst, &out, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF);
+				if (s == TINFL_STATUS_DONE && out == size)
+					st = rm_crc32(0, dst, size) == crc ? RM_ROM_OK : RM_ROM_CRC_MISMATCH;
+			}
+			free(d);
+			if (st == RM_ROM_OK) {
+				rom_release(rom->data);
+				rom->data = dst;
+				rom->size = size;
+				rom->crc32 = crc;
+				return RM_ROM_OK;
+			}
+		}
+	}
+	if (dst) rom_release(dst);
+	rm_rom_free(rom);
+	return st;
+}
+
 void rm_rom_free(rm_rom_t* rom) {
 	if (!rom) return;
 	rom_release(rom->data);
@@ -433,8 +492,8 @@ const char* rm_rom_status_str(rm_rom_status_t s) {
 		case RM_ROM_EMPTY: return "empty file";
 		case RM_ROM_ZIP_NO_ROM: return "no ROM for this system in the zip";
 		case RM_ROM_ZIP_UNSUPPORTED: return "zip is encrypted, Zip64 or uses an unsupported method";
-		case RM_ROM_ZIP_CORRUPT: return "zip is damaged";
-		case RM_ROM_CRC_MISMATCH: return "CRC mismatch (damaged zip)";
+		case RM_ROM_ZIP_CORRUPT: return "the packed file is damaged";
+		case RM_ROM_CRC_MISMATCH: return "CRC mismatch (damaged file)";
 	}
 	return "unknown error";
 }

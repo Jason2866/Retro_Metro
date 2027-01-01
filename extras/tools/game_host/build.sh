@@ -57,6 +57,11 @@ mkdir -p "$OBJ/st"
 (cd "$OBJ/st" && for f in "$SRC/machines/st"/st_*.c; do cc $FLAGS -std=gnu11 -Wall -I"$SRC" -c "$f"; done)
 c++ $FLAGS -std=c++17 -Wall -Wextra -I"$SRC" -c "$SRC/machines/st/rm_st.cpp" -o "$OBJ/st/rm_st_glue.o"
 
+# Amiga: the same Musashi, which am_cpu.c includes, and the machine around it.
+mkdir -p "$OBJ/amiga"
+(cd "$OBJ/amiga" && for f in "$SRC/machines/amiga"/am_*.c; do cc $FLAGS -std=gnu11 -Wall -I"$SRC" -c "$f"; done)
+c++ $FLAGS -std=c++17 -Wall -Wextra -I"$SRC" -c "$SRC/machines/amiga/rm_amiga.cpp" -o "$OBJ/amiga/rm_amiga_glue.o"
+
 # Game Boy Advance: mGBA (src/machines/gba/core), as in the launcher preview: its
 # gba_interpreter.c takes the place of the JIT, which makes RISC-V code, and of
 # the block cache. The core has files of the same name in several folders, so
@@ -80,6 +85,6 @@ SYS_LIBS=""
 c++ $FLAGS -std=c++17 -Wall -Wextra -DMINIZ_NO_ZLIB_COMPATIBLE_NAMES -I"$SRC" -I"$MINIZ" \
     "$SRC/machines/rm_machine.cpp" "$SRC/machines/nes/rm_nes.cpp" "$SRC/machines/gb/rm_gb.cpp" \
     "$SRC/rom/rm_rom_loader.cpp" "$SRC/settings/rm_settings.cpp" "$SRC/settings/rm_time.cpp" "$SRC/input/rm_controls.cpp" "$SRC/input/rm_keyboard.cpp" "$SRC/catalog/rm_systems.cpp" "$SRC/video/rm_video_scale.cpp" "$HERE/main.cpp" \
-    "$OBJ"/nes/*.o "$OBJ"/gb/*.o "$OBJ"/sms/*.o "$OBJ/rm_sms.o" "$OBJ"/pce/*.o "$OBJ/rm_pce.o" "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ"/zx/*.o "$OBJ"/st/*.o "$OBJ"/gba/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$OBJ/libarcade.a" $SYS_LIBS -o "$HERE/game_host"
+    "$OBJ"/nes/*.o "$OBJ"/gb/*.o "$OBJ"/sms/*.o "$OBJ/rm_sms.o" "$OBJ"/pce/*.o "$OBJ/rm_pce.o" "$OBJ"/md/*.o "$OBJ"/snes/*.o "$OBJ"/a2600/*.o "$OBJ"/zx/*.o "$OBJ"/st/*.o "$OBJ"/amiga/*.o "$OBJ"/gba/*.o "$OBJ/nes_core.o" "$OBJ/miniz.o" "$OBJ/libarcade.a" $SYS_LIBS -o "$HERE/game_host"
 
 echo "built: $HERE/game_host"

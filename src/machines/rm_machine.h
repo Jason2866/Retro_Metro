@@ -99,11 +99,18 @@ typedef struct {
 	// Whether this is a good moment for the save every few seconds of play, which
 	// is put off until it is. NULL: always.
 	bool (*may_save)(void);
+	// For large pictures, which take long to copy: draws the next one, and every
+	// one after it, in this buffer, which frame() returns from now on. The last
+	// picture's buffer is the caller's until stop(), or until it gives it back
+	// here; stop() frees the one the machine made, wherever that is by then. The
+	// buffer has room for the machine's largest picture, and anything in it: each
+	// picture is drawn whole. NULL: the machine keeps to its own.
+	void (*draw_to)(uint16_t* buffer);
 } rm_machine_t;
 
 // The machine for a Retro_Metro system id ("nes", "gb", "gbc", "mastersystem",
 // "gamegear", "pcengine", "megadrive", "snes", "atari2600", "arcade",
-// "zxspectrum", "atarist"), or NULL if that system has no core yet.
+// "zxspectrum", "atarist", "amiga"), or NULL if that system has no core yet.
 const rm_machine_t* rm_machine_for(const char* system_id);
 
 #ifdef __cplusplus

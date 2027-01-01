@@ -74,6 +74,12 @@ rm_rom_status_t rm_rom_list_zip(const char* zip_path, void (*fn)(const char* nam
 // rm_rom_load_member() takes too: for zips with one name in several folders.
 rm_rom_status_t rm_rom_list_zip_paths(const char* zip_path, void (*fn)(const char* path, void* ctx), void* ctx);
 
+// Replaces a gzip file that is loaded in `rom` (an .adz is an .adf packed so) by
+// what is in it. Its CRC-32 is checked and becomes the ROM's, so a packed file
+// counts as the same game as the plain one. Anything that isn't gzip stays as it
+// is. On failure `rom` is freed and zeroed.
+rm_rom_status_t rm_rom_gunzip(rm_rom_t* rom, size_t max_size);
+
 void rm_rom_free(rm_rom_t* rom);
 
 // The game arena: a block someone else owns (`buf`, `cap` bytes), lent for

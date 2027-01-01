@@ -11,6 +11,7 @@
 #include "machines/nes/rm_nes.h"
 #include "machines/pce/rm_pce.h"
 #include "machines/a2600/rm_a2600.h"
+#include "machines/amiga/rm_amiga.h"
 #include "machines/arcade/rm_arcade.h"
 #include "machines/gba/rm_gba.h"
 #include "machines/md/rm_md.h"
@@ -330,5 +331,6 @@ const rm_machine_t* rm_machine_for(const char* id) {
 	if (!strcmp(id, "arcade")) return rm_arcade_machine();
 	if (!strcmp(id, "zxspectrum")) return rm_zx_machine();
 	if (!strcmp(id, "atarist")) return rm_st_machine();
+	if (!strcmp(id, "amiga")) return rm_amiga_machine();
 	return nullptr;
 }

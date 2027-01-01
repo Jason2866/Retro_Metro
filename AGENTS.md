@@ -111,7 +111,8 @@ Start with the fastest test that can find the fault:
 - **Reset over serial:** open the port, then hold RTS (EN low) with DTR false for **1 s**. 200 ms does nothing. Opening the port without the pulse can leave the board hanging. Keep one session open for the whole measurement.
 - ESP-IDF logs errors only. The firmware's own `printf` lines come every few seconds.
 - **Power:** use the board's own supply. From a computer's port alone the voltage drops when Wi-Fi transmits, and gamepads disconnect.
-- Writing `firmware.factory.bin` at 0x0 **erases the NVS partition** (0x9000, 0x5000 bytes) and with it the Bluetooth pairing. To keep it, read NVS before and write it back after; read at 115200 baud, since 921600 failed.
+- **Flash layout** (`partitions/default_16MB.csv`): one app of 10 MB, and behind it `nvs` and a file system partition (`storage`) that isn't used yet. `nvs` has the Bluetooth pairing, the Wi-Fi network and the board's settings (`src/boards/rm_board_store.cpp`). Writing `firmware.factory.bin` at 0x0 leaves it alone. Up to v0.7.1, `nvs` was at 0x9000 and there were two app partitions: coming from there, the pairing is lost once.
+- **Writing to the flash needs a stack in internal RAM.** The launcher and `rm_net` have theirs in PSRAM: use `hal_board_store_write()`.
 - **Restarts with 120 MHz flash** work only because the bootloader's header says DOUT (`extras/bootloader_dout.py`). Without it the board hangs after every software or watchdog reset.
 - **Bluetooth radio:** an ESP32 on header J1. If it gets 3.3 V from J1, unplug that wire before you connect the ESP32's own USB. J1 pin 2, next to pin 1, has 5 V. See [its README](extras/bt_controller_esp32/README.md).
 
@@ -136,7 +137,7 @@ A release, when the user asks for it:
 
 1. Change the version in `src/Retro_Metro.h`, `library.json`, `library.properties` and `extras/tools/launcher_host/main.cpp`. Commit "Bump vX.Y.Z" on `esp_p4_board` and push.
 2. Push the tag `vX.Y.Z`. The workflow builds the firmware and creates the release. Don't create it by hand.
-3. When the workflow is done, add the changes that matter to players to the release text, between "Flash it" and "What's Changed". Mention that a paired Bluetooth controller has to be paired again.
+3. When the workflow is done, add the changes that matter to players to the release text, between "Flash it" and "What's Changed". In the first release after v0.7.1, mention that a paired Bluetooth controller has to be paired again once.
 
 ## Decisions and open points
 

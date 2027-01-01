@@ -67,7 +67,7 @@ uint32_t accent_for(const char* id) {
 	} map[] = {
 		{"nes", 0xD9453B},      {"snes", 0x7B5FD3},      {"gb", 0x8DB43A},           {"gbc", 0xE0A526},
 		{"gba", 0x4C6FD8},      {"megadrive", 0x3F7FE0}, {"mastersystem", 0x29A3A3}, {"gamegear", 0x2E6EB0},
-		{"pcengine", 0xE07B2B}, {"atari2600", 0xB5651D}, {"zxspectrum", 0xD7263D}, {"atarist", 0x3FA34D}, {"atarilynx", 0xC9A227},    {"coleco", 0x5577AA},
+		{"pcengine", 0xE07B2B}, {"atari2600", 0xB5651D}, {"zxspectrum", 0xD7263D}, {"atarist", 0x3FA34D}, {"amiga", 0xE0523A}, {"atarilynx", 0xC9A227},    {"coleco", 0x5577AA},
 		{"doom", 0xA3231F},
 	};
 	for (auto& m : map)
@@ -319,6 +319,8 @@ const std::vector<Menu>& menu_templates() {
 			{MI::SET, "", "Hard disk C (restarts the ST)", "game.st_hard_disk", 0, nullptr},
 			{MI::SET, "", "Monitor (restarts the ST)", "game.st_monitor", 0, nullptr},
 			{MI::SET, "", "Controller", "game.st_controller", 0, nullptr},
+			{MI::SET, "", "Controller", "game.amiga_controller", 0, nullptr},
+			{MI::SET, "", "Save disk", "game.amiga_save_disk", 0, nullptr},
 			{MI::SET, "", IN_GAME_KEYBOARD, "input.keyboard", 0, nullptr},
 			{MI::SET, "", "USB mouse speed", "input.mouse", 0, nullptr},
 			{MI::SUB, "", "Buttons", "this", M_REMAP, nullptr},
@@ -527,7 +529,10 @@ bool row_applies(const MenuItem& it) {
 	    !strcmp(it.id, "game.st_monitor") || !strcmp(it.id, "game.st_drive_b") ||
 	    !strcmp(it.id, "game.st_hard_disk") || !strcmp(it.id, "game.st_controller") ||
 	    !strcmp(it.id, "input.mouse"))
-		return ui && cur_sys() && !strcmp(game_sys()->info->id, "atarist");
+		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") ||
+		                           (!strcmp(it.id, "input.mouse") && !strcmp(game_sys()->info->id, "amiga")));
+	if (!strcmp(it.id, "game.amiga_controller") || !strcmp(it.id, "game.amiga_save_disk"))
+		return ui && cur_sys() && !strcmp(game_sys()->info->id, "amiga");
 	if (!strcmp(it.label, IN_GAME_KEYBOARD))  // the controller settings have the same one for all systems
 		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") || !strcmp(game_sys()->info->id, "zxspectrum"));
 	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");

@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-// "Show frame rate" (Game settings): a small label over the game's top-left
+// "Show frame rate" (Game settings): a small label over the game's bottom-left
 // corner, "GAME 60 DISPLAYED 52", refreshed once a second.
 //
 //   GAME       frames the core ran in the last second (below the system's
@@ -18,7 +18,9 @@
 //   when presenting, if the setting is on:
 //     uint16_t w, h;
 //     if (const uint16_t *img = rm_fps_image(now_ms, &w, &h))  // RGB565, pitch w
-//       blit img to (rect.dst_x + RM_FPS_MARGIN, rect.dst_y + RM_FPS_MARGIN)
+//       blit img to (rect.dst_x + RM_FPS_MARGIN, rect.dst_y + rect.dst_h - RM_FPS_MARGIN - h)
+//
+// At the bottom because the systems show their own notices at the top.
 //
 // Board-agnostic. The counters may be bumped from one task and the label
 // read from another: a count off by one in a second doesn't matter.
