@@ -16,10 +16,12 @@
 #ifdef RM_LAUNCHER_HAS_LVGL
 
 #include <ctype.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #ifdef ESP_PLATFORM
 #include "esp_heap_caps.h"
 #endif
@@ -793,16 +795,73 @@ const lv_draw_buf_handlers_t* art_mem_handlers() {
 	return &h;
 }
 
+// A cached picture's file: a header, then the pixels. The card's driver is fast
+// only into memory aligned to the cache's lines and from the start of a sector
+// on. Behind the 12 bytes of the header neither is true, and a city of 4 MB took
+// 2.8 s. So the file goes through an aligned buffer, in large pieces.
+class PictureFile {
+  public:
+	explicit PictureFile(const char* path) : fd_(open(path, O_RDONLY)) {
+		if (fd_ < 0) return;
+#ifdef ESP_PLATFORM
+		buf_ = (uint8_t*)heap_caps_aligned_alloc(128, SIZE, MALLOC_CAP_SPIRAM);
+#else
+		buf_ = (uint8_t*)malloc(SIZE);
+#endif
+	}
+	~PictureFile() {
+		if (fd_ >= 0) close(fd_);
+		free(buf_);
+	}
+	PictureFile(const PictureFile&) = delete;
+	PictureFile& operator=(const PictureFile&) = delete;
+
+	bool is_open() const { return fd_ >= 0; }
+
+	size_t size() const {
+		struct stat st;
+		return fd_ >= 0 && fstat(fd_, &st) == 0 ? (size_t)st.st_size : 0;
+	}
+
+	// The next n bytes: false if the file has fewer
+	bool get(void* data, size_t n) {
+		if (fd_ < 0) return false;
+		for (uint8_t* p = (uint8_t*)data; n;) {
+			if (!buf_) {  // no memory for it: slowly, then
+				const ssize_t k = read(fd_, p, n);
+				if (k <= 0) return false;
+				p += k, n -= (size_t)k;
+				continue;
+			}
+			if (at_ == have_) {
+				const ssize_t k = read(fd_, buf_, SIZE);
+				if (k <= 0) return false;
+				at_ = 0, have_ = (size_t)k;
+			}
+			const size_t k = std::min(n, have_ - at_);
+			memcpy(p, buf_ + at_, k);
+			p += k, n -= k, at_ += k;
+		}
+		return true;
+	}
+
+  private:
+	static constexpr size_t SIZE = 64 * 1024;
+	int fd_;
+	uint8_t* buf_ = nullptr;
+	size_t at_ = 0, have_ = 0;
+};
+
 // `path` in memory: nullptr if it isn't a picture we can keep (compressed,
 // indexed, unreadable) or there's no memory; it's then shown from the card.
 ArtMem* art_mem_get(const std::string& path) {
 	if (g_art_mem_off) return nullptr;
 	for (ArtMem* m : g_art_mem)
 		if (m->path == path) return m;
-	FILE* f = fopen(path.c_str(), "rb");
-	if (!f) return nullptr;
+	PictureFile f(path.c_str());
+	if (!f.is_open()) return nullptr;
 	lv_image_header_t h;
-	bool ok = fread(&h, sizeof(h), 1, f) == 1 && h.magic == LV_IMAGE_HEADER_MAGIC &&
+	bool ok = f.get(&h, sizeof(h)) && h.magic == LV_IMAGE_HEADER_MAGIC &&
 	          !(h.flags & LV_IMAGE_FLAGS_COMPRESSED) &&
 	          (h.cf == LV_COLOR_FORMAT_RGB565 || h.cf == LV_COLOR_FORMAT_RGB565A8 || h.cf == LV_COLOR_FORMAT_RGB888 ||
 	           h.cf == LV_COLOR_FORMAT_ARGB8888 || h.cf == LV_COLOR_FORMAT_XRGB8888) &&
@@ -816,8 +875,8 @@ ArtMem* art_mem_get(const std::string& path) {
 	// The pixels are the rest of the file: at least a row of the buffer's
 	// stride per line (LV_STRIDE_AUTO resolved), and for RGB565A8 the alpha
 	// rows after them; at most the buffer (rounded up to LV_DRAW_BUF_ALIGN).
-	struct stat st;
-	size_t px = buf && fstat(fileno(f), &st) == 0 ? (size_t)st.st_size - sizeof(h) : 0;
+	const size_t size = buf ? f.size() : 0;
+	size_t px = size > sizeof(h) ? size - sizeof(h) : 0;
 	// In 64 bits: with RGB565A8's alpha rows a corrupt header can wrap a 32-bit
 	// size_t (and LVGL's own buffer size with it) past a small payload.
 	uint64_t need = 0;
@@ -825,8 +884,7 @@ ArtMem* art_mem_get(const std::string& path) {
 		uint64_t stride = buf->header.stride;
 		need = stride * h.h + (h.cf == LV_COLOR_FORMAT_RGB565A8 ? stride / 2 * h.h : 0);
 	}
-	ok = buf && need <= UINT32_MAX && px >= need && px <= buf->data_size && fread(buf->data, 1, px, f) == px;
-	fclose(f);
+	ok = buf && need <= UINT32_MAX && px >= need && px <= buf->data_size && f.get(buf->data, px);
 	if (!ok) {
 		if (buf) lv_draw_buf_destroy(buf);
 		return nullptr;
@@ -964,9 +1022,9 @@ void set_background(lv_obj_t* img, const char* path) {
 	}
 	if (bin != g_bgpic.path) {
 		g_bgpic.path.clear();
-		FILE* f = fopen(bin.c_str(), "rb");
+		PictureFile f(bin.c_str());
 		lv_image_header_t h;
-		bool ok = f && fread(&h, sizeof(h), 1, f) == 1 && h.cf == LV_COLOR_FORMAT_RGB565 && h.w == LAUNCHER_WIDTH &&
+		bool ok = f.get(&h, sizeof(h)) && h.cf == LV_COLOR_FORMAT_RGB565 && h.w == LAUNCHER_WIDTH &&
 		          h.h == LAUNCHER_HEIGHT;
 		const size_t n = (size_t)LAUNCHER_WIDTH * LAUNCHER_HEIGHT;
 		if (ok && !g_bgpic.px) {
@@ -974,8 +1032,7 @@ void set_background(lv_obj_t* img, const char* path) {
 			g_bgpic.borrowed = g_bgpic.px != nullptr;
 			if (!g_bgpic.px) g_bgpic.px = (uint16_t*)malloc(n * 2);
 		}
-		ok = ok && g_bgpic.px && fread(g_bgpic.px, 2, n, f) == n;
-		if (f) fclose(f);
+		ok = ok && g_bgpic.px && f.get(g_bgpic.px, n * 2);
 		if (!ok) {
 			lv_obj_set_hidden(img, true);
 			return;
@@ -1104,10 +1161,9 @@ bool flat_panorama() {
 	if (bin.empty()) return false;
 	if (bin == g_flat.path) return true;
 	g_flat.path.clear();
-	FILE* f = fopen(bin.c_str(), "rb");
-	if (!f) return false;
+	PictureFile f(bin.c_str());
 	lv_image_header_t h;
-	bool ok = fread(&h, sizeof(h), 1, f) == 1 && h.cf == LV_COLOR_FORMAT_RGB565;
+	bool ok = f.get(&h, sizeof(h)) && h.cf == LV_COLOR_FORMAT_RGB565;
 	size_t n = ok ? (size_t)h.w * h.h : 0;
 	if (ok && n * 2 > g_flat.cap) {  // first time, or a bigger theme
 		bgpic_drop(true);  // a theme with a city shows no background picture
@@ -1116,8 +1172,7 @@ bool flat_panorama() {
 		g_flat.cap = g_flat.px ? n * 2 : 0;
 		if (!g_flat.px) printf("panorama: no memory for %u KB: left out\n", (unsigned)(n * 2 / 1024));
 	}
-	ok = ok && g_flat.px && fread(g_flat.px, 2, n, f) == n;
-	fclose(f);
+	ok = ok && g_flat.px && f.get(g_flat.px, n * 2);
 	if (!ok) return false;
 	g_flat.path = bin;
 	g_flat.dsc = lv_image_dsc_t{};
@@ -3412,6 +3467,7 @@ void launcher_art_begin(const char* card_root) {
 	}
 	launcher_splash_status("CHECKING BOX ART");
 	art_cache_index_begin(dirs);
+	rm_catalog_forget_pictures();
 }
 
 bool launcher_art_step(void) {
@@ -3462,13 +3518,11 @@ int launcher_bezel_load_into(const char* png, uint16_t* dst) {
 	if (!art_cache_build(png, ArtVariant::BEZEL, prefix)) return 0;  // not prepared, and couldn't be converted here
 	std::string bin = art_cache_path(png, ArtVariant::BEZEL);
 	if (bin == png) return 0;
-	FILE* f = fopen(bin.c_str(), "rb");
-	if (!f) return -1;
+	PictureFile f(bin.c_str());
 	lv_image_header_t h;
 	size_t n = (size_t)LAUNCHER_WIDTH * LAUNCHER_HEIGHT;
-	bool ok = fread(&h, sizeof(h), 1, f) == 1 && h.cf == LV_COLOR_FORMAT_RGB565 && h.w == LAUNCHER_WIDTH &&
-	          h.h == LAUNCHER_HEIGHT && fread(dst, 2, n, f) == n;
-	fclose(f);
+	bool ok = f.get(&h, sizeof(h)) && h.cf == LV_COLOR_FORMAT_RGB565 && h.w == LAUNCHER_WIDTH &&
+	          h.h == LAUNCHER_HEIGHT && f.get(dst, n * 2);
 	return ok ? 1 : -1;
 }
 
@@ -3556,10 +3610,9 @@ void launcher_restore_memory(void) {
 	g_flat.lent = false;
 	if (!g_bgpic.reload.empty()) {  // the background picture back into the block
 		const size_t n = (size_t)LAUNCHER_WIDTH * LAUNCHER_HEIGHT;
-		FILE* f = fopen(g_bgpic.reload.c_str(), "rb");
+		PictureFile f(g_bgpic.reload.c_str());
 		lv_image_header_t h;
-		bool ok = f && fread(&h, sizeof(h), 1, f) == 1 && fread(g_bgpic.px, 2, n, f) == n;
-		if (f) fclose(f);
+		bool ok = f.get(&h, sizeof(h)) && f.get(g_bgpic.px, n * 2);
 		if (ok) g_bgpic.path = g_bgpic.reload;
 		g_bgpic.reload.clear();
 		for (lv_obj_t* o : {ui->sys_bg, ui->g_bg})

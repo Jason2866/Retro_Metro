@@ -28,6 +28,7 @@
 
 #include "lvgl.h"
 #include "lvgl_private.h"  // lv_image_decoder_dsc_t's fields
+#include "catalog/rm_catalog.h"
 #include "rom/rm_rom_loader.h"  // rm_crc32
 
 namespace {
@@ -517,10 +518,21 @@ std::string art_cache_path(const std::string& src, ArtVariant v) {
 void art_cache_index_begin(const std::vector<std::string>& dirs) {
 	art_cache_index_end();
 	if (g_root.empty()) return;
-	for (const std::string& dir : dirs)
-		list_dir(dir, [](const std::string& path, const char*, const struct stat& st) {
-			g_index.sources.push_back({path_crc(path), source_key_of(path, &st)});
-		});
+	const auto add = [](const std::string& path, const char*, const struct stat& st) {
+		g_index.sources.push_back({path_crc(path), source_key_of(path, &st)});
+	};
+	for (const std::string& dir : dirs) {
+		// Most of them were read for the catalog a moment ago
+		std::pair<const std::string&, decltype(add)&> ctx{dir, add};
+		const bool known = rm_catalog_pictures(
+			dir.c_str(),
+			[](void* p, const char* name, const struct stat* st) {
+				auto& c = *(decltype(ctx)*)p;
+				c.second(c.first + "/" + name, name, *st);
+			},
+			&ctx);
+		if (!known) list_dir(dir, add);
+	}
 	std::sort(g_index.sources.begin(), g_index.sources.end());
 	// Two paths with the same CRC would show each other's picture: both are
 	// left out, and looked up on the card instead.

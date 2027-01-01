@@ -101,6 +101,13 @@ const rm_system_t* rm_catalog_system(size_t i);
 size_t rm_catalog_memory_used(void);            // bytes held by the catalog
 void rm_catalog_free(void);
 
+// The pictures' folders that the last full scan read by itself (media/covers and the
+// like), with each file's size and time, so that nobody has to read them from the card
+// again right after it: `dir` as in the entries' paths. False if it isn't one of them.
+struct stat;
+bool rm_catalog_pictures(const char* dir, void (*fn)(void* ctx, const char* name, const struct stat* st), void* ctx);
+void rm_catalog_forget_pictures(void);  // the files may change from now on, and they take memory
+
 // ---- Favorites ----
 // A game is a favorite if its gamelist.xml says so, unless the player
 // changed it on the board: those changes are kept in
