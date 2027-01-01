@@ -301,9 +301,12 @@ bool get_disks(StateFile* f, size_t end, bool take) {
 	for (size_t i = 0; f->tell() < end; i++) {
 		disk_head_t head;
 		if (f->get(&head, sizeof(head)) != sizeof(head) || head.tracks > AM_TRACKS) return false;
-		// Also if the player doesn't want it any more: what is on it must not get lost
-		if (i == g_disks.size() && head.crc == SAVE_DISK_ID && !add_save_disk()) return false;
-		Disk* const d = i < g_disks.size() && g_disks[i].file.crc32 == head.crc ? &g_disks[i] : nullptr;
+		// The save disk, also if the player doesn't want it any more or the game has more or
+		// fewer disks now: what is on it must not get lost
+		const bool own = head.crc == SAVE_DISK_ID;
+		if (own && !add_save_disk()) return false;
+		const size_t at = own ? g_save_disk : i;
+		Disk* const d = at < g_disks.size() && g_disks[at].file.crc32 == head.crc ? &g_disks[at] : nullptr;
 		if (!d && head.tracks && take) printf("amiga: disk %u has changed on the card, what was written to it isn't used\n", (unsigned)i + 1);
 		for (; head.tracks; head.tracks--) {
 			uint32_t t;
@@ -366,7 +369,10 @@ bool load_disks_file() {
 			in.seek(start);
 			return get_disks(&in, size, true);
 		}
-		if (!in.at_end() && in.tell() < start) return false;
+		if (in.failed()) {
+			printf("amiga: couldn't read %s\n", name.c_str());
+			return false;
+		}
 		printf("amiga: %s is damaged\n", name.c_str());
 	}
 	return true;
@@ -374,6 +380,7 @@ bool load_disks_file() {
 
 void stop() {
 	if (g_running) {
+		am_insert(nullptr);  // what a write that is still going on has put on the track
 		save_disks();
 		am_free();
 	}

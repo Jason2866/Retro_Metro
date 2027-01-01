@@ -1677,6 +1677,8 @@ static bool* const FLAGS[] = {
 
 // A damaged file must not lead out of an array or into an endless loop
 static bool state_is_usable(void) {
+	for (int n = 0; n < 4; n++)
+		if (g_voice[n].wait < 0 || g_voice[n].wait > 0xffff) return false;
 	return g_cycle >= 0 && g_cycle < LINE_CYCLES * 4 && (g_lines == 312 || g_lines == 313) &&
 	       g_cylinder >= 0 && g_cylinder <= 82 && (g_side | 1) == 1 && g_disk_place >= 0 && g_disk_place < TRACK_WORDS &&
 	       g_disk_left >= 0 && g_disk_left < 0x4000 && g_blit_share >= 0 && g_blit_share <= 12 &&

@@ -42,6 +42,8 @@ class StateFile {
 	size_t tell() const { return base_ + at_; }
 	// Whether a read found nothing more, and not because it failed
 	bool at_end() const { return end_; }
+	// Whether a read failed, at any place so far
+	bool failed() const { return failed_; }
 
 	bool put(const void* data, size_t n) {
 		for (const uint8_t* p = (const uint8_t*)data; n;) {
@@ -98,9 +100,11 @@ class StateFile {
 	bool fill() {  // from the start of a sector on
 		const size_t to = tell(), from = to / SECTOR * SECTOR;
 		base_ = to, at_ = have_ = 0;
-		if (lseek(fd_, (off_t)from, SEEK_SET) < 0) return false;
-		const ssize_t k = ::read(fd_, buf_, SIZE);
-		if (k < 0) return false;
+		const ssize_t k = lseek(fd_, (off_t)from, SEEK_SET) < 0 ? -1 : ::read(fd_, buf_, SIZE);
+		if (k < 0) {
+			failed_ = true;
+			return false;
+		}
 		end_ = from + (size_t)k <= to;
 		if (end_) return false;
 		base_ = from, at_ = to - from, have_ = (size_t)k;
@@ -109,7 +113,7 @@ class StateFile {
 
 	uint8_t* buf_ = nullptr;
 	int fd_ = -1;
-	bool write_, end_ = false;
+	bool write_, end_ = false, failed_ = false;
 	size_t base_ = 0, at_ = 0, have_ = 0;  // where in the file the buffer is, and where in the buffer we are
 };
 

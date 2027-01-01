@@ -567,7 +567,8 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 	rm_fps_shown();
 	if (rm_settings_get("game.show_fps")) {  // "Show frame rate": over the picture's bottom-left corner
 		uint16_t w, h;
-		if (const uint16_t* img = rm_fps_image(rm_millis(), &w, &h)) {
+		const uint16_t* const img = rm_fps_image(rm_millis(), &w, &h);
+		if (img && dst_y + dst_h >= RM_FPS_MARGIN + h) {  // not above the screen, in a bezel's tiny window
 			const uint16_t y = dst_y + dst_h - RM_FPS_MARGIN - h;  // the systems' own notices are at the top
 			hal_blit_rgb565(img, w, h, 0, 0, w, h, fb, dst_x + RM_FPS_MARGIN, y, w, h);
 			if (bits) shown_1bit_lost(fb, fmt, y, h);

@@ -8,6 +8,7 @@
 #include "net/rm_web.h"
 #include "net/rm_scrape.h"
 
+#include <errno.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -90,13 +91,21 @@ bool read_card(std::string* text) {
 	if (stat(g_file.c_str(), &st) != 0) rename(g_tmp.c_str(), g_file.c_str());
 	FILE* f = fopen(g_file.c_str(), "r");
 	if (!f) return false;
-	char buf[1024];
-	text->assign(buf, fread(buf, 1, sizeof(buf), f));
+	// All of it or nothing: what is read here goes to the store, and the file is removed
+	const size_t MOST = 16 * 1024;
+	char buf[512];
+	size_t n;
+	text->clear();
+	while (text->size() <= MOST && (n = fread(buf, 1, sizeof(buf), f)) > 0) text->append(buf, n);
+	const bool ok = !ferror(f) && text->size() <= MOST;
 	fclose(f);
-	return true;
+	if (!ok) logf("wifi: couldn't read %s, or it is too long", g_file.c_str());
+	return ok;
 }
 
 bool parse(const std::string& text, std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
+	ssid->clear();  // nothing of another text that didn't do
+	pass->clear();
 	if (auth) *auth = HAL_NET_AUTH_UNKNOWN;
 	for (size_t at = 0; at < text.size();) {
 		const size_t end = std::min(text.find_first_of("\r\n", at), text.size());
@@ -147,7 +156,8 @@ void save(const std::string& ssid, const std::string& pass, hal_net_auth_t auth)
 	const std::string text = "# Retro_Metro Wi-Fi: the network it joins (written by Network settings)\nssid=" + ssid +
 	                         "\npassword=" + pass + "\nauth=" + std::to_string((int)auth) + "\n";
 	if (g_store_write) {
-		if (!g_store_write(text.c_str())) set_message(failed);
+		// A file that is still on the card would go first, and bring the old network back
+		if (!g_store_write(text.c_str()) || (remove(g_file.c_str()) != 0 && errno != ENOENT)) set_message(failed);
 		return;
 	}
 	FILE* f = fopen(g_tmp.c_str(), "w");

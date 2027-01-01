@@ -583,7 +583,7 @@ bool am_cpu_state(am_io_t io, void* ctx, bool load) {
 	}
 	if (!io(ctx, &c, sizeof(c))) return false;
 	if (!load) return true;
-	if (c.s != 0 && c.s != SFLAG_SET) return false;  // an index into sp
+	if ((c.s != 0 && c.s != SFLAG_SET) || c.ir > 0xffff) return false;  // indexes into sp and g_number
 	memcpy(m->dar, c.data, sizeof(c.data));
 	memcpy(m->sp, c.sp, sizeof(c.sp));
 #define GIVE(a, b) m->b = c.a;
