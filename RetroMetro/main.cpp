@@ -40,6 +40,7 @@
 #include "game/rm_game_runner.h"
 #include "hal/rm_hal_audio.h"
 #include "hal/rm_hal_blit.h"
+#include "hal/rm_hal_board_store.h"
 #include "hal/rm_hal_display.h"
 #include "net/rm_net.h"
 #include "net/rm_web.h"
@@ -1220,6 +1221,8 @@ static void app_setup() {
 	rm_settings_set_choices("ui.theme", rm_theme_choices());
 	rm_bezel_scan(CARD);
 	rm_settings_set_choices("game.bezel", rm_bezel_choices());
+	rm_settings_set_store([]() { return hal_board_store_read("settings"); },
+	                      [](const char* text) { return hal_board_store_write("settings", text); });
 	rm_settings_load((std::string(CARD) + "/retro_metro/settings.json").c_str());
 
 	screen_begin();
@@ -1239,6 +1242,8 @@ static void app_setup() {
 #endif
 
 	rm_net_begin(CARD);
+	rm_net_set_store([]() { return hal_board_store_read("wifi"); },
+	                 [](const char* text) { return hal_board_store_write("wifi", text); });
 	rm_scrape_begin(CARD);
 	rm_web_begin(CARD, [](uint64_t* total, uint64_t* free_bytes) {
 		return esp_vfs_fat_info(CARD, total, free_bytes) == ESP_OK && *total != 0;

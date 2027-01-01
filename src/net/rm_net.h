@@ -8,10 +8,11 @@
 // the board, a thread in the preview), in rm_net_run(); the UI only posts
 // requests and reads a snapshot, never waiting.
 //
-// The network to join lives in <root>/retro_metro/wifi.txt:
+// The network to join is a text that is written when a network chosen on screen joins:
 //   ssid=MyNetwork
 //   password=my password
-// written when a network chosen on screen joins, and readable by hand.
+// The board keeps it in its flash (rm_net_set_store). Without that, and to give the
+// board a network by hand, it lives in <root>/retro_metro/wifi.txt.
 // Board-agnostic.
 
 #ifndef RM_NET_H
@@ -47,6 +48,10 @@ typedef struct {
 // Where wifi.txt lives (<root>/retro_metro/wifi.txt), before the worker starts.
 void rm_net_begin(const char* root);
 
+// Where the network is kept instead. read: free() its result, NULL if there is none.
+// A wifi.txt on the card is taken over when Wi-Fi starts, and then removed from the card.
+void rm_net_set_store(char* (*read)(void), bool (*write)(const char* text));
+
 // Where the worker reports what it does (never a password), or NULL.
 void rm_net_set_log(void (*log)(const char* line));
 
@@ -63,7 +68,7 @@ void rm_net_enable(bool on);   // on: start the co-processor, join the saved net
 void rm_net_scan(void);        // finished when scan_seq goes up
 // The last scan's networks, strongest first (at most `max`).
 int rm_net_scan_results(hal_net_ap_t* out, int max);
-// Joins, and saves it to wifi.txt once it has joined.
+// Joins, and saves it once it has joined.
 void rm_net_join(const char* ssid, const char* password, hal_net_auth_t auth);
 void rm_net_get(rm_net_state_t* out);
 // The web file manager (src/net/rm_web.h) on or off; it serves while

@@ -10,10 +10,12 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 
+#include <algorithm>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -56,6 +58,8 @@ void sleep_ms(uint32_t ms) {
 	std::this_thread::sleep_for(std::chrono::milliseconds(ms));
 }
 
+char* (*g_store_read)(void) = nullptr;
+bool (*g_store_write)(const char*) = nullptr;
 void (*g_log)(const char*) = nullptr;
 void (*g_set_clock)(int64_t) = nullptr;
 
@@ -80,25 +84,49 @@ void set_message(const char* m) {
 }
 
 // Under g_file_mu.
-bool read_file(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
+bool read_card(std::string* text) {
 	// A power cut between the two last steps of save() leaves only the new file.
 	struct stat st;
 	if (stat(g_file.c_str(), &st) != 0) rename(g_tmp.c_str(), g_file.c_str());
 	FILE* f = fopen(g_file.c_str(), "r");
 	if (!f) return false;
+	char buf[1024];
+	text->assign(buf, fread(buf, 1, sizeof(buf), f));
+	fclose(f);
+	return true;
+}
+
+bool parse(const std::string& text, std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
 	if (auth) *auth = HAL_NET_AUTH_UNKNOWN;
-	char line[200];
-	while (fgets(line, sizeof(line), f)) {
-		line[strcspn(line, "\r\n")] = 0;
-		if (!strncmp(line, "ssid=", 5)) *ssid = line + 5;
-		else if (!strncmp(line, "password=", 9)) *pass = line + 9;
-		else if (auth && !strncmp(line, "auth=", 5)) {
-			int value = atoi(line + 5);
+	for (size_t at = 0; at < text.size();) {
+		const size_t end = std::min(text.find_first_of("\r\n", at), text.size());
+		const std::string line = text.substr(at, end - at);
+		at = end + 1;
+		if (!line.compare(0, 5, "ssid=")) *ssid = line.substr(5);
+		else if (!line.compare(0, 9, "password=")) *pass = line.substr(9);
+		else if (auth && !line.compare(0, 5, "auth=")) {
+			int value = atoi(line.c_str() + 5);
 			if (value >= HAL_NET_AUTH_UNKNOWN && value <= HAL_NET_AUTH_WPA2_WPA3) *auth = (hal_net_auth_t)value;
 		}
 	}
-	fclose(f);
 	return !ssid->empty();
+}
+
+bool read_store(std::string* text) {
+	char* const t = g_store_read ? g_store_read() : nullptr;
+	if (t) *text = t;
+	free(t);
+	return t != nullptr;
+}
+
+// Under g_file_mu. The card's file goes first: somebody has put it there by hand, or
+// an older firmware did.
+bool read_file(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
+	std::string text, kept;
+	if (!read_card(&text) || !parse(text, ssid, pass, auth)) return read_store(&text) && parse(text, ssid, pass, auth);
+	// It goes from the card only when the store really has it
+	if (g_store_write && g_store_write(text.c_str()) && read_store(&kept) && kept == text) remove(g_file.c_str());
+	return true;
 }
 
 bool read_saved(std::string* ssid, std::string* pass, hal_net_auth_t* auth) {
@@ -115,13 +143,17 @@ void save(const std::string& ssid, const std::string& pass, hal_net_auth_t auth)
 	// A new file, then a rename: truncating the old one would make FatFs look for
 	// free space from there on, and the next save would read through the whole FAT
 	// (4 s on a full card).
-	const char* failed = "Joined, but couldn't save the network to the SD card";
+	const char* failed = "Joined, but couldn't save the network";
+	const std::string text = "# Retro_Metro Wi-Fi: the network it joins (written by Network settings)\nssid=" + ssid +
+	                         "\npassword=" + pass + "\nauth=" + std::to_string((int)auth) + "\n";
+	if (g_store_write) {
+		if (!g_store_write(text.c_str())) set_message(failed);
+		return;
+	}
 	FILE* f = fopen(g_tmp.c_str(), "w");
 	if (!f) return set_message(failed);
-	fprintf(f,
-	        "# Retro_Metro Wi-Fi: the network it joins (written by Network settings)\nssid=%s\npassword=%s\nauth=%d\n",
-	        ssid.c_str(), pass.c_str(), (int)auth);
-	if (fclose(f) != 0) return set_message(failed);
+	const bool written = fputs(text.c_str(), f) >= 0;
+	if (fclose(f) != 0 || !written) return set_message(failed);
 	remove(g_file.c_str());  // FAT's rename won't overwrite
 	if (rename(g_tmp.c_str(), g_file.c_str()) != 0) set_message(failed);
 }
@@ -147,6 +179,11 @@ const char* auth_name(hal_net_auth_t auth) {
 }
 
 }  // namespace
+
+void rm_net_set_store(char* (*read)(void), bool (*write)(const char* text)) {
+	g_store_read = read;
+	g_store_write = write;
+}
 
 void rm_net_set_log(void (*log)(const char* line)) {
 	g_log = log;

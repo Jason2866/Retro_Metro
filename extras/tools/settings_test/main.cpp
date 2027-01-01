@@ -131,6 +131,41 @@ int main() {
   rm_settings_reset();
   CHECK(rm_settings_override("game.aspect", "megadrive") == -1);
 
+  // ---- The board's own settings, kept elsewhere ----
+  static std::string store;
+  static int writes;
+  writes = 0;
+  auto store_read = []() -> char * { return store.empty() ? nullptr : strdup(store.c_str()); };
+  auto store_write = [](const char *text) { store = text; writes++; return true; };
+  rm_settings_reset();
+  rm_settings_set("sound.volume", 35);
+  rm_settings_set("game.aspect", 1);
+  CHECK(rm_settings_save());  // as an older firmware: all in the file
+  rm_settings_set_store(store_read, store_write);
+  CHECK(rm_settings_load(out.c_str()));  // the first start: taken over
+  CHECK(rm_settings_get("sound.volume") == 35 && writes == 1);
+  CHECK(store.find("\"sound.volume\": 35") != std::string::npos);
+  CHECK(store.find("game.aspect") == std::string::npos);
+  CHECK(rm_settings_save() && writes == 1);  // nothing new
+  CHECK(read(out).find("sound.volume") == std::string::npos);
+  CHECK(read(out).find("\"game.aspect\": \"Pixel perfect\"") != std::string::npos);
+  CHECK(read(out).find(",\n}") == std::string::npos && store.find(",\n}") == std::string::npos);
+  rm_settings_set("sound.volume", 50);
+  CHECK(rm_settings_save() && writes == 2);
+  {  // another card, with values of its own
+    FILE *f = fopen(out.c_str(), "w");
+    fputs("{\"sound.volume\": 5, \"net.web\": true, \"ui.hints\": false}", f);
+    fclose(f);
+  }
+  CHECK(rm_settings_load(out.c_str()));
+  CHECK(rm_settings_get("sound.volume") == 50 && !rm_settings_get("net.web") && !rm_settings_get("ui.hints"));
+  CHECK(rm_settings_get("game.aspect") == 0 && writes == 2);
+  remove(out.c_str());
+  CHECK(!rm_settings_load(out.c_str()) && rm_settings_get("sound.volume") == 50);  // no file at all
+  rm_settings_set_store(nullptr, [](const char *) { return false; });  // it doesn't work: the file has them
+  CHECK(rm_settings_save() && read(out).find("\"sound.volume\": 50") != std::string::npos);
+  rm_settings_set_store(nullptr, nullptr);
+
   // ---- Controller remaps ----
   rm_settings_reset();
   // Each table: every control's bit is a single

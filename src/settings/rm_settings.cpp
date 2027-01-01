@@ -130,6 +130,22 @@ bool overridable(const char* key) {
 	       !strcmp(key, "game.arcade_rotation");
 }
 
+char* (*g_store_read)(void);
+bool (*g_store_write)(const char*);
+std::string g_stored;  // what it has
+
+// What is plugged into the board or stands around it. The rest is about the games and
+// themes on the card.
+bool of_board(const char* key) {
+	static const char* const KEYS[] = {
+		"input.touch", "input.bluetooth", "input.keyboard", "input.mouse",       "sound.volume",
+		"net.wifi",    "net.web",         "system.brightness", "system.timezone",
+	};
+	for (const char* k : KEYS)
+		if (!strcmp(k, key)) return true;
+	return false;
+}
+
 // Parse a saved value for `d` (as written by save); false if it doesn't fit.
 bool parse_value(const rm_setting_def_t& d, const std::string& val, int* out);
 
@@ -308,35 +324,61 @@ const char* rm_settings_path(void) {
 	return g_path.c_str();
 }
 
+// The values as the file has them, each on its own line
+static std::string setting_text(const rm_setting_def_t& d, int x) {
+	if (d.type == RM_SET_BOOL) return x ? "true" : "false";
+	if (d.type == RM_SET_CHOICE) return std::string("\"") + choices_of(d)[x] + "\"";
+	return std::to_string(x);
+}
+
+static std::string json(const std::vector<std::string>& lines) {
+	std::string s = "{\n";
+	for (size_t i = 0; i < lines.size(); i++) s += "  " + lines[i] + (i + 1 < lines.size() ? ",\n" : "\n");
+	return s + "}\n";
+}
+
+// The global settings: the board's own, or the others
+static std::vector<std::string> setting_lines(bool board) {
+	std::vector<std::string> lines;
+	for (size_t i = 0; i < RM_SETTING_COUNT; i++)
+		if (of_board(RM_SETTINGS[i].key) == board)
+			lines.push_back("\"" + std::string(RM_SETTINGS[i].key) + "\": " + setting_text(RM_SETTINGS[i], g_value[i]));
+	return lines;
+}
+
+static bool save_store() {
+	const std::string text = json(setting_lines(true));
+	if (text == g_stored) return true;  // the flash wears out
+	if (!g_store_write(text.c_str())) return false;
+	g_stored = text;
+	return true;
+}
+
+void rm_settings_set_store(char* (*read)(void), bool (*write)(const char* text)) {
+	g_store_read = read;
+	g_store_write = write;
+	g_stored.clear();
+}
+
 bool rm_settings_save(void) {
 	ensure_init();
 	if (g_path.empty()) return false;
 	// Create the parent folder (one level: /retro_metro).
 	size_t slash = g_path.rfind('/');
 	if (slash != std::string::npos && slash > 0) mkdir(g_path.substr(0, slash).c_str(), 0755);
+	const bool stored = g_store_write && save_store();
 	std::string tmp = g_path + ".tmp";
 	FILE* f = fopen(tmp.c_str(), "w");
 	if (!f) return false;
-	// Lines first, so the commas come out right.
-	std::vector<std::string> lines;
-	char v[160];
-	auto value = [&](const rm_setting_def_t& d, int x) {
-		if (d.type == RM_SET_BOOL) snprintf(v, sizeof(v), "%s", x ? "true" : "false");
-		else if (d.type == RM_SET_CHOICE) snprintf(v, sizeof(v), "\"%s\"", choices_of(d)[x]);
-		else snprintf(v, sizeof(v), "%d", x);
-		return std::string(v);
-	};
-	for (size_t i = 0; i < RM_SETTING_COUNT; i++)
-		lines.push_back("\"" + std::string(RM_SETTINGS[i].key) + "\": " + value(RM_SETTINGS[i], g_value[i]));
+	std::vector<std::string> lines = setting_lines(false);
+	if (!stored)
+		for (const std::string& l : setting_lines(true)) lines.push_back(l);
 	// Per-system overrides, after the globals, then the remaps.
 	for (auto& o : g_override)
 		lines.push_back("\"" + o.first +
-		                "\": " + value(*rm_settings_def(o.first.substr(0, o.first.find('@')).c_str()), o.second));
+		                "\": " + setting_text(*rm_settings_def(o.first.substr(0, o.first.find('@')).c_str()), o.second));
 	for (auto& t : g_text) lines.push_back("\"" + t.first + "\": \"" + t.second + "\"");
-	fputs("{\n", f);
-	for (size_t i = 0; i < lines.size(); i++) fprintf(f, "  %s%s\n", lines[i].c_str(), i + 1 < lines.size() ? "," : "");
-	fputs("}\n", f);
-	bool ok = fflush(f) == 0;
+	bool ok = fputs(json(lines).c_str(), f) >= 0 && fflush(f) == 0;
 	ok = (fclose(f) == 0) && ok;
 	// Replace in one step, so a power cut mid-save leaves the old file. FAT's
 	// rename won't overwrite, so remove first.
@@ -347,17 +389,33 @@ bool rm_settings_save(void) {
 	return ok;
 }
 
+static void take_over(const std::string& s, bool board_only);
+
 bool rm_settings_load(const char* path) {
 	rm_settings_reset();
 	g_path = path ? path : "";
 	FILE* f = fopen(g_path.c_str(), "r");
-	if (!f) return false;
-	std::string s;
-	char buf[512];
-	size_t n;
-	while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && s.size() < 64 * 1024) s.append(buf, n);
-	fclose(f);
+	if (f) {
+		std::string s;
+		char buf[512];
+		size_t n;
+		while ((n = fread(buf, 1, sizeof(buf), f)) > 0 && s.size() < 64 * 1024) s.append(buf, n);
+		fclose(f);
+		take_over(s, false);
+	}
+	if (g_store_read) {
+		if (char* const text = g_store_read()) {
+			g_stored = text;
+			free(text);
+			take_over(g_stored, true);
+		} else if (g_store_write) {
+			save_store();
+		}
+	}
+	return f != nullptr;
+}
 
+static void take_over(const std::string& s, bool board_only) {
 	// Tolerant scan for "key": value pairs.
 	size_t p = 0;
 	while ((p = s.find('"', p)) != std::string::npos) {
@@ -385,6 +443,7 @@ bool rm_settings_load(const char* path) {
 			val = s.substr(c, end - c);
 		}
 		p = end;
+		if (board_only && !of_board(key.c_str())) continue;
 		if (text_key(key)) {  // a remap: "map.snes.b": "Y"
 			rm_settings_set_text(key.c_str(), val.c_str());
 			continue;
@@ -401,7 +460,6 @@ bool rm_settings_load(const char* path) {
 		int v;
 		if (d && parse_value(*d, val, &v)) rm_settings_set(d->key, v);
 	}
-	return true;
 }
 
 const char* const* rm_settings_choices(const char* key) {
