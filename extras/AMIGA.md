@@ -25,13 +25,13 @@ How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn
 ## Files on the card
 
 ```
-/roms/amiga/     the games: .adf, or one or more of them in a .zip
+/roms/amiga/     the games: .adf or .adz, or one or more of them in a .zip
 /bios/           the Kickstart
 ```
 
 - **Several disks:** put all disks of a game in one `.zip` (up to six). They are used in the order of their names, so end the names in 1, 2, 3.
-- An `.adf` has exactly 880 KB (901,120 bytes).
-- **Not supported:** `.ipf`, `.dms`, `.adz`, `.hdf` and WHDLoad. An original disk with copy protection doesn't fit into an `.adf`.
+- An `.adf` has exactly 880 KB (901,120 bytes). An `.adz` is an `.adf` packed with gzip, and has the same size once it is unpacked.
+- **Not supported:** `.ipf`, `.dms`, `.hdf` and WHDLoad. An original disk with copy protection doesn't fit into an `.adf`.
 
 ## Kickstart
 

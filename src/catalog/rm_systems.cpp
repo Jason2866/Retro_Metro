@@ -26,7 +26,7 @@ const rm_system_info_t RM_SYSTEMS[] = {
 	{"arcade", "arcade", "mame mame-libretro fbneo", "Arcade", "Arcade", ".zip"},
 	{"zxspectrum", "zxspectrum", "spectrum zx", "Sinclair ZX Spectrum", "ZX Spectrum", ".tap .tzx .z80 .sna .zip"},
 	{"atarist", "atarist", "st", "Atari ST", "Atari ST", ".st .msa .stx .zip"},
-	{"amiga", "amiga", "amiga500", "Commodore Amiga", "Amiga", ".adf .zip"},
+	{"amiga", "amiga", "amiga500", "Commodore Amiga", "Amiga", ".adf .adz .zip"},
 	{"atarilynx", "atarilynx", "", "Atari Lynx", "Lynx", ".lnx .zip"},
 	{"coleco", "coleco", "colecovision", "ColecoVision", "ColecoVision", ".col .rom .zip"},
 	{"doom", "ports/doom", "doom", "Doom", "Doom", ".wad"},

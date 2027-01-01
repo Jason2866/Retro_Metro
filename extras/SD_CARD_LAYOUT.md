@@ -59,7 +59,7 @@ Folder names are matched case-insensitively. The aliases are other frontends' na
 | `atari2600` | Atari 2600 | | .a26 .bin |
 | `zxspectrum` | Sinclair ZX Spectrum (see below) | `spectrum` `zx` | .tap .tzx .z80 .sna |
 | `atarist` | Atari ST, a prototype: needs a TOS in `/bios`, see [ATARI_ST.md](ATARI_ST.md) | `st` | .st .msa .stx |
-| `amiga` | Commodore Amiga 500, a prototype: needs Kickstart 1.3 in `/bios`, see [AMIGA.md](AMIGA.md) | `amiga500` | .adf |
+| `amiga` | Commodore Amiga 500, a prototype: needs Kickstart 1.3 in `/bios`, see [AMIGA.md](AMIGA.md) | `amiga500` | .adf .adz |
 | `arcade` | Arcade (MAME ROM sets; see below) | `mame` `mame-libretro` `fbneo` | .zip |
 | `atarilynx` | Atari Lynx | | .lnx |
 | `coleco` | ColecoVision | `colecovision` | .col .rom |

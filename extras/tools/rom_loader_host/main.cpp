@@ -201,6 +201,80 @@ static void run_cases() {
   }
 }
 
+// gzip (.adz): gzip's own headers, then damaged files.
+static void run_gzip_cases() {
+  const rm_system_info_t *amiga = rm_system_by_id("amiga");
+  const std::vector<uint8_t> disk = make_rom(901120, 77);
+  const uint32_t crc = rm_crc32(0, disk.data(), disk.size());
+  rm_rom_t r;
+  write_file("src/Disk.adf", disk);
+  auto load = [&](const char *name, size_t max) {
+    CHECK_STATUS(rm_rom_load(at(name).c_str(), amiga, 0, &r), RM_ROM_OK);
+    return rm_rom_gunzip(&r, max);
+  };
+  auto good = [&](const char *name) {
+    CHECK_STATUS(load(name, disk.size()), RM_ROM_OK);
+    CHECK(same(r, disk) && r.crc32 == crc);
+    rm_rom_free(&r);
+  };
+  good("src/Disk.adf");  // not gzip: stays as it is
+  sh("cd src && (gzip -9 -c Disk.adf > ../Name.adz; gzip -1 -n -c < Disk.adf > ../NoName.adz)");
+  good("Name.adz");
+  good("NoName.adz");
+  sh("zip -q -0 Adz.zip Name.adz");
+  good("Adz.zip");
+
+  std::vector<uint8_t> z;
+  FILE *f = fopen(at("NoName.adz").c_str(), "rb");
+  for (int c; f && (c = fgetc(f)) != EOF;) z.push_back((uint8_t)c);
+  if (f) fclose(f);
+  CHECK(z.size() > 18 && z[3] == 0);
+  auto with = [&](uint8_t flags, const std::vector<uint8_t> &fields) {
+    std::vector<uint8_t> v = z;
+    v[3] = flags;
+    v.insert(v.begin() + 10, fields.begin(), fields.end());
+    return v;
+  };
+  // Extra field, name, comment and the header's CRC, all at once
+  write_file("All.adz", with(0x1e, {3, 0, 1, 2, 3, 'a', 0, 'b', 'c', 0, 9, 9}));
+  good("All.adz");
+
+  auto bad = [&](const std::vector<uint8_t> &v, size_t max, rm_rom_status_t want) {
+    write_file("Bad.adz", v);
+    CHECK_STATUS(load("Bad.adz", max), want);
+    CHECK(!r.data && !r.size);
+  };
+  bad(z, disk.size() - 1, RM_ROM_TOO_BIG);
+  bad(with(0x04, {0xff, 0xff}), 0, RM_ROM_ZIP_CORRUPT);  // an extra field of 64 KB
+  bad(with(0x20, {}), 0, RM_ROM_ZIP_CORRUPT);            // reserved flag
+  for (size_t n : {2, 10, 17}) bad(std::vector<uint8_t>(z.begin(), z.begin() + n), 0, RM_ROM_ZIP_CORRUPT);
+  write_file("Bad.adz", std::vector<uint8_t>(z.begin(), z.begin() + z.size() / 2));
+  CHECK(load("Bad.adz", disk.size()) != RM_ROM_OK && !r.data);
+  std::vector<uint8_t> v = z;
+  v[v.size() - 8] ^= 1;
+  bad(v, 0, RM_ROM_CRC_MISMATCH);
+  v = z;
+  v[v.size() - 4] ^= 1;  // the size
+  bad(v, 0, RM_ROM_ZIP_CORRUPT);
+  v = std::vector<uint8_t>(20, 0);
+  v[0] = 0x1f, v[1] = 0x8b, v[2] = 8;
+  bad(v, 0, RM_ROM_EMPTY);
+  // Any damage has to end in an error or the right data, never in a crash
+  uint32_t seed = 1;
+  for (int i = 0; i < 60; i++) {
+    v = z;
+    if (i % 3 == 0) v.resize(seed % z.size());
+    for (int k = 0; k < 3 && v.size() > 2; k++) {
+      seed = seed * 1103515245u + 12345u;
+      v[2 + (seed >> 4) % (i % 2 ? v.size() - 2 : (v.size() < 40 ? v.size() - 2 : 38))] ^= (uint8_t)(1 + seed % 255);
+    }
+    if (v.empty()) continue;
+    write_file("Bad.adz", v);
+    if (load("Bad.adz", disk.size()) == RM_ROM_OK) CHECK(v.size() < 2 || same(r, disk));
+    rm_rom_free(&r);
+  }
+}
+
 static int run_tests() {
   const char *tmp = getenv("TMPDIR");
   std::string t = std::string(tmp && *tmp ? tmp : "/tmp") + "/rom_loader_host_XXXXXX";
@@ -214,6 +288,7 @@ static int run_tests() {
   while (g_dir.find("//") != std::string::npos) g_dir.replace(g_dir.find("//"), 2, "/");
   printf("test dir: %s\n", g_dir.c_str());
   run_cases();
+  run_gzip_cases();
   if (system(("rm -rf '" + g_dir + "'").c_str()) != 0) printf("(could not remove %s)\n", g_dir.c_str());
   printf("\n%d passed, %d failed\n", g_pass, g_fail);
   return g_fail ? 1 : 0;

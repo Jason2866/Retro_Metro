@@ -2,7 +2,7 @@
 //
 // SPDX-License-Identifier: MIT
 
-// The Amiga 500 as a system: disks (.adf, or a zip with all of a game's), the
+// The Amiga 500 as a system: disks (.adf or .adz, or a zip with all of a game's), the
 // Kickstart from /bios, a controller as joystick or mouse, a USB keyboard and mouse.
 
 #ifndef RM_AMIGA_H

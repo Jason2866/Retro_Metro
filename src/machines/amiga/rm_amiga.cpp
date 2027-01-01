@@ -84,7 +84,13 @@ int g_notice;  // frames that it stays on the screen
 
 // ---- Files ----------------------------------------------------------------------------
 
+const size_t MAX_FILE = 2 * AM_DISK_SIZE;
+
 const char* add_disk(rm_rom_t* f) {
+	const rm_rom_status_t st = rm_rom_gunzip(f, MAX_FILE);  // .adz
+	// The size is at the file's end: one that was cut off has any
+	if (st == RM_ROM_TOO_BIG) return "Not an Amiga disk of 880 KB, or damaged";
+	if (st != RM_ROM_OK) return rm_rom_status_str(st);
 	if (f->size != AM_DISK_SIZE) {
 		rm_rom_free(f);
 		return "Not an Amiga disk of 880 KB";
@@ -99,18 +105,17 @@ const char* load_disks(const char* path) {
 	if (dot && !strcasecmp(dot, ".zip"))
 		rm_rom_list_zip_paths(path, [](const char* m, void* v) {
 			const char* e = strrchr(m, '.');
-			if (e && !strcasecmp(e, ".adf")) ((std::vector<std::string>*)v)->push_back(m);
+			if (e && (!strcasecmp(e, ".adf") || !strcasecmp(e, ".adz"))) ((std::vector<std::string>*)v)->push_back(m);
 		}, &names);
 	std::sort(names.begin(), names.end());
-	const size_t max = 2 * AM_DISK_SIZE;
 	rm_rom_t f;
 	if (names.empty()) {
-		const rm_rom_status_t st = rm_rom_load(path, rm_system_by_id("amiga"), max, &f);
+		const rm_rom_status_t st = rm_rom_load(path, rm_system_by_id("amiga"), MAX_FILE, &f);
 		return st == RM_ROM_OK ? add_disk(&f) : rm_rom_status_str(st);
 	}
 	for (const std::string& n : names) {
 		if (g_disks.size() >= MAX_DISKS) break;
-		const rm_rom_status_t st = rm_rom_load_member(path, n.c_str(), max, &f);
+		const rm_rom_status_t st = rm_rom_load_member(path, n.c_str(), MAX_FILE, &f);
 		const char* wrong = st == RM_ROM_OK ? add_disk(&f) : rm_rom_status_str(st);
 		if (wrong) return wrong;
 	}
