@@ -587,9 +587,10 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 //
 // Not so for the Atari ST: this task would idle until the next frame, and in
 // monochrome, faster than the panel with 71 frames/s, only every other one was
-// shown. There such a frame goes to a second buffer and is presented right after
-// the last one; a newer one takes its place there. The game waits for g_pmutex at
-// most, which is never held during a blit.
+// shown. The Amiga's pictures of twice the width take so long to scale that every
+// fifth one was lost. For these two such a frame goes to a second buffer and is
+// presented right after the last one; a newer one takes its place there. The game
+// waits for g_pmutex at most, which is never held during a blit.
 static uint16_t* g_stage;          // the frame being presented
 static uint16_t* g_stage_next;     // the frame waiting, if g_pwaiting
 static bool g_pwaiting;            // g_pmutex guards it, g_pbusy, g_job_next and the buffers' swap
@@ -859,8 +860,11 @@ static bool game_start_now(const rm_system_t* sys, const rm_entry_t* entry, char
 	g_stage = (uint16_t*)rm_arena_alloc(STAGE_CAP);
 	g_stage_arena = g_stage;
 	if (!g_stage) g_stage = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
-	if (rm_game_machine()->frame_1bit) {  // only there: the GBA needs all its time and gains nothing from it
+	const bool has_1bit = rm_game_machine()->frame_1bit;
+	// Only where it helps: the GBA needs all its time and gains nothing from it
+	if (has_1bit || !strcmp(sys->info->id, "amiga"))
 		g_stage_next = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
+	if (has_1bit) {
 		for (Shown1bit& s : g_shown_1bit) s.bits = (uint16_t*)heap_caps_malloc(STAGE_CAP / 16, MALLOC_CAP_SPIRAM);
 	}
 	g_pwaiting = false;

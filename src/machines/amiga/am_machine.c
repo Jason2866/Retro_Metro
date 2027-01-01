@@ -813,12 +813,18 @@ static uint8_t g_sprite_pair[SPACE + 32];
 
 static int g_pixels_from, g_pixels_to;  // low resolution: beside them, g_pixels is empty
 
+// Pixels go to the picture, in slow memory, in pairs
+typedef uint32_t __attribute__((may_alias)) pair_t;
+
 // The background only
 static void draw_border(int from, int to) {
 	if (from >= to) return;
 	const uint16_t v = g_lookup[0];
 	uint16_t* out = g_to + ((from - FIRST_X) << g_wide);
-	for (int n = (to - from) << g_wide; n > 0; n--) *out++ = v;
+	int n = (to - from) << g_wide;
+	if ((uintptr_t)out & 2) *out++ = v, n--;
+	for (; n > 1; n -= 2, out += 2) *(pair_t*)out = v * 0x10001u;
+	if (n) *out = v;
 	g_held = g_d.color[0];
 }
 
@@ -841,17 +847,23 @@ static void draw(int from, int to) {  // low resolution pixels
 	} else if (!g_wide) {
 		uint16_t* out = g_to + (from - FIRST_X);
 		const uint8_t* p = g_pixels + (fine ? from * 2 : from);
-		const int n = to - from;
-		if (ham) for (int i = 0; i < n; i++) out[i] = hold(p[i]);
-		else if (fine) for (int i = 0; i < n; i++) out[i] = c[p[i * 2]];
-		else for (int i = 0; i < n; i++) out[i] = c[p[i]];
+		int n = to - from;
+		if (ham) {
+			for (int i = 0; i < n; i++) out[i] = hold(p[i]);
+		} else if (fine) {
+			for (int i = 0; i < n; i++) out[i] = c[p[i * 2]];
+		} else {
+			if (n > 0 && ((uintptr_t)out & 2)) *out++ = c[*p++], n--;
+			for (; n > 1; n -= 2, p += 2, out += 2) *(pair_t*)out = c[p[0]] | (uint32_t)c[p[1]] << 16;
+			if (n > 0) *out = c[*p];
+		}
 	} else {
-		uint16_t* out = g_to + (from - FIRST_X) * 2;
+		pair_t* out = (pair_t*)(g_to + (from - FIRST_X) * 2);
 		const uint8_t* p = g_pixels + (fine ? from * 2 : from);
 		const int n = to - from;
-		if (ham) for (int i = 0; i < n; i++) out[i * 2] = out[i * 2 + 1] = hold(p[i]);
-		else if (fine) for (int i = 0; i < n * 2; i++) out[i] = c[p[i]];
-		else for (int i = 0; i < n; i++) out[i * 2] = out[i * 2 + 1] = c[p[i]];
+		if (ham) for (int i = 0; i < n; i++) out[i] = hold(p[i]) * 0x10001u;
+		else if (fine) for (int i = 0; i < n; i++) out[i] = c[p[i * 2]] | (uint32_t)c[p[i * 2 + 1]] << 16;
+		else for (int i = 0; i < n; i++) out[i] = c[p[i]] * 0x10001u;
 	}
 	draw_border(to, all_to);
 	from = all_from, to = all_to;
