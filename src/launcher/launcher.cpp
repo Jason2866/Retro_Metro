@@ -534,7 +534,9 @@ bool row_applies(const MenuItem& it) {
 	if (!strcmp(it.id, "game.amiga_controller") || !strcmp(it.id, "game.amiga_save_disk"))
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "amiga");
 	if (!strcmp(it.label, IN_GAME_KEYBOARD))  // the controller settings have the same one for all systems
-		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") || !strcmp(game_sys()->info->id, "zxspectrum"));
+		return ui && cur_sys() &&
+		       (!strcmp(game_sys()->info->id, "atarist") || !strcmp(game_sys()->info->id, "amiga") ||
+		        !strcmp(game_sys()->info->id, "zxspectrum"));
 	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");
 	if (it.type == MI::SYSSET && !strcmp(it.id, "game.overscan") && ui && cur_sys()) {
 		const rm_video_format_t* f = rm_video_system_format(game_sys()->info->id);

@@ -18,6 +18,7 @@
 #include <vector>
 
 #include "catalog/rm_systems.h"
+#include "input/rm_keyboard.h"
 #include "machines/amiga/am.h"
 #include "machines/rm_state_file.h"
 #include "rom/rm_rom_loader.h"
@@ -68,7 +69,13 @@ uint16_t* g_frame;      // the picture, here or in a buffer from draw_to()
 uint16_t* g_frame_own;
 rm_video_format_t g_format = {AM_WIDTH, AM_LINES, 4, 3, 0, 0, 0, 0};
 std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one whole report
+int g_layout;                 // the USB keyboard's ("input.keyboard")
 uint8_t g_keys[16];           // held, a bit for each of the Amiga's keys
+struct Key {
+	uint8_t usage, key;
+	int8_t shift, alt;  // 1: with it, -1: without it, 0: as on the keyboard
+	bool umlaut;        // after the key for two dots
+} g_held[6];            // what each key of the USB keyboard stands for until it is let go
 std::atomic<int> g_usb_dx, g_usb_dy;
 std::atomic<uint8_t> g_usb_held, g_usb_pressed;  // pressed: since the last frame
 int g_usb_x, g_usb_y;  // moved and not yet told to the Amiga, in 1/8 of its steps
@@ -431,6 +438,7 @@ void read_choice(const char* save_path) {
 void configure(const char*) {
 	static const int SPEEDS[] = {1, 2, 4};
 	g_usb_speed = SPEEDS[std::clamp(rm_settings_get("input.mouse"), 0, 2)];
+	g_layout = rm_settings_get("input.keyboard");
 	if (!g_running) return;  // the setting is still the last game's
 	g_select = g_start = {};  // they opened the menu that was just closed
 	const bool pinball = rm_settings_get(CONTROLLER_SETTING) != 0;
@@ -482,6 +490,7 @@ bool start_file(const char* path, uint32_t rate, const char* save_path, char* er
 	g_speed = g_notice = g_changing = g_usb_x = g_usb_y = 0;
 	g_select = g_start = {};
 	memset(g_keys, 0, sizeof(g_keys));
+	memset(g_held, 0, sizeof(g_held));
 	g_draw = true;
 	return true;
 }
@@ -507,8 +516,75 @@ void hold(uint8_t* want, uint8_t key) {
 	if (key < 128) want[key / 8] |= 1 << key % 8;
 }
 
+// With a German layout a key types what is printed on it, and programs take the Amiga's
+// keyboard for an American one, as Kickstart 1.3 does. So '/' is Shift and 7 on the
+// keyboard, but the key '/' without Shift on the Amiga. A key without a character, and
+// every key of an American keyboard, is the one in the same place.
+Key find_key(uint8_t u, uint8_t modifiers) {
+	Key k = {u, (uint8_t)(u >= 4 && u - 4u < sizeof(KEYS) ? KEYS[u - 4] : 0xff), 0, 0, false};
+	const bool main = (u >= 0x04 && u <= 0x27) || (u >= 0x2d && u <= 0x38) || u == 0x64;
+	if (!g_layout || !main) return k;
+	const bool shift = modifiers & 0x22, option = modifiers & (g_layout == 2 ? 0x44 : 0x40);
+	if (!option) {  // what ASCII doesn't have
+		switch (u) {
+			case 0x34: k.key = 0x20, k.umlaut = true; return k;  // A, O and U umlaut
+			case 0x33: k.key = 0x18, k.umlaut = true; return k;
+			case 0x2f: k.key = 0x16, k.umlaut = true; return k;
+			case 0x2d: if (!shift) { k.key = 0x21, k.alt = 1; return k; } break;  // sharp s: Alt and S
+			case 0x2e: if (!shift) { k.key = 0x23, k.alt = 1; return k; } break;  // acute, for the next letter: Alt and F
+			case 0x20: if (shift) { k.key = 0x21, k.alt = 1; return k; } break;   // paragraph: Shift, Alt and S
+			case 0x35: if (shift) { k.key = 0x11, k.alt = 1; return k; } break;   // degree: Alt and W
+		}
+	}
+	char c = rm_keyboard_char(u, modifiers, g_layout);
+	if (c && option) k.alt = -1;  // it was only for the character
+	const char plain = rm_keyboard_char(u, 0, g_layout);
+	const bool letter = plain >= 'a' && plain <= 'z' && (!c || !option);  // also with Alt
+	if (letter) c = plain;
+	if (!c) return k;
+	for (int s = 0; s < 2; s++)
+		for (uint8_t a = 0x04; a <= 0x38; a++) {
+			if (rm_keyboard_char(a, s ? 0x02 : 0, 0) != c) continue;
+			k.key = KEYS[a - 4];
+			if (!letter && shift != (s == 1)) k.shift = s ? 1 : -1;
+			return k;
+		}
+	return k;
+}
+
+// The USB keyboard
+void hold_keyboard(uint8_t* want, uint64_t kbd) {
+	uint8_t mods = kbd >> 48;
+	const uint8_t held = mods;
+	if (g_layout == 1) mods &= ~0x40;  // Alt Gr is only for its characters
+	Key now[6] = {};
+	for (int i = 0; i < 6; i++) {
+		const uint8_t u = kbd >> 8 * i;
+		if (!u) continue;
+		// A key that is down stays the same one when Shift is let go first
+		const Key* const was = std::find_if(g_held, g_held + 6, [u](const Key& h) { return h.usage == u; });
+		const bool pressed = was == g_held + 6;
+		const Key k = now[i] = pressed ? find_key(u, held) : *was;
+		if (pressed && k.umlaut && !(held & 0x44)) {  // two dots for the next letter: Alt and K
+			am_key(0x64, true), am_key(0x27, true);
+			am_key(0x27, false), am_key(0x64, false);
+		}
+		hold(want, k.key);
+		if (k.shift < 0) mods &= ~0x22;
+		if (k.shift > 0 && !(mods & 0x22)) mods |= 0x02;
+		if (k.alt < 0) mods &= ~0x44;
+		if (k.alt > 0 && !(mods & 0x44)) mods |= 0x04;
+	}
+	memcpy(g_held, now, sizeof(g_held));
+	for (int i = 0; i < 8; i++)
+		if (mods >> i & 1) hold(want, MODIFIERS[i]);
+}
+
 void press_keys(const uint8_t* want) {
-	for (int k = 0; k < 128; k++) {
+	// Shift, Alt and the like (0x60 to 0x67) first: with them, a key pressed in the same
+	// frame is another character
+	for (int n = 0; n < 128; n++) {
+		const int k = (n + 0x60) % 128;
 		const uint8_t bit = 1 << k % 8;
 		if ((want[k / 8] ^ g_keys[k / 8]) & bit) am_key(k, want[k / 8] & bit);
 	}
@@ -601,10 +677,8 @@ void controls() {
 		const uint8_t u = kbd >> 8 * i;
 		f11 |= u == 0x44;
 		print |= u == 0x46;
-		if (u >= 4 && u - 4u < sizeof(KEYS)) hold(want, KEYS[u - 4]);
 	}
-	for (int i = 0; i < 8; i++)
-		if (kbd >> (48 + i) & 1) hold(want, MODIFIERS[i]);
+	hold_keyboard(want, kbd);
 	if (pressed & RM_BTN_R || (f11 && !g_f11)) {
 		g_mouse_mode = !g_mouse_mode;
 		notice(g_mouse_mode ? "MOUSE" : "JOY");
