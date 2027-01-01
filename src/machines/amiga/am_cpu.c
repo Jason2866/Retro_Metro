@@ -527,30 +527,47 @@ void am_cpu_irq(unsigned level) {
 	CPU_INT_LEVEL = level << 8;
 }
 
-// g_fetched is kept in two fields that this core doesn't use. They hold other
-// values in older states, so this marks it.
-#define FETCHED_MARK 0x5afe0000u
+// What of the core changes while it runs. Not its pointers, which are this
+// program's, nor what am_cpu_init() sets.
+typedef struct {
+	uint32_t data[16], ppc, pc, sp[7], ir;
+	uint32_t t1, s, x, n, not_z, v, c, mask, level, stopped, instr_mode, run_mode, reset_cycles;
+	uint32_t virq, nmi;
+	uint32_t fetched_pc, fetched_opcode, idle_pc;
+	int32_t idle_left;
+	int32_t cycles;
+} context_t;
 
-bool am_cpu_context_usable(const void* data) {
-	m68ki_cpu_core c;
-	memcpy(&c, data, sizeof(c));
-	return (c.s_flag == 0 || c.s_flag == SFLAG_SET) && c.m_flag == 0;  // the stack pointers' index
-}
-
-size_t am_cpu_context(void* data, bool load) {
-	if (data && load) {
-		const m68ki_cpu_core now = m68ki_cpu;
-		memcpy(&m68ki_cpu, data, sizeof(m68ki_cpu));
-		m68ki_cpu.cyc_instruction = now.cyc_instruction;  // the pointers are this run's
-		m68ki_cpu.cyc_exception = now.cyc_exception;
-		const bool fetched = (CPU_PREF_DATA & 0xffff0000u) == FETCHED_MARK;
-		g_fetched.pc = fetched ? CPU_PREF_ADDR : 1;
-		g_fetched.opcode = (uint16_t)CPU_PREF_DATA;
-		g_idle.pc = 1;
-	} else if (data) {
-		CPU_PREF_ADDR = g_fetched.pc;
-		CPU_PREF_DATA = g_fetched.pc == 1 ? 0 : FETCHED_MARK | g_fetched.opcode;
-		memcpy(data, &m68ki_cpu, sizeof(m68ki_cpu));
+bool am_cpu_state(am_io_t io, void* ctx, bool load) {
+	context_t c;
+	m68ki_cpu_core* const m = &m68ki_cpu;
+#define FIELDS(X) \
+	X(ppc, ppc) X(pc, pc) X(ir, ir) X(t1, t1_flag) X(s, s_flag) X(x, x_flag) X(n, n_flag) X(not_z, not_z_flag) \
+	X(v, v_flag) X(c, c_flag) X(mask, int_mask) X(level, int_level) X(stopped, stopped) X(instr_mode, instr_mode) \
+	X(run_mode, run_mode) X(reset_cycles, reset_cycles) X(virq, virq_state) X(nmi, nmi_pending)
+	if (!load) {
+		memcpy(c.data, m->dar, sizeof(c.data));
+		memcpy(c.sp, m->sp, sizeof(c.sp));
+#define TAKE(a, b) c.a = m->b;
+		FIELDS(TAKE)
+		c.fetched_pc = g_fetched.pc;
+		c.fetched_opcode = g_fetched.opcode;
+		c.idle_pc = g_idle.pc;
+		c.idle_left = g_idle.left;
+		c.cycles = GET_CYCLES();
 	}
-	return sizeof(m68ki_cpu);
+	if (!io(ctx, &c, sizeof(c))) return false;
+	if (!load) return true;
+	if (c.s != 0 && c.s != SFLAG_SET) return false;  // an index into sp
+	memcpy(m->dar, c.data, sizeof(c.data));
+	memcpy(m->sp, c.sp, sizeof(c.sp));
+#define GIVE(a, b) m->b = c.a;
+	FIELDS(GIVE)
+	g_fetched.pc = c.fetched_pc;
+	g_fetched.opcode = (uint16_t)c.fetched_opcode;
+	g_idle.pc = c.idle_pc;
+	g_idle.left = c.idle_left;
+	m68ki_initial_cycles = 0;
+	SET_CYCLES(c.cycles);
+	return true;
 }

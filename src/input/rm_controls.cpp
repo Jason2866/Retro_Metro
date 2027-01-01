@@ -132,7 +132,7 @@ const rm_control_t ST[] = {
 const rm_control_t AMIGA[] = {
 	DPAD,
 	{"fire", "Fire / left click", RM_BTN_A, RM_BTN_A},
-	{"click", "Left / right click", RM_BTN_B, RM_BTN_B},
+	{"click", "Fire + left click / right click", RM_BTN_B, RM_BTN_B},
 	{"space", "Space", RM_BTN_X, RM_BTN_X},
 	{"return", "Return", RM_BTN_Y, RM_BTN_Y},
 	{"disk", "Next disk", RM_BTN_L, RM_BTN_L},

@@ -133,6 +133,7 @@ static bool g_motor, g_selected, g_changed;
 static int g_disk_place;       // the word under the head
 static int g_turn;             // pictures since the index
 static int g_disk_left;        // words that the DMA still wants
+static bool g_disk_read, g_input_read;  // in this picture
 static bool g_disk_wait_sync;
 static bool g_disk_armed;      // DSKLEN has to be written twice
 static uint16_t g_disk_word;
@@ -209,6 +210,7 @@ static void disk_line(void) {
 			continue;
 		}
 		const uint32_t a = pointer(DSKPTH);
+		g_disk_read = true;
 		am_chip[a >> 1] = g_disk_word;
 		set_pointer(DSKPTH, a + 2);
 		if (!--g_disk_left) interrupt(INT_DSKBLK);
@@ -359,6 +361,7 @@ static unsigned cia_read(int n, unsigned r) {
 	switch (r) {
 		case 0: {
 			unsigned in = 0xff;
+			if (n == 0) g_input_read = true;
 			if (n == 0) in = 0x03 | drive_status() | (g_left ? 0 : 0x40u) | (g_joy & AM_FIRE ? 0 : 0x80u);
 			return (c->port[0] & c->direction[0]) | (in & ~c->direction[0] & 0xffu);
 		}
@@ -693,12 +696,26 @@ static int voice_run(int n, int clocks) {  // returns the sum over the clocks
 
 static void sound_line(void) {
 	enum { CLOCK = 3546895 };
-	int left = LINE_CC;
+	int left = LINE_CC, height[4];  // level and volume, which change with the next sample only
+	for (int i = 0; i < 4; i++) {
+		const int volume = REG(AUD0 + i * 16 + 8);
+		height[i] = g_voice[i].level * (volume & 0x40 ? 64 : volume & 0x3f);
+	}
 	while (left) {
 		int n = (CLOCK - g_sample_clock + AM_RATE - 1) / AM_RATE;
 		const bool whole = n <= left;
 		if (!whole) n = left;
-		for (int i = 0; i < 4; i++) g_sum += voice_run(i, n);
+		for (int i = 0; i < 4; i++) {
+			voice_t* v = &g_voice[i];
+			if (v->on && n >= v->wait) {
+				g_sum += voice_run(i, n);
+				const int volume = REG(AUD0 + i * 16 + 8);
+				height[i] = v->level * (volume & 0x40 ? 64 : volume & 0x3f);
+			} else {
+				if (v->on) v->wait -= n;
+				g_sum += height[i] * n;
+			}
+		}
 		g_sum_clocks += n;
 		left -= n;
 		g_sample_clock += n * AM_RATE;
@@ -794,16 +811,33 @@ static inline bool in_front(unsigned pair, unsigned p) {
 
 static uint8_t g_sprite_pair[SPACE + 32];
 
+static int g_pixels_from, g_pixels_to;  // low resolution: beside them, g_pixels is empty
+
+// The background only
+static void draw_border(int from, int to) {
+	if (from >= to) return;
+	const uint16_t v = g_lookup[0];
+	uint16_t* out = g_to + ((from - FIRST_X) << g_wide);
+	for (int n = (to - from) << g_wide; n > 0; n--) *out++ = v;
+	g_held = g_d.color[0];
+}
+
 static void draw(int from, int to) {  // low resolution pixels
 	if (from < FIRST_X) from = FIRST_X;
 	if (to > FIRST_X + AM_WIDTH) to = FIRST_X + AM_WIDTH;
 	if (from >= to || !g_to) return;
 	if (g_lookup_old) build_lookup();
+	const int all_from = from, all_to = to;
+	if (g_planes_seen) {
+		const int a = from > g_pixels_from ? from : g_pixels_from < to ? g_pixels_from : to;
+		const int b = to < g_pixels_to ? to : g_pixels_to > a ? g_pixels_to : a;
+		draw_border(from, a);
+		from = a, to = b;
+	}
 	const bool fine = g_d.con0 & 0x8000, ham = (g_d.con0 & 0x8c00) == 0x0800;
 	const uint16_t* const c = g_lookup;
 	if (!g_planes_seen) {
-		uint16_t* out = g_to + ((from - FIRST_X) << g_wide);
-		for (int n = (to - from) << g_wide; n > 0; n--) *out++ = c[0];
+		draw_border(from, to);
 	} else if (!g_wide) {
 		uint16_t* out = g_to + (from - FIRST_X);
 		const uint8_t* p = g_pixels + (fine ? from * 2 : from);
@@ -819,6 +853,8 @@ static void draw(int from, int to) {  // low resolution pixels
 		else if (fine) for (int i = 0; i < n * 2; i++) out[i] = c[p[i]];
 		else for (int i = 0; i < n; i++) out[i * 2] = out[i * 2 + 1] = c[p[i]];
 	}
+	draw_border(to, all_to);
+	from = all_from, to = all_to;
 	if (!g_any_sprite) return;
 	// Sprites are seen in the window only
 	const int first = g_d.start >> 8, last = g_d.stop >> 8 | (~g_d.stop >> 7 & 0x100);
@@ -874,11 +910,12 @@ static void place_sprites(int from, int to) {  // those that begin there
 		if (!g_any_sprite || x < g_sprites_from) g_sprites_from = x;
 		if (!g_any_sprite || x + 16 > g_sprites_to) g_sprites_to = x + 16;
 		g_any_sprite = true;
-		for (int k = 0; k < 16; k++) {
+		for (unsigned m = s->a | s->b | (same ? other->a | other->b : 0); m; ) {  // the pixels that it has
+			const int k = __builtin_clz(m) - 16;
+			m &= ~(0x8000u >> k);
 			unsigned v = (s->a >> (15 - k) & 1u) | (s->b >> (15 - k) & 1u) << 1;
 			if (same) v |= (other->a >> (15 - k) & 1u) << 2 | (other->b >> (15 - k) & 1u) << 3;
 			else if (attached && (i & 1)) v <<= 2;
-			if (!v) continue;
 			g_sprite_pixels[x + k] = (uint8_t)(16 + (attached ? v : v + (unsigned)(i >> 1) * 4));
 			g_sprite_pair[x + k] = (uint8_t)(i >> 1);
 		}
@@ -952,6 +989,8 @@ static void fetch_planes(void) {
 	g_planes_seen = true;
 	// Only the window is seen
 	const int left = (g_d.start & 0xff) << fine, right = ((g_d.stop & 0xff) | 0x100) << fine;
+	g_pixels_from = left >> fine;
+	g_pixels_to = (right + fine) >> fine;
 	memset(g_pixels, 0, (size_t)left);
 	if (right < limit) memset(g_pixels + right, 0, (size_t)(limit - right));
 }
@@ -1041,7 +1080,8 @@ static void draw_line(uint16_t* to) {
 		const bool same = c && c->reg >= COLOR00 && g_d.color[(c->reg - COLOR00) >> 1 & 31] == (c->value & 0xfff);
 		const bool seen = !c || (c->reg >= SPR0POS && !same) || c->reg == BPLCON0 || c->reg == BPLCON2;
 		if (seen && sprites && to) {
-			const int x = c ? at * 2 + 2 : SPACE;
+			// Shadow of the Beast changes the sky's color at both edges of its window
+			const int x = c ? at * 2 + 4 : SPACE;
 			if (x > drawn) {
 				place_sprites(drawn, x);
 				draw(drawn, x);
@@ -1129,11 +1169,11 @@ static unsigned reg_read(unsigned r) {
 		}
 		case 0x004: return (g_long ? 0x8000u : 0) | (unsigned)line >> 8;
 		case 0x006: return (unsigned)(line & 0xff) << 8 | (unsigned)clock;
-		case 0x00a: return (unsigned)g_mouse_y << 8 | g_mouse_x;
-		case 0x00c: return joystick_counters();
+		case 0x00a: g_input_read = true; return (unsigned)g_mouse_y << 8 | g_mouse_x;
+		case 0x00c: g_input_read = true; return joystick_counters();
 		case 0x00e: return 0x8000;  // collisions aren't there yet
 		case 0x010: return g_adkcon;
-		case 0x016: return 0xfbffu | (g_right ? 0 : 0x400u);
+		case 0x016: g_input_read = true; return 0xfbffu | (g_right ? 0 : 0x400u);
 		case 0x018: return 0x3000;  // nothing waits at the serial port
 		case 0x01a: return disk_byte();
 		case 0x01c: return g_intena;
@@ -1274,7 +1314,20 @@ static void keyboard_line(void) {
 	cia_flag(0, 8);
 }
 
+bool am_disk_reading(void) {
+	return g_disk_read;
+}
+
+bool am_input_read(void) {
+	return g_input_read;
+}
+
+bool am_disk_motor(void) {
+	return g_motor;
+}
+
 int am_frame(uint16_t* pixels) {
+	g_disk_read = g_input_read = false;
 	if (REG(BPLCON0) & 4) g_long = !g_long;
 	else g_long = true;
 	g_lines = g_long ? 313 : 312;
@@ -1383,5 +1436,50 @@ bool am_init(const uint8_t* kickstart, size_t size) {
 	memset(g_sprite_pixels, 0, sizeof(g_sprite_pixels));
 	memset(g_sprite_pair, 0, sizeof(g_sprite_pair));
 	am_reset();
+	return true;
+}
+
+// ---- States -------------------------------------------------------------------------
+
+// Everything that a picture leaves for the next one, but for what follows from it
+static const struct {
+	void* at;
+	size_t size;
+} PARTS[] = {
+#define PART(v) {&v, sizeof(v)}
+	PART(g_reg), PART(g_dmacon), PART(g_intena), PART(g_intreq), PART(g_adkcon), PART(g_base), PART(g_cycle), PART(g_lines),
+	PART(g_mouse_x), PART(g_mouse_y), PART(g_keys), PART(g_key_in), PART(g_key_out), PART(g_key_wait),
+	PART(g_cylinder), PART(g_side), PART(g_disk_place), PART(g_turn), PART(g_disk_left), PART(g_disk_word), PART(g_disk_seen),
+	PART(g_cia), PART(g_blit_end), PART(g_blit_share), PART(g_voice), PART(g_sample_clock), PART(g_sum), PART(g_sum_clocks),
+	PART(g_d), PART(g_sprite), PART(g_cop), PART(g_cop_at), PART(g_cop_1), PART(g_cop_2),
+#undef PART
+};
+static bool* const FLAGS[] = {
+	&g_long, &g_overlay, &g_motor, &g_selected, &g_changed, &g_disk_wait_sync, &g_disk_armed,
+	&g_blit_busy, &g_blit_zero, &g_wide_seen, &g_cop_on, &g_cop_waits,
+};
+
+// A damaged file must not lead out of an array or into an endless loop
+static bool state_is_usable(void) {
+	return g_cycle >= 0 && g_cycle < LINE_CYCLES * 4 && (g_lines == 312 || g_lines == 313) &&
+	       g_cylinder >= 0 && g_cylinder <= 82 && (g_side | 1) == 1 && g_disk_place >= 0 && g_disk_place < TRACK_WORDS &&
+	       g_disk_left >= 0 && g_disk_left < 0x4000 && g_blit_share >= 0 && g_blit_share <= 12 &&
+	       g_blit_end - g_base < 1 << 24 && g_sample_clock >= 0 && g_sample_clock < 3546895 && g_sum_clocks >= 0 &&
+	       g_sum_clocks < LINE_CC && g_cop_at >= 0 && g_cop_at < LINE_CC * 4;
+}
+
+bool am_state(am_io_t io, void* ctx, bool load) {
+	uint8_t flags[sizeof(FLAGS) / sizeof(*FLAGS)];
+	for (size_t i = 0; i < sizeof(flags); i++) flags[i] = *FLAGS[i];
+	bool ok = io(ctx, flags, sizeof(flags));
+	for (size_t i = 0; ok && i < sizeof(PARTS) / sizeof(*PARTS); i++) ok = io(ctx, PARTS[i].at, PARTS[i].size);
+	ok = ok && am_cpu_state(io, ctx, load) && io(ctx, am_chip, CHIP_BYTES) && io(ctx, am_slow, SLOW_BYTES);
+	if (!ok || !load) return ok;
+	for (size_t i = 0; i < sizeof(flags); i++) *FLAGS[i] = flags[i] & 1;
+	if (!state_is_usable()) return false;
+	set_overlay(g_overlay);
+	g_line = g_change_count = g_sample_count = 0;
+	g_track_number = -1;
+	g_lookup_old = g_planes_seen = g_any_sprite = true;  // the last ones must go
 	return true;
 }

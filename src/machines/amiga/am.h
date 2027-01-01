@@ -18,15 +18,19 @@ extern "C" {
 extern uint16_t *am_chip, *am_slow, *am_rom;
 extern uint32_t am_chip_size, am_slow_size;
 
+// Writes or reads n bytes of a state
+typedef bool (*am_io_t)(void* ctx, void* data, size_t n);
+
 // am_cpu.c. Times are in the CPU's cycles, two for each color clock.
 bool am_cpu_init(void);
 void am_cpu_free(void);
 void am_cpu_reset(void);
 int am_cpu_run(int cycles);  // returns what it took
 int am_cpu_elapsed(void);    // in this run
-int am_cpu_access(void);  // the same, up to the last access of the instruction
+int am_cpu_access(void);     // the same, up to the last access of the instruction
 void am_cpu_cut(void);       // ends the run after this instruction
 void am_cpu_irq(unsigned level);
+bool am_cpu_state(am_io_t io, void* ctx, bool load);
 
 // am_machine.c, for the CPU
 unsigned am_io_read(unsigned address, bool word);
@@ -44,7 +48,14 @@ void am_insert(const uint8_t* adf);  // AM_DISK_SIZE bytes, which stay the calle
 // Runs one picture. pixels: RGB565, AM_LINES lines of 2 * AM_WIDTH; NULL: don't draw.
 // Returns the width, AM_WIDTH or twice that.
 int am_frame(uint16_t* pixels);
+bool am_disk_reading(void);  // in the last picture
+bool am_disk_motor(void);
+bool am_input_read(void);    // the program looked at a button in the last picture
 int am_sound(int16_t* samples, int max);  // what the last picture had
+
+// Between two pictures. Before loading, am_insert() the disk that was there. If it
+// fails then, half of the state is in, and only am_reset() helps.
+bool am_state(am_io_t io, void* ctx, bool load);
 
 void am_key(unsigned code, bool down);  // the Amiga's key codes
 enum { AM_UP = 1, AM_DOWN = 2, AM_LEFT = 4, AM_RIGHT = 8, AM_FIRE = 16 };
