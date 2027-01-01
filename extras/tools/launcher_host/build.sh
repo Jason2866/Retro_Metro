@@ -80,6 +80,10 @@ rm -f "$BUILD"/zx/*.o
 mkdir -p "$BUILD/st"
 (cd "$BUILD/st" && for f in "$SRC/machines/st"/st_*.c; do cc -O2 -g -std=gnu11 -Wall -I"$SRC" -c "$f" || exit 1; done && c++ -O2 -g -std=c++17 -Wall -I"$SRC" -c "$SRC/machines/st/rm_st.cpp")
 
+# Amiga: the same Musashi, which am_cpu.c includes, and the machine around it.
+mkdir -p "$BUILD/amiga"
+(cd "$BUILD/amiga" && for f in "$SRC/machines/amiga"/am_*.c; do cc -O2 -g -std=gnu11 -Wall -I"$SRC" -c "$f" || exit 1; done && c++ -O2 -g -std=c++17 -Wall -I"$SRC" -c "$SRC/machines/amiga/rm_amiga.cpp")
+
 # Game Boy Advance: mGBA core plus Retro_Metro's SD-backed ROM cache. The JIT makes
 # RISC-V code, so gba_interpreter.c takes the place of it and of the block cache.
 GBA_CORE="$SRC/machines/gba/core"
@@ -123,7 +127,7 @@ c++ -O1 -g -std=c++17 -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-ini
     "$SRC/machines/gb/rm_gb.cpp" \
     "$SRC/machines/gba/rm_gba.cpp" \
     "$HERE/main.cpp" \
-    "$BUILD/miniz.o" "$BUILD"/nes/*.o "$BUILD"/gb/*.o "$BUILD"/sms/*.o "$BUILD"/pce/*.o "$BUILD"/md/*.o "$BUILD"/snes/*.o "$BUILD"/a2600/*.o "$BUILD"/zx/*.o "$BUILD"/st/*.o "$BUILD"/gba/*.o "$LIB" $SDL_LIBS \
+    "$BUILD/miniz.o" "$BUILD"/nes/*.o "$BUILD"/gb/*.o "$BUILD"/sms/*.o "$BUILD"/pce/*.o "$BUILD"/md/*.o "$BUILD"/snes/*.o "$BUILD"/a2600/*.o "$BUILD"/zx/*.o "$BUILD"/st/*.o "$BUILD"/amiga/*.o "$BUILD"/gba/*.o "$LIB" $SDL_LIBS \
     "$BUILD/libarcade.a" $SYS_LIBS -o "$OUT"
 
 echo "built: $OUT"

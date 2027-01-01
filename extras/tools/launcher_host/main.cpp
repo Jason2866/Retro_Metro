@@ -454,6 +454,7 @@ static uint32_t keyboard_buttons(const rm_keyboard_t *keys) {
   const char *playing = g_s.on && rm_game_runner_playing() ? rm_game_system() : "";
   const rm_keyboard_mode_t mode = !strcmp(playing, "zxspectrum") ? RM_KEYBOARD_SPECTRUM
                                   : !strcmp(playing, "atarist") ? RM_KEYBOARD_ATARI_ST
+                                  : !strcmp(playing, "amiga") ? RM_KEYBOARD_AMIGA
                                   : launcher_keyboard_open() ? RM_KEYBOARD_TEXT : RM_KEYBOARD_PAD;
   return rm_keyboard_update(keys, mode, rm_settings_get("input.keyboard"), launcher_type);
 }

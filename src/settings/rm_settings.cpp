@@ -84,7 +84,7 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"input.layout", RM_SET_CHOICE, 0, 0, 0, 0, LAYOUT, nullptr},
 	{"input.hotkey", RM_SET_CHOICE, 0, 0, 0, 0, HOTKEY, nullptr},
 	{"input.keyboard", RM_SET_CHOICE, 0, 0, 0, 0, KEYBOARD, nullptr},
-	{"input.mouse", RM_SET_CHOICE, 1, 0, 0, 0, MOUSE, nullptr},  // how fast it is, in the Atari ST
+	{"input.mouse", RM_SET_CHOICE, 1, 0, 0, 0, MOUSE, nullptr},  // how fast it is, in the Atari ST and the Amiga
 	// User interface
 	{"ui.theme", RM_SET_CHOICE, 0, 0, 0, 0, THEMES_BUILTIN, nullptr},
 	{"ui.screensaver", RM_SET_CHOICE, 2, 0, 0, 0, SAVER, nullptr},

@@ -6,6 +6,7 @@
 
 #include <string.h>
 
+#include "machines/amiga/rm_amiga.h"
 #include "machines/rm_machine.h"
 #include "machines/st/rm_st.h"
 #include "machines/zx/rm_zx.h"
@@ -100,6 +101,7 @@ uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, 
 		wait_release = true;
 		rm_zx_keyboard(0, NONE.usages);
 		rm_st_keyboard(0, NONE.usages);
+		rm_amiga_keyboard(0, NONE.usages);
 	}
 	if (wait_release) {
 		before = *keys;
@@ -113,8 +115,8 @@ uint32_t rm_keyboard_update(const rm_keyboard_t* keys, rm_keyboard_mode_t mode, 
 			if (u == HOME || u == F1) m = RM_BTN_MENU;
 		return m;
 	}
-	if (mode == RM_KEYBOARD_ATARI_ST) {
-		rm_st_keyboard(keys->modifiers, keys->usages);
+	if (mode == RM_KEYBOARD_ATARI_ST || mode == RM_KEYBOARD_AMIGA) {
+		(mode == RM_KEYBOARD_AMIGA ? rm_amiga_keyboard : rm_st_keyboard)(keys->modifiers, keys->usages);
 		for (uint8_t u : keys->usages)
 			if (u == HOME || u == 0x45) m = RM_BTN_MENU;  // F12
 		return m;

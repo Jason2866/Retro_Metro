@@ -128,6 +128,19 @@ const rm_control_t ST[] = {
 	{"escape", "Esc, digits (hold)", RM_BTN_SELECT, RM_BTN_SELECT},
 };
 
+// The joystick, or the mouse: src/machines/amiga/rm_amiga.cpp.
+const rm_control_t AMIGA[] = {
+	DPAD,
+	{"fire", "Fire / left click", RM_BTN_A, RM_BTN_A},
+	{"click", "Left / right click", RM_BTN_B, RM_BTN_B},
+	{"space", "Space", RM_BTN_X, RM_BTN_X},
+	{"return", "Return", RM_BTN_Y, RM_BTN_Y},
+	{"disk", "Next disk", RM_BTN_L, RM_BTN_L},
+	{"joystick", "Joystick / mouse", RM_BTN_R, RM_BTN_R},
+	{"f1", "F1", RM_BTN_START, RM_BTN_START},
+	{"escape", "Esc", RM_BTN_SELECT, RM_BTN_SELECT},
+};
+
 #define LAYOUT(id, name, t) {id, name, t, sizeof(t) / sizeof(t[0])}
 const rm_control_layout_t LAYOUTS[] = {
 	LAYOUT("nes", "NES", NES),
@@ -142,6 +155,7 @@ const rm_control_layout_t LAYOUTS[] = {
 	LAYOUT("arcade", "Arcade", ARCADE),
 	LAYOUT("zxspectrum", "ZX Spectrum", ZX),
 	LAYOUT("atarist", "Atari ST", ST),
+	LAYOUT("amiga", "Amiga", AMIGA),
 };
 const size_t LAYOUT_COUNT = sizeof(LAYOUTS) / sizeof(LAYOUTS[0]);
 const size_t MAX_CONTROLS = 16;

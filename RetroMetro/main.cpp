@@ -49,6 +49,7 @@
 #include "input/rm_controls.h"
 #include "launcher/launcher.h"
 #include "launcher/rm_fonts.h"
+#include "machines/amiga/rm_amiga.h"
 #include "machines/st/rm_st.h"
 #include "machines/rm_machine.h"
 #include "boards/esp32_p4_ev/cpu_400mhz.h"
@@ -276,12 +277,15 @@ static uint32_t pads_held() {
 	const char* playing = rm_game_runner_playing() ? rm_game_system() : "";
 	const rm_keyboard_mode_t mode = !strcmp(playing, "zxspectrum") ? RM_KEYBOARD_SPECTRUM
 	                                : !strcmp(playing, "atarist") ? RM_KEYBOARD_ATARI_ST
+	                                : !strcmp(playing, "amiga") ? RM_KEYBOARD_AMIGA
 	                                : launcher_keyboard_open() ? RM_KEYBOARD_TEXT
 	                                                           : RM_KEYBOARD_PAD;
 	hal_mouse_t mouse;
 	hal_mouse_take(&mouse);
 	if (mode == RM_KEYBOARD_ATARI_ST) rm_st_mouse(mouse.dx, mouse.dy, mouse.buttons);
-	else rm_st_mouse_forget();  // nothing else uses it
+	else rm_st_mouse_forget();
+	if (mode == RM_KEYBOARD_AMIGA) rm_amiga_mouse(mouse.dx, mouse.dy, mouse.buttons);
+	else rm_amiga_mouse_forget();
 	return m | rm_keyboard_update(&keys, mode, rm_settings_get("input.keyboard"), launcher_type);
 }
 

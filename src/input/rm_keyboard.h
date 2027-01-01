@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 // A USB keyboard, two ways: it stands in for a controller in the menus and
-// in games, and in a ZX Spectrum or Atari ST game it is that computer's keyboard.
+// in games, and in a ZX Spectrum, Atari ST or Amiga game it is that computer's keyboard.
 //
 // As a controller (RM_BTN_*):
 //   arrows      D-pad                 Q / W, Page Up / Down   L / R
@@ -16,7 +16,8 @@
 //
 // In an Atari ST game F12 and Home do, since games use F1, and F11 switches the
 // controller between mouse and joystick. The other keys go to
-// rm_st_keyboard() (src/machines/st/rm_st.h).
+// rm_st_keyboard() (src/machines/st/rm_st.h). The same in an Amiga game, with
+// rm_amiga_keyboard() (src/machines/amiga/rm_amiga.h).
 //
 // While the launcher asks for a text (a password, a program's name) it types.
 //
@@ -55,6 +56,7 @@ typedef enum {
 	RM_KEYBOARD_PAD,       // a controller
 	RM_KEYBOARD_SPECTRUM,  // a ZX Spectrum game's keyboard
 	RM_KEYBOARD_ATARI_ST,  // an Atari ST's
+	RM_KEYBOARD_AMIGA,     // an Amiga's
 	RM_KEYBOARD_TEXT,      // typing into the launcher's text field
 } rm_keyboard_mode_t;
 
