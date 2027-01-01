@@ -35,8 +35,18 @@ bool g_running, g_draw = true;
 bool g_mouse_mode;         // the controller is the mouse, not the joystick
 bool g_f11, g_print;       // held
 bool g_pinball;            // the controller is keys that pinball games use: CONTROLLER_SETTING
-int g_select;              // held in a pinball game: 1, and 2 once another button was pressed with it
-int g_escape;              // frames that Escape is still held
+// Select and Start together open the in-game menu, and one is always first: its key
+// would end the game in Pinball Dreams. So they press theirs when they are let go.
+struct Late {
+	int held = 0;    // 1, and 2 once another button was pressed with it: then it has no key
+	int frames = 0;  // that the key is still held
+	bool key(bool pressed, bool other) {
+		if (pressed) held = other ? 2 : std::max(held, 1);
+		else if (held == 1) frames = 6;
+		if (!pressed) held = 0;
+		return frames && frames--;
+	}
+} g_select, g_start;
 std::string g_choice_file;  // there if the player has chosen pinball keys for this game
 uint32_t g_buttons, g_before;
 int g_speed;
@@ -358,7 +368,7 @@ void configure(const char*) {
 	static const int SPEEDS[] = {1, 2, 4};
 	g_usb_speed = SPEEDS[std::clamp(rm_settings_get("input.mouse"), 0, 2)];
 	if (!g_running) return;  // the setting is still the last game's
-	g_select = g_escape = 0;  // Select opened the menu that was just closed: not Escape
+	g_select = g_start = {};  // they opened the menu that was just closed
 	const bool pinball = rm_settings_get(CONTROLLER_SETTING) != 0;
 	if (pinball == g_pinball) return;
 	g_pinball = pinball;
@@ -403,7 +413,8 @@ bool start_file(const char* path, uint32_t rate, const char* save_path, char* er
 	g_format.w = AM_WIDTH;
 	g_buttons = g_before = 0;
 	g_mouse_mode = g_f11 = g_print = false;
-	g_speed = g_notice = g_changing = g_usb_x = g_usb_y = g_select = g_escape = 0;
+	g_speed = g_notice = g_changing = g_usb_x = g_usb_y = 0;
+	g_select = g_start = {};
 	memset(g_keys, 0, sizeof(g_keys));
 	g_draw = true;
 	return true;
@@ -496,15 +507,8 @@ uint32_t pinball_keys(uint8_t* want, uint32_t b) {
 	const uint32_t mouse = g_mouse_mode ? RM_BTN_UP | RM_BTN_DOWN | RM_BTN_LEFT | RM_BTN_RIGHT | RM_BTN_A | RM_BTN_B : 0;
 	for (const auto& k : PINBALL)
 		if (b & k.button && (select || !(mouse & k.button))) hold(want, select ? k.with_select : k.alone);
-	if (select) {
-		if (!g_select) g_select = 1;
-		if (b & ~(uint32_t)RM_BTN_SELECT) g_select = 2;
-		return b & (RM_BTN_L | RM_BTN_R);
-	}
-	if (g_select == 1) g_escape = 6;  // alone, it is Escape when it is let go
-	g_select = 0;
-	if (g_escape) g_escape--, hold(want, 0x45);
-	return b & (mouse | RM_BTN_B | RM_BTN_X | RM_BTN_Y | RM_BTN_START);
+	if (select) return b & (RM_BTN_L | RM_BTN_R);
+	return b & (mouse | RM_BTN_B | RM_BTN_X | RM_BTN_Y);
 }
 
 void controls() {
@@ -570,8 +574,9 @@ void controls() {
 
 	if (b & RM_BTN_X) hold(want, 0x40);       // space
 	if (b & RM_BTN_Y) hold(want, 0x44);       // Return
-	if (b & RM_BTN_START) hold(want, 0x50);   // F1
-	if (b & RM_BTN_SELECT) hold(want, 0x45);  // Esc
+	const uint32_t with_select = g_pinball ? ~(uint32_t)RM_BTN_SELECT : RM_BTN_START;
+	if (g_start.key(g_buttons & RM_BTN_START, g_buttons & RM_BTN_SELECT)) hold(want, 0x50);  // F1
+	if (g_select.key(g_buttons & RM_BTN_SELECT, g_buttons & with_select)) hold(want, 0x45);  // Esc
 	press_keys(want);
 
 	bool held = joystick || dx || dy || left || right || usb;

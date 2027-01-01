@@ -56,6 +56,7 @@ The controller starts as the joystick. **R1** makes it the mouse, and back. **JO
 
 - **Many games wait for a mouse click** before they start, since joystick and mouse are in ports of their own. That is why B does both.
 - Most games have a single fire button, and **up** is often jump.
+- Start and Select press their key when you let them go, and not if you pressed both: that opens the in-game menu.
 - The buttons can be changed in the in-game menu (**Select + Start**, or the controller's Home button) under **Buttons**.
 
 **Pinball games** such as Pinball Dreams listen only to the keyboard. Set **Controller** to **Pinball keys** in the in-game menu, and the controller presses these keys instead of being the joystick. The choice is kept for this game only.
@@ -70,7 +71,9 @@ The controller starts as the joystick. **R1** makes it the mouse, and back. **JO
 | Select held + L1 | none: next disk | |
 | Select held + R1 | none: change to the mouse, and back | for menus before the game |
 
-B, X, Y and Start stay as they are as the joystick. Select alone is Escape when you let it go.
+B, X, Y and Start stay as they are as the joystick.
+
+**If the flippers don't move**, no game is running: the table scrolls by itself and the display shows the high scores. Press **Start** (F1) for a game with one player.
 
 **A USB keyboard** is the Amiga's keyboard. Each key is the one in the same place on an Amiga, so a German keyboard types as an American one: Z and Y are swapped, for example. The Windows or Command keys are the Amiga keys, and Insert is Help. **F11** does the same as R1, **Print Screen** does the same as L1, and **F12** or **Home** opens the in-game menu. If the function keys do nothing, hold **Fn** as well.
 
