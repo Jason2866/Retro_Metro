@@ -65,6 +65,7 @@ SYSTEMS = {
     "pcengine": ["pcengine", "tg16"],  # --region us tries genesis/tg16 first
     "atari2600": ["atari2600"],
     "atarist": ["atarist"],
+    "amiga": ["amiga", "amiga500"],
     "atarilynx": ["atarilynx"],
     "coleco": ["colecovision", "coleco"],
     "doom": ["doom", "prboom"],
