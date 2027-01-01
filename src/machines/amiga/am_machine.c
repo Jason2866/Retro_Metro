@@ -880,6 +880,15 @@ static int g_pixels_from, g_pixels_to;  // low resolution: beside them, g_pixels
 // Pixels go to the picture, in slow memory, in pairs
 typedef uint32_t __attribute__((may_alias)) pair_t;
 
+// High resolution, where 16 colors are the most: two pixels at once
+static pair_t g_pairs[256];
+static bool g_pairs_old;
+
+static void build_pairs(void) {
+	for (unsigned i = 0; i < 256; i++) g_pairs[i] = g_lookup[i & 15] | (uint32_t)g_lookup[i >> 4] << 16;
+	g_pairs_old = false;
+}
+
 // The background only
 static void draw_border(int from, int to) {
 	if (from >= to) return;
@@ -896,7 +905,7 @@ static void draw(int from, int to) {  // low resolution pixels
 	if (from < FIRST_X) from = FIRST_X;
 	if (to > FIRST_X + AM_WIDTH) to = FIRST_X + AM_WIDTH;
 	if (from >= to || !g_to) return;
-	if (g_lookup_old) build_lookup();
+	if (g_lookup_old) build_lookup(), g_pairs_old = true;
 	const int all_from = from, all_to = to;
 	if (g_planes_seen) {
 		const int a = from > g_pixels_from ? from : g_pixels_from < to ? g_pixels_from : to;
@@ -926,7 +935,10 @@ static void draw(int from, int to) {  // low resolution pixels
 		const uint8_t* p = g_pixels + (fine ? from * 2 : from);
 		const int n = to - from;
 		if (ham) for (int i = 0; i < n; i++) out[i] = hold(p[i]) * 0x10001u;
-		else if (fine) for (int i = 0; i < n; i++) out[i] = c[p[i * 2]] | (uint32_t)c[p[i * 2 + 1]] << 16;
+		else if (fine && n >= 64) {
+			if (g_pairs_old) build_pairs();
+			for (int i = 0; i < n; i++) out[i] = g_pairs[p[i * 2] | p[i * 2 + 1] << 4];
+		} else if (fine) for (int i = 0; i < n; i++) out[i] = c[p[i * 2]] | (uint32_t)c[p[i * 2 + 1]] << 16;
 		else for (int i = 0; i < n; i++) out[i] = c[p[i]] * 0x10001u;
 	}
 	draw_border(to, all_to);
@@ -1081,6 +1093,42 @@ static inline __attribute__((always_inline)) void spread_planes(int first, int p
 	if (carry) *out |= carry;
 }
 
+// All planes at once, if they scroll alike
+static inline __attribute__((always_inline)) void spread_all(int planes, int x, int words) {
+	uint32_t at[6];
+	for (int p = 0; p < planes; p++) at[p] = g_d.plane[p];
+	const unsigned shift = (unsigned)(x & 3) * 8;
+	uint32_t* out = g_pixel_words + (x >> 2);
+	uint32_t carry = 0;
+	for (uint32_t w = 0; w < (uint32_t)words * 2; w += 2) {
+		unsigned v[6], any = 0;
+		for (int p = 0; p < planes; p++) any |= v[p] = chip(at[p] + w);
+		if (!any) {
+			if (carry) *out = carry;
+			carry = 0;
+			out += 4;
+			continue;
+		}
+		for (int half = 8; half >= 0; half -= 8) {
+			uint32_t f[2] = {0, 0};
+			for (int p = 0; p < planes; p++) {
+				const uint32_t* const from = g_spread[v[p] >> half & 0xff];
+				f[0] |= from[0] << p;
+				f[1] |= from[1] << p;
+			}
+			for (int k = 0; k < 2; k++) {
+				if (shift) {
+					*out++ = f[k] << shift | carry;
+					carry = f[k] >> (32 - shift);
+				} else {
+					*out++ = f[k];
+				}
+			}
+		}
+	}
+	if (carry) *out = carry;
+}
+
 // The modulo is added with the last word of a line, with the value that it has then: Menace sets it
 // for its status bar while the bar's first line is being fetched
 static int g_modulo_planes, g_modulo_at;  // how many planes still get it, and when
@@ -1104,7 +1152,19 @@ static void fetch_planes(void) {
 	const int base = fine ? (begin * 2 + 9) * 2 : begin * 2 + 17;
 	const int limit = fine ? SPACE * 2 : SPACE;
 	int count = words;  // what there is room for
-	for (int p = 0; p < 2; p++) {
+	const bool alike = planes > 1 && !((g_d.con1 ^ g_d.con1 >> 4) & (fine ? 7 : 15));
+	if (alike && (g_to || COLLISIONS_WANTED)) {
+		const int scroll = g_d.con1 & 15, x = base + (fine ? (scroll & 7) * 2 : scroll);
+		while (count > 0 && x + (count - 1) * 16 + 20 >= limit) count--;
+		switch (planes) {
+			case 2: spread_all(2, x, count); break;
+			case 3: spread_all(3, x, count); break;
+			case 4: spread_all(4, x, count); break;
+			case 5: spread_all(5, x, count); break;
+			default: spread_all(6, x, count); break;
+		}
+	}
+	for (int p = alike ? 2 : 0; p < 2; p++) {
 		const int scroll = (p ? g_d.con1 >> 4 : g_d.con1) & 15, n = (planes + 1 - p) / 2;
 		const int x = base + (fine ? (scroll & 7) * 2 : scroll);
 		while (count > 0 && x + (count - 1) * 16 + 20 >= limit) count--;
@@ -1136,6 +1196,7 @@ static void apply(const change_t* c) {
 		const unsigned n = (r - COLOR00) >> 1;
 		g_d.color[n] = v & 0xfff;
 		g_d.color565[n] = rgb(v);
+		g_pairs_old = true;
 		if (g_lookup_old) return;
 		if (g_d.con0 & 0x400) {
 			for (unsigned i = 0; n < 16 && i < 64; i++)

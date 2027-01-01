@@ -180,23 +180,33 @@ static inline bool is_status(unsigned a) {
 	return a == 0xbfe001 || a == 0xdff002 || a == 0xdff016;
 }
 
+// The line that the beam is in, without the place in it. An instruction that goes
+// beyond the end of a line already sees the next one: one more round is left for it.
+static inline bool is_beam(unsigned a, unsigned size) {
+	return (a == 0xdff004 && size < 2) || (size == 0 && (a == 0xdff005 || a == 0xdff006));
+}
+static bool g_beam_loop;
+
 static int waiting_loop(const unsigned start) {
 	unsigned pc = start;
+	g_beam_loop = false;
 	bool zero = false;
 	int cycles = 0;
 	for (int i = 0; i < 6; i++) {
 		if (!in_ram(pc) || !in_ram(pc + 10)) return 0;
 		const unsigned op = m68k_read_memory_16(pc);
 		pc += 2;
-		if ((op & 0xfe00) == 0x6600) {  // BNE, BEQ
-			const int by = (int8_t)op;
-			if (by == 0 || by == -1) return 0;
-			if (zero == (op >> 8 & 1)) {
+		if ((op & 0xfe00) == 0x6600 || (op & 0xff00) == 0x6000) {  // BNE, BEQ, BRA
+			const bool far = !(op & 0xff);
+			const int by = far ? (int16_t)m68k_read_memory_16(pc) : (int8_t)op;
+			if (by & 1) return 0;
+			if ((op >> 8) == 0x60 || zero == (op >> 8 & 1)) {
 				cycles += 12;
 				pc += (unsigned)by;
 				if (pc == start) return cycles;
 			} else {
-				cycles += 8;
+				cycles += far ? 12 : 8;
+				if (far) pc += 2;
 			}
 			continue;
 		}
@@ -207,14 +217,17 @@ static int waiting_loop(const unsigned start) {
 			if (op == 0x0839) a = a << 16 | m68k_read_memory_16(pc), pc += 2;
 			else a = REG_A[op & 7] + (unsigned)(int16_t)a;
 			a &= 0xffffff;
-			if (!in_ram(a) && !is_status(a)) return 0;
+			if (is_beam(a, 0)) g_beam_loop = true;
+			else if (!in_ram(a) && !is_status(a)) return 0;
 			zero = !(m68k_read_memory_8(a) >> bit & 1);
 			cycles += (m68ki_cycles[0][op] + 3) & ~3;
 			continue;
 		}
 		const unsigned size = op >> 6 & 3;  // TST and CMPI with an address
-		const bool compare = (op & 0xff3e) == 0x0c38;
-		if (size == 3 || (!compare && (op & 0xff3e) != 0x4a38)) return 0;
+		const bool relative = (op & 0x38) == 0x28;  // to an address register
+		const unsigned kind = op & (relative ? 0xff38 : 0xff3e);
+		const bool compare = kind == 0x0c38 || kind == 0x0c28;
+		if (size == 3 || (!compare && kind != 0x4a38 && kind != 0x4a28)) return 0;
 		unsigned want = 0;
 		if (compare) {
 			if (size == 2) return 0;
@@ -223,9 +236,11 @@ static int waiting_loop(const unsigned start) {
 		}
 		unsigned a = m68k_read_memory_16(pc);
 		pc += 2;
-		if (op & 1) a = (a << 16 | m68k_read_memory_16(pc)) & 0xffffff, pc += 2;
+		if (relative) a = (REG_A[op & 7] + (unsigned)(int16_t)a) & 0xffffff;
+		else if (op & 1) a = (a << 16 | m68k_read_memory_16(pc)) & 0xffffff, pc += 2;
 		else a = (unsigned)(int16_t)a & 0xffffff;
-		if (!in_ram(a) || (size && (a & 1)) || (size == 2 && !in_ram(a + 2))) return 0;
+		if (is_beam(a, size)) g_beam_loop = true;
+		else if (!in_ram(a) || (size && (a & 1)) || (size == 2 && !in_ram(a + 2))) return 0;
 		zero = (size == 0   ? m68k_read_memory_8(a)
 		        : size == 1 ? m68k_read_memory_16(a)
 		                    : m68k_read_memory_32(a)) == want;
@@ -239,7 +254,7 @@ static void after_tst(void) {
 	const int left = GET_CYCLES();
 	if (!in_ram(next) || (m68k_read_memory_16(next) & 0xfe00) != 0x6600 || (left & 3) || left < 64 || FLAG_T1) return;
 	const int round = waiting_loop(start);
-	if (round) SET_CYCLES(left - (left - 1) / round * round);
+	if (round) SET_CYCLES(left - ((left - 1) / round - (g_beam_loop && left > round)) * round);
 }
 
 #define WAITING(name) \
@@ -253,6 +268,11 @@ WAITING(m68k_op_tst_16_aw)
 WAITING(m68k_op_tst_16_al)
 WAITING(m68k_op_tst_32_aw)
 WAITING(m68k_op_tst_32_al)
+WAITING(m68k_op_tst_8_di)
+WAITING(m68k_op_tst_16_di)
+WAITING(m68k_op_tst_32_di)
+WAITING(m68k_op_cmpi_8_al)
+WAITING(m68k_op_cmpi_8_di)
 WAITING(m68k_op_btst_8_s_al)
 WAITING(m68k_op_btst_8_s_di)
 
@@ -308,6 +328,11 @@ static void (*handler_of(const opcode_t* o))(void) {
 		case 0x4a79: return m68k_op_tst_16_al_waiting;
 		case 0x4ab8: return m68k_op_tst_32_aw_waiting;
 		case 0x4ab9: return m68k_op_tst_32_al_waiting;
+		case 0x4a28: return m68k_op_tst_8_di_waiting;
+		case 0x4a68: return m68k_op_tst_16_di_waiting;
+		case 0x4aa8: return m68k_op_tst_32_di_waiting;
+		case 0x0c39: return m68k_op_cmpi_8_al_waiting;
+		case 0x0c28: return m68k_op_cmpi_8_di_waiting;
 		case 0x0839: return m68k_op_btst_8_s_al_waiting;
 		case 0x0828: return m68k_op_btst_8_s_di_waiting;
 		case 0x51c8: return m68k_op_dbf_16_counting;
