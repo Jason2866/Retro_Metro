@@ -31,7 +31,8 @@ enum {
 	BLTCPTH = 0x048, BLTBPTH = 0x04c, BLTAPTH = 0x050, BLTDPTH = 0x054, BLTSIZE = 0x058, BLTCMOD = 0x060,
 	BLTBMOD = 0x062, BLTAMOD = 0x064, BLTDMOD = 0x066, BLTCDAT = 0x070, BLTBDAT = 0x072, BLTADAT = 0x074, DSKSYNC = 0x07e,
 	COP1LCH = 0x080, COP2LCH = 0x084, COPJMP1 = 0x088, COPJMP2 = 0x08a, DIWSTRT = 0x08e, DIWSTOP = 0x090, DDFSTRT = 0x092,
-	DDFSTOP = 0x094, DMACON = 0x096, INTENA = 0x09a, INTREQ = 0x09c, ADKCON = 0x09e, AUD0 = 0x0a0, BPL1PTH = 0x0e0,
+	DDFSTOP = 0x094, DMACON = 0x096, CLXCON = 0x098, INTENA = 0x09a, INTREQ = 0x09c, ADKCON = 0x09e, AUD0 = 0x0a0,
+	BPL1PTH = 0x0e0,
 	BPLCON0 = 0x100, BPLCON1 = 0x102, BPLCON2 = 0x104, BPL1MOD = 0x108, BPL2MOD = 0x10a, SPR0PTH = 0x120, SPR0POS = 0x140,
 	COLOR00 = 0x180,
 };
@@ -765,7 +766,9 @@ static uint32_t g_pixel_words[(SPACE * 2 + 64) / 4];  // one byte for each, in t
 static uint8_t g_sprite_pixels[SPACE + 32];  // 0, or the color, 16 to 31, and 0x80 in a pair that is behind
 static bool g_any_sprite;
 static int g_sprites_from, g_sprites_to;  // where
+static uint8_t g_sprites_at[SPACE + 32];  // for collisions: a bit for each pair that has a pixel there
 static bool g_planes_seen;  // g_pixels isn't empty
+static int g_planes_from;  // where the first word is, in low resolution pixels
 static bool g_wide, g_wide_seen;
 static uint16_t* g_to;
 static uint16_t g_held;  // hold and modify
@@ -886,11 +889,15 @@ static void draw(int from, int to) {  // low resolution pixels
 }
 
 static void sprite_lines(void) {  // their DMA
+	if (g_line < 25) {  // none in the blank: who is still on must not go through the next picture's list
+		for (int i = 0; i < 8; i++) g_sprite[i].on = false;
+		return;
+	}
 	for (int i = 0; i < 8; i++) {
 		sprite_t* s = &g_sprite[i];
 		const int first = s->pos >> 8 | (s->ctl & 4) << 6, last = s->ctl >> 8 | (s->ctl & 2) << 7;
 		const bool on = (g_d.dmacon & (DMA_SPR | DMA_ALL)) == (DMA_SPR | DMA_ALL);
-		if (g_line == 25 || (g_line > 25 && g_line == last)) {
+		if (g_line == 25 || g_line == last) {
 			s->on = false;
 			if (!on) continue;
 			s->pos = chip(s->at);
@@ -908,6 +915,46 @@ static void sprite_lines(void) {  // their DMA
 	}
 }
 
+// Collisions. Few programs ask for them, so they are only looked for while one does: for some
+// seconds after each time. The two registers can't be written, which leaves their places free.
+#define COLLISIONS REG(0x00e)  // since the last time it was read
+#define COLLISIONS_WANTED REG(0x00c)  // for so many pictures more
+
+static void collide(void) {  // at the end of a line, with what was fetched and placed for it
+	const int first = g_d.start >> 8, last = g_d.stop >> 8 | (~g_d.stop >> 7 & 0x100);
+	if (g_line < first || g_line >= last) return;
+	const int left = g_d.start & 0xff, right = (g_d.stop & 0xff) | 0x100;
+	const bool fine = g_d.con0 & 0x8000, dual = g_d.con0 & 0x400;
+	// Until the first word of a line arrives, there are no playfields, not even empty ones
+	const int planes_from = g_planes_seen ? g_planes_from : SPACE;
+	const unsigned planes = REG(CLXCON) >> 6 & 63, value = REG(CLXCON) & planes;
+	uint8_t match[64];  // 1: playfield 1, 2: playfield 2
+	for (unsigned i = 0; i < 64; i++) {
+		match[i] = (uint8_t)(((i ^ value) & planes & 0x15 ? 0 : 1) | ((i ^ value) & planes & 0x2a ? 0 : 2));
+	}
+	unsigned found = COLLISIONS;
+	if (g_any_sprite) {
+		const int from = g_sprites_from > left ? g_sprites_from : left, to = g_sprites_to < right ? g_sprites_to : right;
+		for (int x = from; x < to; x++) {
+			const unsigned pairs = g_sprites_at[x];
+			if (!pairs) continue;
+			if (pairs & 1) found |= (pairs >> 1 & 7) << 9;
+			if (pairs & 2) found |= (pairs >> 2 & 3) << 12;
+			if ((pairs & 12) == 12) found |= 1 << 14;
+			if (x < planes_from) continue;
+			for (int k = 0; k <= fine; k++) {
+				unsigned m = match[g_pixels[fine ? x * 2 + k : x] & 63];
+				// Without two playfields, the hardware finds the first one only where the second one matches too
+				if (m == 1 && !dual) m = 0;
+				if (m & 1) found |= pairs << 1;
+				if (m & 2) found |= pairs << 5;
+			}
+		}
+	}
+	for (int x = (planes_from > left ? planes_from : left) << fine; !(found & 1) && x < right << fine; x++) found |= match[g_pixels[x] & 63] == 3;
+	COLLISIONS = (uint16_t)found;
+}
+
 static void place_sprites(int from, int to) {  // those that begin there
 	for (int i = 7; i >= 0; i--) {
 		const sprite_t* s = &g_sprite[i];
@@ -917,6 +964,9 @@ static void place_sprites(int from, int to) {  // those that begin there
 		const bool attached = g_sprite[i | 1].ctl & 0x80;
 		const sprite_t* const other = &g_sprite[i ^ 1];
 		const bool same = attached && other->armed && other->pos == s->pos && !((other->ctl ^ s->ctl) & 1);
+		if (COLLISIONS_WANTED && (!(i & 1) || (REG(CLXCON) >> (12 + (i >> 1)) & 1))) {
+			for (int k = 0; k < 16; k++) g_sprites_at[x + k] |= (uint8_t)(((s->a | s->b) >> (15 - k) & 1) << (i >> 1));
+		}
 		if (same && (i & 1)) continue;  // drawn with the other one
 		if (!(s->a | s->b) && !(same && (other->a | other->b))) continue;
 		if (!g_any_sprite || x < g_sprites_from) g_sprites_from = x;
@@ -970,6 +1020,15 @@ static inline __attribute__((always_inline)) void spread_planes(int first, int p
 	if (carry) *out |= carry;
 }
 
+// The modulo is added with the last word of a line, with the value that it has then: Menace sets it
+// for its status bar while the bar's first line is being fetched
+static int g_modulo_planes, g_modulo_at;  // how many planes still get it, and when
+
+static void add_modulo(void) {
+	for (int p = 0; p < g_modulo_planes; p++) g_d.plane[p] += (uint32_t)g_d.modulo[p & 1];
+	g_modulo_planes = 0;
+}
+
 static void fetch_planes(void) {
 	const int first = g_d.start >> 8, last = g_d.stop >> 8 | (~g_d.stop >> 7 & 0x100);
 	if (g_line < first || g_line >= last || (g_d.dmacon & (DMA_BPL | DMA_ALL)) != (DMA_BPL | DMA_ALL)) return;
@@ -988,7 +1047,7 @@ static void fetch_planes(void) {
 		const int scroll = (p ? g_d.con1 >> 4 : g_d.con1) & 15, n = (planes + 1 - p) / 2;
 		const int x = base + (fine ? (scroll & 7) * 2 : scroll);
 		while (count > 0 && x + (count - 1) * 16 + 20 >= limit) count--;
-		switch (g_to ? n : 0) {
+		switch (g_to || COLLISIONS_WANTED ? n : 0) {
 			case 1: spread_planes(p, 1, x, count); break;
 			case 2: spread_planes(p, 2, x, count); break;
 			case 3: spread_planes(p, 3, x, count); break;
@@ -996,9 +1055,12 @@ static void fetch_planes(void) {
 		}
 		count = words;
 	}
-	for (int p = 0; p < planes; p++) g_d.plane[p] += (uint32_t)(words * 2 + g_d.modulo[p & 1]);
-	if (!g_to) return;
+	for (int p = 0; p < planes; p++) g_d.plane[p] += (uint32_t)(words * 2);
+	g_modulo_planes = planes;
+	g_modulo_at = begin + (fine ? words / 2 - 1 : words - 1) * 8 + 4;
+	if (!g_to && !COLLISIONS_WANTED) return;
 	g_planes_seen = true;
+	g_planes_from = base >> fine;
 	// Only the window is seen
 	const int left = (g_d.start & 0xff) << fine, right = ((g_d.stop & 0xff) | 0x100) << fine;
 	g_pixels_from = left >> fine;
@@ -1068,9 +1130,14 @@ static void note(unsigned r, unsigned v, int at) {
 static void draw_line(uint16_t* to) {
 	enum { SPRITES_AT = 0x18 };
 	g_to = to;  // NULL: only what the next line needs
-	if (to) {
+	// Collisions are the same whether the picture is shown or not
+	const bool look = COLLISIONS_WANTED, fill = to || look;
+	if (fill) {
 		if (g_planes_seen) memset(g_pixel_words, 0, sizeof(g_pixel_words));
-		if (g_any_sprite) memset(g_sprite_pixels, 0, sizeof(g_sprite_pixels));
+		if (g_any_sprite) {
+			memset(g_sprite_pixels, 0, sizeof(g_sprite_pixels));
+			memset(g_sprites_at, 0, sizeof(g_sprites_at));
+		}
 		g_planes_seen = g_any_sprite = false;
 	}
 	g_held = g_d.color[0];
@@ -1091,7 +1158,7 @@ static void draw_line(uint16_t* to) {
 		// What only the next line's DMA looks at needn't divide the line
 		const bool same = c && c->reg >= COLOR00 && g_d.color[(c->reg - COLOR00) >> 1 & 31] == (c->value & 0xfff);
 		const bool seen = !c || (c->reg >= SPR0POS && !same) || c->reg == BPLCON0 || c->reg == BPLCON2;
-		if (seen && sprites && to) {
+		if (seen && sprites && fill) {
 			// Shadow of the Beast changes the sky's color at both edges of its window
 			const int x = c ? at * 2 + 4 : SPACE;
 			if (x > drawn) {
@@ -1100,8 +1167,11 @@ static void draw_line(uint16_t* to) {
 				drawn = x;
 			}
 		}
+		if (g_modulo_planes && at >= g_modulo_at) add_modulo();
 		if (c && !same) apply(c);
 	}
+	add_modulo();
+	if (look) collide();
 	g_change_count = 0;
 }
 
@@ -1121,7 +1191,9 @@ static void jump(unsigned list, int at) {
 }
 
 static void reg_write(unsigned r, unsigned v, int at) {
+	if (r < 0x020) return;  // these can only be read
 	switch (r) {
+		case CLXCON: COLLISIONS_WANTED = 250; break;
 		case DSKLEN: start_disk(v); break;
 		case 0x036:  // JOYTEST sets the mouse's counters
 			g_mouse_y = (uint8_t)((g_mouse_y & 3) | (v >> 8 & 0xfc));
@@ -1183,7 +1255,12 @@ static unsigned reg_read(unsigned r) {
 		case 0x006: return (unsigned)(line & 0xff) << 8 | (unsigned)clock;
 		case 0x00a: g_input_read = true; return (unsigned)g_mouse_y << 8 | g_mouse_x;
 		case 0x00c: g_input_read = true; return joystick_counters();
-		case 0x00e: return 0x8000;  // collisions aren't there yet
+		case 0x00e: {
+			const unsigned found = COLLISIONS;
+			COLLISIONS = 0;
+			COLLISIONS_WANTED = 250;
+			return 0x8000 | found;
+		}
 		case 0x010: return g_adkcon;
 		case 0x016: g_input_read = true; return 0xfbffu | (g_right ? 0 : 0x400u);
 		case 0x018: return 0x3000;  // nothing waits at the serial port
@@ -1361,6 +1438,7 @@ int am_frame(uint16_t* pixels) {
 		cia_tod(1);
 	}
 	g_line = 0;
+	if (COLLISIONS_WANTED) COLLISIONS_WANTED--;
 	// The disk's index, 5 times a second
 	if (g_motor && g_selected && ++g_turn >= 10) {
 		g_turn = 0;
