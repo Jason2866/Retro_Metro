@@ -43,7 +43,12 @@ enum { AM_LINES = 284, AM_WIDTH = 360, AM_RATE = 32000, AM_DISK_SIZE = 901120 };
 bool am_init(const uint8_t* kickstart, size_t size);  // 256 KB
 void am_free(void);
 void am_reset(void);
-void am_insert(const uint8_t* adf);  // AM_DISK_SIZE bytes, which stay the caller's; NULL: no disk
+void am_insert(uint8_t* adf);  // AM_DISK_SIZE bytes, which stay the caller's; NULL: no disk
+
+// What the program writes goes into the image. The caller has this function, which is
+// called before a track of the disk that is in changes. False: it stays as it is.
+bool am_disk_write(int track);
+enum { AM_TRACKS = 160, AM_TRACK_WORDS = 6334, AM_TRACK_SIZE = AM_DISK_SIZE / AM_TRACKS };
 
 // Runs one picture. pixels: RGB565, AM_LINES lines of 2 * AM_WIDTH; NULL: don't draw.
 // Returns the width, AM_WIDTH or twice that.
@@ -56,6 +61,8 @@ int am_sound(int16_t* samples, int max);  // what the last picture had
 // Between two pictures. Before loading, am_insert() the disk that was there. If it
 // fails then, half of the state is in, and only am_reset() helps.
 bool am_state(am_io_t io, void* ctx, bool load);
+// The same for a write that is going on; the states of the first version don't have it
+bool am_state_writing(am_io_t io, void* ctx, bool load);
 
 void am_key(unsigned code, bool down);  // the Amiga's key codes
 enum { AM_UP = 1, AM_DOWN = 2, AM_LEFT = 4, AM_RIGHT = 8, AM_FIRE = 16 };

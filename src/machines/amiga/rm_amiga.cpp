@@ -5,6 +5,7 @@
 #include "machines/amiga/rm_amiga.h"
 
 #include <dirent.h>
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +35,15 @@ bool g_mouse_mode;         // the controller is the mouse, not the joystick
 bool g_f11, g_print;       // held
 uint32_t g_buttons, g_before;
 int g_speed;
-std::vector<rm_rom_t> g_disks;
+struct Disk {
+	rm_rom_t file;
+	uint8_t* original;             // as it is on the card; NULL: nothing was written to it
+	uint8_t written[AM_TRACKS / 8];  // a bit for each track
+};
+std::vector<Disk> g_disks;
+std::string g_disks_file;  // for what is written to them; empty: it isn't kept
+bool g_unsaved;            // something was written since
+int g_disk_rest;           // frames since the drive last read or wrote
 size_t g_in;    // the one in the drive
 int g_changing;  // frames until it is there: some programs must see the drive empty first
 uint16_t* g_frame;
@@ -80,7 +89,7 @@ const char* add_disk(rm_rom_t* f) {
 		rm_rom_free(f);
 		return "Not an Amiga disk of 880 KB";
 	}
-	g_disks.push_back(*f);
+	g_disks.push_back({*f, nullptr, {}});
 	return nullptr;
 }
 
@@ -145,11 +154,142 @@ bool load_kickstart(const std::string& bios, rm_rom_t* rom) {
 	return rom->data;
 }
 
+// ---- What is written to the disks --------------------------------------------------------
+//
+// The images on the card stay as they are. The tracks that the Amiga has changed
+// are kept in the game's .sav file and put in again at the next start:
+//   "RMAMDSK1", the file's size, and for each disk its original's CRC-32, the
+//   number of tracks, and for each track its number and its bytes. All numbers
+//   have 32 bits. A state has the same in it.
+
+const char DISKS_MAGIC[8] = {'R', 'M', 'A', 'M', 'D', 'S', 'K', '1'};
+
+bool is_written(const Disk& d, int track) {
+	return d.written[track / 8] >> track % 8 & 1;
+}
+
+bool about_to_write(Disk* d, int track) {
+	if (!d->original) {
+		d->original = (uint8_t*)malloc(AM_DISK_SIZE);
+		if (!d->original) return false;
+		memcpy(d->original, d->file.data, AM_DISK_SIZE);
+	}
+	d->written[track / 8] |= 1 << track % 8;
+	return true;
+}
+
+struct disk_head_t {
+	uint32_t crc, tracks;
+};
+
+uint32_t disks_size() {
+	size_t size = 0;
+	for (const Disk& d : g_disks) {
+		size += sizeof(disk_head_t);
+		for (int t = 0; t < AM_TRACKS; t++) size += is_written(d, t) ? 4 + AM_TRACK_SIZE : 0;
+	}
+	return (uint32_t)size;
+}
+
+bool put_disks(StateFile* f) {
+	bool ok = true;
+	for (const Disk& d : g_disks) {
+		disk_head_t head = {d.file.crc32, 0};
+		for (int t = 0; t < AM_TRACKS; t++) head.tracks += is_written(d, t);
+		ok = ok && f->put(&head, sizeof(head));
+		for (uint32_t t = 0; t < AM_TRACKS; t++)
+			if (is_written(d, t)) ok = ok && f->put(&t, 4) && f->put(d.file.data + t * AM_TRACK_SIZE, AM_TRACK_SIZE);
+	}
+	return ok;
+}
+
+// Up to the place end in the file. Only looks whether all of it is there and fits,
+// or takes the tracks over: nothing may change before the first is done.
+bool get_disks(StateFile* f, size_t end, bool take) {
+	for (size_t i = 0; f->tell() < end; i++) {
+		disk_head_t head;
+		if (f->get(&head, sizeof(head)) != sizeof(head) || head.tracks > AM_TRACKS) return false;
+		Disk* const d = i < g_disks.size() && g_disks[i].file.crc32 == head.crc ? &g_disks[i] : nullptr;
+		if (!d && head.tracks && take) printf("amiga: disk %u has changed on the card, what was written to it isn't used\n", (unsigned)i + 1);
+		for (; head.tracks; head.tracks--) {
+			uint32_t t;
+			if (f->get(&t, 4) != 4 || t >= AM_TRACKS) return false;
+			if (!take || !d) {
+				f->seek(f->tell() + AM_TRACK_SIZE);
+			} else if (!about_to_write(d, (int)t) ||
+			           f->get(d->file.data + t * AM_TRACK_SIZE, AM_TRACK_SIZE) != AM_TRACK_SIZE) {
+				return false;
+			}
+		}
+	}
+	return f->tell() == end;
+}
+
+bool save_disks() {
+	if (!g_unsaved || g_disks_file.empty()) return false;
+	const auto from = std::chrono::steady_clock::now();
+	const std::string tmp = g_disks_file + ".tmp";
+	struct stat s;
+	// Left from a save that didn't get to its end, it may be all there is
+	if (stat(g_disks_file.c_str(), &s) && !stat(tmp.c_str(), &s) && rename(tmp.c_str(), g_disks_file.c_str())) return false;
+	for (size_t i = 1; (i = tmp.find('/', i)) != std::string::npos; i++) mkdir(tmp.substr(0, i).c_str(), 0755);
+	uint32_t size = sizeof(DISKS_MAGIC) + 4 + disks_size();
+	StateFile out(tmp.c_str(), true);
+	bool ok = out.is_open() && out.put(DISKS_MAGIC, 8) && out.put(&size, 4) && put_disks(&out);
+	ok = out.close() && ok;
+	if (ok) {
+		remove(g_disks_file.c_str());  // FAT's rename won't overwrite
+		ok = rename(tmp.c_str(), g_disks_file.c_str()) == 0;
+	} else {
+		remove(tmp.c_str());
+	}
+	if (!ok) {
+		printf("amiga: couldn't write %s\n", g_disks_file.c_str());
+		return false;  // again next time
+	}
+	g_unsaved = false;
+	printf("amiga: kept %u KB of the game's disks in %d ms\n", (unsigned)(size / 1024), ms_since(from));
+	return true;
+}
+
+// False: it is there and can't be read. The game must not start then: its next
+// save would replace the file.
+bool load_disks_file() {
+	if (g_disks_file.empty()) return true;
+	for (const std::string& name : {g_disks_file, g_disks_file + ".tmp"}) {
+		struct stat s;
+		if (stat(name.c_str(), &s)) {
+			if (errno == ENOENT) continue;
+			return false;
+		}
+		StateFile in(name.c_str(), false);
+		if (!in.is_open()) return false;
+		char magic[8];
+		uint32_t size = 0;
+		const size_t start = sizeof(magic) + 4;
+		if (in.get(magic, 8) == 8 && !memcmp(magic, DISKS_MAGIC, 8) && in.get(&size, 4) == 4 &&
+		    size == (size_t)s.st_size && get_disks(&in, size, false)) {
+			in.seek(start);
+			return get_disks(&in, size, true);
+		}
+		if (!in.at_end() && in.tell() < start) return false;
+		printf("amiga: %s is damaged\n", name.c_str());
+	}
+	return true;
+}
+
 void stop() {
-	if (g_running) am_free();
+	if (g_running) {
+		save_disks();
+		am_free();
+	}
 	g_running = false;
-	for (rm_rom_t& d : g_disks) rm_rom_free(&d);
+	for (Disk& d : g_disks) {
+		rm_rom_free(&d.file);
+		free(d.original);
+	}
 	g_disks.clear();
+	g_unsaved = false;
 	free(g_frame);
 	g_frame = nullptr;
 }
@@ -159,10 +299,16 @@ void configure(const char*) {
 	g_usb_speed = SPEEDS[std::clamp(rm_settings_get("input.mouse"), 0, 2)];
 }
 
-bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t cap) {
+bool start_file(const char* path, uint32_t rate, const char* save_path, char* err, size_t cap) {
 	stop();
 	if (const char* wrong = load_disks(path)) {
 		snprintf(err, cap, "%s", wrong);
+		stop();
+		return false;
+	}
+	g_disks_file = save_path ? save_path : "";
+	if (!load_disks_file()) {
+		snprintf(err, cap, "Can't read the game's saved disks");
 		stop();
 		return false;
 	}
@@ -182,7 +328,7 @@ bool start_file(const char* path, uint32_t rate, const char*, char* err, size_t 
 		stop();
 		return false;
 	}
-	am_insert(g_disks[g_in = 0].data);
+	am_insert(g_disks[g_in = 0].file.data);
 	forget_picture();
 	g_format.w = AM_WIDTH;
 	g_buttons = g_before = 0;
@@ -282,13 +428,13 @@ void controls() {
 		notice(g_mouse_mode ? "MOUSE" : "JOY");
 	}
 	if ((pressed & RM_BTN_L || (print && !g_print)) && g_disks.size() > 1) {
+		am_insert(nullptr);  // first: the last thing written belongs to the old one
 		g_in = (g_in + 1) % g_disks.size();
-		am_insert(nullptr);
 		g_changing = CHANGE_TIME;
 		const char text[] = {'D', 'I', 'S', 'K', ' ', (char)('1' + g_in), 0};
 		notice(text);
 	}
-	if (g_changing && !--g_changing) am_insert(g_disks[g_in].data);
+	if (g_changing && !--g_changing) am_insert(g_disks[g_in].file.data);
 	g_f11 = f11;
 	g_print = print;
 
@@ -381,7 +527,9 @@ typedef struct {
 	uint32_t in, changing, mouse_mode;
 	uint8_t keys[16];
 } state_head_t;
-const char MAGIC[8] = {'R', 'M', 'A', 'M', '0', '0', '0', '1'};
+// Behind it: the size of what follows about the disks, that (see put_disks), the
+// machine, and a write that was going on. The first version has only the machine.
+const char MAGIC[8] = {'R', 'M', 'A', 'M', '0', '0', '0', '2'}, MAGIC_1[8] = {'R', 'M', 'A', 'M', '0', '0', '0', '1'};
 
 bool put(void* f, void* data, size_t n) {
 	return ((StateFile*)f)->put(data, n);
@@ -390,8 +538,8 @@ bool get(void* f, void* data, size_t n) {
 	return ((StateFile*)f)->get(data, n) == n;
 }
 
-size_t state_size() {
-	size_t size = sizeof(state_head_t);
+size_t machine_size() {
+	size_t size = 0;
 	am_state([](void* n, void*, size_t k) { return *(size_t*)n += k, true; }, &size, false);
 	return size;
 }
@@ -409,7 +557,9 @@ bool state_save(const char* path) {
 	head.changing = (uint32_t)g_changing;
 	head.mouse_mode = g_mouse_mode;
 	memcpy(head.keys, g_keys, sizeof(g_keys));
-	bool ok = put(&out, &head, sizeof(head)) && am_state(put, &out, false);
+	uint32_t disks = disks_size();
+	bool ok = put(&out, &head, sizeof(head)) && put(&out, &disks, 4) && put_disks(&out) && am_state(put, &out, false) &&
+	          am_state_writing(put, &out, false);
 	const size_t size = out.tell();
 	ok = out.close() && ok;
 	if (!ok) return remove(tmp.c_str()), false;
@@ -421,18 +571,39 @@ bool state_save(const char* path) {
 
 bool state_load(const char* path) {
 	struct stat s;
-	// What isn't a whole state leaves the game as it is
-	if (!g_running || !path || stat(path, &s) || (size_t)s.st_size != state_size()) return false;
+	if (!g_running || !path || stat(path, &s)) return false;
 	const auto from = std::chrono::steady_clock::now();
 	StateFile in(path, false);
 	state_head_t head;
-	if (!in.is_open() || !get(&in, &head, sizeof(head)) || memcmp(head.magic, MAGIC, sizeof(MAGIC)) ||
-	    head.in >= g_disks.size() || head.changing > (uint32_t)CHANGE_TIME)
+	// What isn't a whole state leaves the game as it is
+	if (!in.is_open() || !get(&in, &head, sizeof(head)) || head.in >= g_disks.size() || head.changing > (uint32_t)CHANGE_TIME)
 		return false;
+	const bool first = !memcmp(head.magic, MAGIC_1, sizeof(MAGIC_1));
+	if (!first && memcmp(head.magic, MAGIC, sizeof(MAGIC))) return false;
+	uint32_t disks = 0;
+	if (!first && !get(&in, &disks, 4)) return false;
+	const size_t at = in.tell(), rest = machine_size();
+	if (disks > (size_t)s.st_size || (size_t)s.st_size < at + disks + rest || !get_disks(&in, at + disks, false)) return false;
+	size_t writing = 0;
+	if (!first) {  // it says itself how long it is
+		int32_t v[3];
+		in.seek(at + disks + rest);
+		if (!get(&in, v, sizeof(v))) return false;
+		writing = sizeof(v) + (v[1] ? AM_TRACK_WORDS * 2 : 0);
+	}
+	if ((size_t)s.st_size != at + disks + rest + writing) return false;
+	am_insert(nullptr);
+	for (Disk& d : g_disks) {
+		if (d.original) memcpy(d.file.data, d.original, AM_DISK_SIZE);
+		memset(d.written, 0, sizeof(d.written));
+	}
+	g_unsaved = false;  // the .sav file stays until the program writes again
+	in.seek(at);
+	bool ok = get_disks(&in, at + disks, true);
 	g_in = head.in;
 	g_changing = (int)head.changing;
-	am_insert(g_changing ? nullptr : g_disks[g_in].data);
-	const bool ok = am_state(get, &in, true);
+	am_insert(g_changing ? nullptr : g_disks[g_in].file.data);
+	ok = ok && am_state(get, &in, true) && (first || am_state_writing(get, &in, true));
 	if (!ok) am_reset();  // half of a state is none
 	forget_picture();
 	g_mouse_mode = head.mouse_mode & 1;
@@ -461,6 +632,7 @@ const rm_machine_t g_machine = {
 		if (!g_running) return;
 		controls();
 		const int w = am_frame(g_draw ? g_frame : nullptr);
+		g_disk_rest = am_disk_reading() ? 0 : g_disk_rest + 1;
 		if (g_draw) {  // else the last picture is still there
 			g_format.w = (uint16_t)w;
 			look_for_disk_change(w);
@@ -472,8 +644,8 @@ const rm_machine_t g_machine = {
 	},
 	[]() -> const uint16_t* { return g_frame; },
 	[](int16_t* out, uint32_t cap) -> uint32_t { return g_running ? (uint32_t)am_sound(out, (int)cap) : 0; },
-	[]() { return false; },             // has_battery
-	[]() { return false; },             // save
+	[]() { return true; },              // has_battery: the disks
+	[]() { return g_running && save_disks(); },
 	state_save,
 	state_load,
 	[]() {
@@ -488,13 +660,20 @@ const rm_machine_t g_machine = {
 	nullptr,  // program_save
 	nullptr,  // program_ext
 	nullptr,  // frame_1bit
-	nullptr,  // may_save
+	// Not while it loads or writes. Some games never stop the motor.
+	[]() { return !g_running || (g_disk_rest > 50 && !am_disk_motor()) || g_disk_rest > 250; },
 };
 
 }  // namespace
 
 const rm_machine_t* rm_amiga_machine(void) {
 	return &g_machine;
+}
+
+bool am_disk_write(int track) {
+	if (!about_to_write(&g_disks[g_in], track)) return false;
+	g_unsaved = true;
+	return true;
 }
 
 void rm_amiga_keyboard(uint8_t modifiers, const uint8_t u[6]) {

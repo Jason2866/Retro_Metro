@@ -125,8 +125,8 @@ static unsigned joystick_counters(void) {
 
 // ---- Floppy drive -------------------------------------------------------------------
 
-enum { TRACK_WORDS = 6334, SECTOR_WORDS = 544 };
-static const uint8_t* g_disk;
+enum { TRACK_WORDS = AM_TRACK_WORDS, SECTOR_WORDS = 544 };
+static uint8_t* g_disk;
 static uint16_t* g_track;  // as it is on the disk, in MFM
 static int g_track_number = -1;
 static int g_cylinder, g_side;
@@ -136,6 +136,8 @@ static int g_turn;             // pictures since the index
 static int g_disk_left;        // words that the DMA still wants
 static bool g_disk_read, g_input_read;  // in this picture
 static bool g_disk_wait_sync;
+static bool g_disk_writing;    // the DMA writes
+static bool g_track_written;   // g_track has what isn't in g_disk yet
 static bool g_disk_armed;      // DSKLEN has to be written twice
 static uint16_t g_disk_word;
 static int g_disk_seen;        // bytes of g_disk_word that DSKBYTR gave
@@ -158,9 +160,50 @@ static uint16_t* encode_sum(uint16_t* to, uint32_t sum) {
 	return encode(to, b, 4, NULL);
 }
 
+static uint32_t decode_long(const uint16_t* p, int half, uint32_t* sum) {
+	uint32_t v = 0;
+	for (int i = 0; i < 2; i++) {
+		const unsigned odd = p[i] & 0x5555, even = p[i + half] & 0x5555;
+		v = v << 16 | odd << 1 | even;
+		if (sum) *sum ^= (uint32_t)(odd ^ even) << (i ? 0 : 16);
+	}
+	return v;
+}
+
+// Puts the sectors of the written track into the image. An image has room for
+// AmigaDOS's sectors only: anything else is gone when the head leaves the track.
+static void keep_track(void) {
+	if (!g_track_written) return;
+	g_track_written = false;
+	if (!g_disk || g_track_number < 0 || g_track_number >= AM_TRACKS) return;
+	uint8_t* const to = g_disk + g_track_number * AM_TRACK_SIZE;
+	uint16_t s[SECTOR_WORDS];
+	bool asked = false;
+	for (int i = 0; i < TRACK_WORDS; i++) {
+		if (g_track[i] != 0x4489 || g_track[(i + 1) % TRACK_WORDS] == 0x4489) continue;
+		for (int k = 0; k < SECTOR_WORDS - 4; k++) s[k] = g_track[(i + 1 + k) % TRACK_WORDS];
+		uint32_t sum = 0;
+		const uint32_t info = decode_long(s, 2, &sum);
+		for (int k = 0; k < 8; k += 2) decode_long(s + 4 + k, 8, &sum);
+		const unsigned sector = info >> 8 & 0xff;
+		if (info >> 16 != (0xff00u | (unsigned)g_track_number) || sector >= 11 || decode_long(s + 20, 2, NULL) != sum) continue;
+		sum = 0;
+		uint8_t data[512];
+		for (int k = 0; k < 256; k += 2) {
+			const uint32_t v = decode_long(s + 28 + k, 256, &sum);
+			for (int b = 0; b < 4; b++) data[k * 2 + b] = (uint8_t)(v >> (24 - b * 8));
+		}
+		if (decode_long(s + 24, 2, NULL) != sum || !memcmp(to + sector * 512, data, 512)) continue;
+		if (!asked && !am_disk_write(g_track_number)) return;
+		asked = true;
+		memcpy(to + sector * 512, data, 512);
+	}
+}
+
 static void load_track(void) {
 	const int number = g_cylinder * 2 + g_side;
 	if (number == g_track_number) return;
+	keep_track();
 	g_track_number = number;
 	for (int i = 0; i < TRACK_WORDS; i++) g_track[i] = 0xaaaa;
 	if (!g_disk || number >= 160) return;
@@ -183,7 +226,8 @@ static void load_track(void) {
 	}
 }
 
-void am_insert(const uint8_t* adf) {
+void am_insert(uint8_t* adf) {
+	keep_track();
 	g_disk = adf;
 	g_changed = true;
 	g_track_number = -1;
@@ -191,7 +235,15 @@ void am_insert(const uint8_t* adf) {
 
 // Two words pass the head in every line
 static void disk_line(void) {
-	if (!g_motor || !g_selected || !g_disk) return;
+	if (!g_motor || !g_selected || !g_disk) {
+		// The DMA goes on writing when the disk is taken out, or the rest would
+		// get onto the next one
+		if (!g_disk_writing || !g_disk_left || !dma(DMA_DSK)) return;
+		const int n = g_disk_left < 2 ? g_disk_left : 2;
+		set_pointer(DSKPTH, pointer(DSKPTH) + (uint32_t)n * 2);
+		if (!(g_disk_left -= n)) interrupt(INT_DSKBLK);
+		return;
+	}
 	load_track();
 	for (int i = 0; i < 2; i++) {
 		if (++g_disk_place >= TRACK_WORDS) {
@@ -212,13 +264,22 @@ static void disk_line(void) {
 		}
 		const uint32_t a = pointer(DSKPTH);
 		g_disk_read = true;
-		am_chip[a >> 1] = g_disk_word;
+		if (g_disk_writing) {
+			g_track[g_disk_place] = am_chip[a >> 1];
+			g_track_written = true;
+		} else {
+			am_chip[a >> 1] = g_disk_word;
+		}
 		set_pointer(DSKPTH, a + 2);
-		if (!--g_disk_left) interrupt(INT_DSKBLK);
+		if (!--g_disk_left) {
+			keep_track();
+			interrupt(INT_DSKBLK);
+		}
 	}
 }
 
 static void start_disk(unsigned v) {
+	keep_track();  // a write may end early
 	if (!(v & 0x8000)) {
 		g_disk_armed = false;
 		g_disk_left = 0;
@@ -230,12 +291,12 @@ static void start_disk(unsigned v) {
 	}
 	g_disk_armed = false;
 	g_disk_left = v & 0x3fff;
-	if ((v & 0x4000) || !g_disk_left) {  // writing isn't there yet: the disk is write protected
-		g_disk_left = 0;
+	g_disk_writing = v & 0x4000;
+	if (!g_disk_left) {
 		interrupt(INT_DSKBLK);
 		return;
 	}
-	g_disk_wait_sync = g_adkcon & 0x400;
+	g_disk_wait_sync = !g_disk_writing && (g_adkcon & 0x400);
 }
 
 static unsigned disk_byte(void) {
@@ -266,7 +327,7 @@ static void drive_control(unsigned before, unsigned v) {
 
 static unsigned drive_status(void) {
 	if (!g_selected) return 0x3c;
-	return (g_changed ? 0 : 0x04u) | (g_cylinder ? 0x10u : 0) | (g_motor && g_disk ? 0 : 0x20u);
+	return (g_changed ? 0 : 0x04u) | (g_disk ? 0x08u : 0) | (g_cylinder ? 0x10u : 0) | (g_motor && g_disk ? 0 : 0x20u);
 }
 
 // ---- CIAs ---------------------------------------------------------------------------
@@ -1465,6 +1526,7 @@ void am_reset_devices(void) {
 	g_change_count = 0;
 	g_cop_on = false;
 	g_blit_busy = false;
+	keep_track();
 	g_motor = g_selected = false;
 	g_disk_left = 0;
 	g_disk_armed = false;
@@ -1513,7 +1575,7 @@ bool am_init(const uint8_t* kickstart, size_t size) {
 	g_key_wait = 0;
 	g_cylinder = g_side = g_disk_place = g_disk_seen = g_turn = 0;
 	g_disk_word = 0;
-	g_disk_wait_sync = false;
+	g_disk_wait_sync = g_disk_writing = g_track_written = false;
 	g_track_number = -1;
 	g_changed = true;
 	memset(g_cia, 0, sizeof(g_cia));
@@ -1570,6 +1632,19 @@ bool am_state(am_io_t io, void* ctx, bool load) {
 	set_overlay(g_overlay);
 	g_line = g_change_count = g_sample_count = 0;
 	g_track_number = -1;
+	g_disk_writing = g_track_written = false;
 	g_lookup_old = g_planes_seen = g_any_sprite = true;  // the last ones must go
+	return true;
+}
+
+bool am_state_writing(am_io_t io, void* ctx, bool load) {
+	int32_t v[3] = {g_disk_writing, g_track_written, g_track_number};
+	if (!io(ctx, v, sizeof(v))) return false;
+	if (v[1] && !io(ctx, g_track, TRACK_WORDS * sizeof(*g_track))) return false;
+	if (!load) return true;
+	if (v[2] < -1 || v[2] > 165) return false;
+	g_disk_writing = v[0];
+	g_track_written = v[1];
+	g_track_number = v[1] ? v[2] : -1;
 	return true;
 }
