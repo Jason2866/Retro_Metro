@@ -19,7 +19,7 @@ How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn
 | The D-pad does nothing, or only moves a pointer | Press **R1** to change between [joystick and mouse](#controls) |
 | The game waits for another disk, or **DISK 1/2 L1: NEXT** appears | [Change the disk](#changing-disks) |
 | "Software Failure" after a disk change | The disk was changed too early. Start the game again, and change only when it asks |
-| The game asks for a word or a code | That is in the game's printed manual. You also need a USB keyboard |
+| The game asks for a word or a code | That is in the game's printed manual. Numbers can be typed [with the controller](#controls), words need a USB keyboard |
 | The game stops while loading | It may need a newer Amiga, or the image isn't complete. Look for another version of it |
 
 ## Files on the card
@@ -56,6 +56,7 @@ The controller starts as the joystick. **R1** makes it the mouse, and back. **JO
 
 - **Many games wait for a mouse click** before they start, since joystick and mouse are in ports of their own. That is why B does both.
 - Most games have a single fire button, and **up** is often jump.
+- With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4, A 5, B 6, X 7, Y 8, L1 9, R1 0. Y alone is Return. That is enough for games that ask for a number from their manual, such as Monkey Island 2.
 - Start and Select press their key when you let them go, and not if you pressed both: that opens the in-game menu.
 - The buttons can be changed in the in-game menu (**Select + Start**, or the controller's Home button) under **Buttons**.
 

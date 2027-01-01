@@ -511,9 +511,20 @@ uint32_t pinball_keys(uint8_t* want, uint32_t b) {
 	return b & (mouse | RM_BTN_B | RM_BTN_X | RM_BTN_Y);
 }
 
+// The same in other games: with Select held, the buttons are the digits, in the order of
+// the Atari ST's. Games ask for a number from their manual, and for a saved game's name.
+uint32_t digit_keys(uint8_t* want, uint32_t b) {
+	static const uint32_t ORDER[] = {RM_BTN_UP, RM_BTN_RIGHT, RM_BTN_DOWN, RM_BTN_LEFT, RM_BTN_A,
+	                                 RM_BTN_B,  RM_BTN_X,     RM_BTN_Y,    RM_BTN_L,    RM_BTN_R};
+	if (!(b & RM_BTN_SELECT)) return b;
+	for (int i = 0; i < 10; i++)
+		if (b & ORDER[i]) hold(want, (uint8_t)(0x01 + i));
+	return 0;
+}
+
 void controls() {
 	uint8_t want[16] = {};
-	const uint32_t b = g_pinball ? pinball_keys(want, g_buttons) : g_buttons, pressed = b & ~g_before;
+	const uint32_t b = g_pinball ? pinball_keys(want, g_buttons) : digit_keys(want, g_buttons), pressed = b & ~g_before;
 	g_before = b;
 	bool f11 = false, print = false;
 	const uint64_t kbd = g_kbd;
@@ -574,9 +585,8 @@ void controls() {
 
 	if (b & RM_BTN_X) hold(want, 0x40);       // space
 	if (b & RM_BTN_Y) hold(want, 0x44);       // Return
-	const uint32_t with_select = g_pinball ? ~(uint32_t)RM_BTN_SELECT : RM_BTN_START;
 	if (g_start.key(g_buttons & RM_BTN_START, g_buttons & RM_BTN_SELECT)) hold(want, 0x50);  // F1
-	if (g_select.key(g_buttons & RM_BTN_SELECT, g_buttons & with_select)) hold(want, 0x45);  // Esc
+	if (g_select.key(g_buttons & RM_BTN_SELECT, g_buttons & ~(uint32_t)RM_BTN_SELECT)) hold(want, 0x45);  // Esc
 	press_keys(want);
 
 	bool held = joystick || dx || dy || left || right || usb;
