@@ -1305,7 +1305,10 @@ static unsigned reg_read(unsigned r) {
 	const int cycle = now();
 	// The beam is read at the end of the instruction. That can be in the next line:
 	// who waits for line 0 sees it there, before the interrupt of the picture comes.
-	int line = g_line, clock = (r - 4u < 4 && g_running ? g_cycle + am_cpu_access() : cycle) / 2;
+	// INTREQR too: who waits there for the next picture, with the interrupt on that
+	// clears it, only gets to see it this way.
+	const bool late = r - 4u < 4 || r == 0x01e;
+	int line = g_line, clock = (late && g_running ? g_cycle + am_cpu_access() : cycle) / 2;
 	if (clock >= LINE_CC) clock -= LINE_CC, line = line + 1 < g_lines ? line + 1 : 0;
 	switch (r) {
 		case 0x002: {
@@ -1327,7 +1330,7 @@ static unsigned reg_read(unsigned r) {
 		case 0x018: return 0x3000;  // nothing waits at the serial port
 		case 0x01a: return disk_byte();
 		case 0x01c: return g_intena;
-		case 0x01e: return g_intreq;
+		case 0x01e: return g_intreq | (line < g_line ? INT_VERTB : 0);
 		default: return 0xffff;
 	}
 }
