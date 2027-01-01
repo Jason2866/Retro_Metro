@@ -27,12 +27,17 @@ namespace {
 
 const size_t KICKSTART_SIZE = 256 * 1024;
 const uint32_t KICKSTART_13 = 0xc4f0f55f;  // CRC-32 of 1.3, revision 34.5
-const size_t MAX_DISKS = 6;
+const size_t MAX_DISKS = 12;  // Monkey Island 2 has 11
+const char CONTROLLER_SETTING[] = "game.amiga_controller";
 const int CHANGE_TIME = 75;  // frames that the drive is empty
 
 bool g_running, g_draw = true;
 bool g_mouse_mode;         // the controller is the mouse, not the joystick
 bool g_f11, g_print;       // held
+bool g_pinball;            // the controller is keys that pinball games use: CONTROLLER_SETTING
+int g_select;              // held in a pinball game: 1, and 2 once another button was pressed with it
+int g_escape;              // frames that Escape is still held
+std::string g_choice_file;  // there if the player has chosen pinball keys for this game
 uint32_t g_buttons, g_before;
 int g_speed;
 struct Disk {
@@ -54,7 +59,7 @@ std::atomic<int> g_usb_dx, g_usb_dy;
 std::atomic<uint8_t> g_usb_held, g_usb_pressed;  // pressed: since the last frame
 int g_usb_x, g_usb_y;  // moved and not yet told to the Amiga, in 1/8 of its steps
 int g_usb_speed = 2;
-char g_notice_text[20];
+char g_notice_text[32];
 
 // A program that wants another disk can't tell the emulator, and changing it too
 // early crashes some. A picture that stands still says little: titles do that too,
@@ -99,6 +104,29 @@ const char* add_disk(rm_rom_t* f) {
 	return nullptr;
 }
 
+// "Disk 10" comes after "Disk 2"
+bool disk_before(const std::string& a, const std::string& b) {
+	size_t i = 0, j = 0;
+	const auto digit = [](char c) { return c >= '0' && c <= '9'; };
+	while (i < a.size() && j < b.size()) {
+		if (!digit(a[i]) || !digit(b[j])) {
+			if (a[i] != b[j]) return (uint8_t)a[i] < (uint8_t)b[j];
+			i++, j++;
+			continue;
+		}
+		size_t m = i, n = j;
+		while (m < a.size() && a[m] == '0') m++;
+		while (n < b.size() && b[n] == '0') n++;
+		size_t k = m, l = n;
+		while (k < a.size() && digit(a[k])) k++;
+		while (l < b.size() && digit(b[l])) l++;
+		if (k - m != l - n) return k - m < l - n;
+		if (const int order = a.compare(m, k - m, b, n, l - n)) return order < 0;
+		i = k, j = l;
+	}
+	return a.size() - i != b.size() - j ? a.size() - i < b.size() - j : a < b;
+}
+
 const char* load_disks(const char* path) {
 	std::vector<std::string> names;
 	const char* dot = strrchr(path, '.');
@@ -107,7 +135,7 @@ const char* load_disks(const char* path) {
 			const char* e = strrchr(m, '.');
 			if (e && (!strcasecmp(e, ".adf") || !strcasecmp(e, ".adz"))) ((std::vector<std::string>*)v)->push_back(m);
 		}, &names);
-	std::sort(names.begin(), names.end());
+	std::sort(names.begin(), names.end(), disk_before);
 	rm_rom_t f;
 	if (names.empty()) {
 		const rm_rom_status_t st = rm_rom_load(path, rm_system_by_id("amiga"), MAX_FILE, &f);
@@ -299,9 +327,41 @@ void stop() {
 	g_frame = nullptr;
 }
 
+void keep_choice() {
+	if (g_choice_file.empty()) return;
+	if (!g_pinball) {
+		remove(g_choice_file.c_str());
+		return;
+	}
+	for (size_t i = 1; (i = g_choice_file.find('/', i)) != std::string::npos; i++)
+		mkdir(g_choice_file.substr(0, i).c_str(), 0755);
+	if (FILE* f = fopen(g_choice_file.c_str(), "w")) {
+		fprintf(f, "pinball keys\n");
+		fclose(f);
+	}
+}
+
+void read_choice(const char* save_path) {
+	g_choice_file = save_path ? save_path : "";
+	if (save_path) g_choice_file = g_choice_file.substr(0, g_choice_file.rfind('.')) + ".cfg";
+	char line[16] = "";
+	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
+		if (!fgets(line, sizeof(line), f)) line[0] = 0;
+		fclose(f);
+	}
+	g_pinball = !strncmp(line, "pinball keys", 12);
+	rm_settings_set(CONTROLLER_SETTING, g_pinball);
+}
+
 void configure(const char*) {
 	static const int SPEEDS[] = {1, 2, 4};
 	g_usb_speed = SPEEDS[std::clamp(rm_settings_get("input.mouse"), 0, 2)];
+	if (!g_running) return;  // the setting is still the last game's
+	g_select = g_escape = 0;  // Select opened the menu that was just closed: not Escape
+	const bool pinball = rm_settings_get(CONTROLLER_SETTING) != 0;
+	if (pinball == g_pinball) return;
+	g_pinball = pinball;
+	keep_choice();
 }
 
 bool start_file(const char* path, uint32_t rate, const char* save_path, char* err, size_t cap) {
@@ -333,12 +393,13 @@ bool start_file(const char* path, uint32_t rate, const char* save_path, char* er
 		stop();
 		return false;
 	}
+	read_choice(save_path);
 	am_insert(g_disks[g_in = 0].file.data);
 	forget_picture();
 	g_format.w = AM_WIDTH;
 	g_buttons = g_before = 0;
 	g_mouse_mode = g_f11 = g_print = false;
-	g_speed = g_notice = g_changing = g_usb_x = g_usb_y = 0;
+	g_speed = g_notice = g_changing = g_usb_x = g_usb_y = g_select = g_escape = 0;
 	memset(g_keys, 0, sizeof(g_keys));
 	g_draw = true;
 	return true;
@@ -410,14 +471,42 @@ void look_for_disk_change(int width) {
 	if ((g_tried != 3 && !g_looked) || !same_picture()) return;
 	g_in_vain = 50;  // as long as it stays
 	// Not "insert disk 2": the program may still need the one that is in.
-	snprintf(g_notice_text, sizeof(g_notice_text), "DISK %u/%u  L1: NEXT", (unsigned)g_in + 1, (unsigned)g_disks.size());
+	snprintf(g_notice_text, sizeof(g_notice_text), "DISK %u/%u  %sL1: NEXT", (unsigned)g_in + 1, (unsigned)g_disks.size(),
+	         g_pinball ? "SELECT+" : "");
 	g_notice = 2;
 }
 
+// The controller in a pinball game, which often listens only to the keyboard. Holds the
+// keys and returns the buttons that stay what they are. With Select held, L and R do
+// what they do in other games, since without it they are the flippers.
+uint32_t pinball_keys(uint8_t* want, uint32_t b) {
+	static const struct {
+		uint32_t button;
+		uint8_t alone, with_select;
+	} PINBALL[] = {{RM_BTN_UP, 0x4c, 0x50},    {RM_BTN_RIGHT, 0x4e, 0x51}, {RM_BTN_DOWN, 0x4d, 0x52},
+	               {RM_BTN_LEFT, 0x4f, 0x53},  {RM_BTN_A, 0x40, 0x54},     {RM_BTN_B, 0xff, 0x55},
+	               {RM_BTN_X, 0xff, 0x56},     {RM_BTN_Y, 0xff, 0x57},     {RM_BTN_L, 0x60, 0xff},
+	               {RM_BTN_R, 0x61, 0xff}};
+	const bool select = b & RM_BTN_SELECT;
+	// As the mouse, only the flippers are left
+	const uint32_t mouse = g_mouse_mode ? RM_BTN_UP | RM_BTN_DOWN | RM_BTN_LEFT | RM_BTN_RIGHT | RM_BTN_A | RM_BTN_B : 0;
+	for (const auto& k : PINBALL)
+		if (b & k.button && (select || !(mouse & k.button))) hold(want, select ? k.with_select : k.alone);
+	if (select) {
+		if (!g_select) g_select = 1;
+		if (b & ~(uint32_t)RM_BTN_SELECT) g_select = 2;
+		return b & (RM_BTN_L | RM_BTN_R);
+	}
+	if (g_select == 1) g_escape = 6;  // alone, it is Escape when it is let go
+	g_select = 0;
+	if (g_escape) g_escape--, hold(want, 0x45);
+	return b & (mouse | RM_BTN_B | RM_BTN_X | RM_BTN_Y | RM_BTN_START);
+}
+
 void controls() {
-	const uint32_t b = g_buttons, pressed = b & ~g_before;
-	g_before = b;
 	uint8_t want[16] = {};
+	const uint32_t b = g_pinball ? pinball_keys(want, g_buttons) : g_buttons, pressed = b & ~g_before;
+	g_before = b;
 	bool f11 = false, print = false;
 	const uint64_t kbd = g_kbd;
 	for (int i = 0; i < 6; i++) {
@@ -436,7 +525,8 @@ void controls() {
 		am_insert(nullptr);  // first: the last thing written belongs to the old one
 		g_in = (g_in + 1) % g_disks.size();
 		g_changing = CHANGE_TIME;
-		const char text[] = {'D', 'I', 'S', 'K', ' ', (char)('1' + g_in), 0};
+		char text[12];
+		snprintf(text, sizeof(text), "DISK %u", (unsigned)g_in + 1);
 		notice(text);
 	}
 	if (g_changing && !--g_changing) am_insert(g_disks[g_in].file.data);
@@ -502,6 +592,9 @@ void draw_notice() {
 		{'1', {0x04, 0x0c, 0x04, 0x04, 0x04, 0x04, 0x0e}}, {'2', {0x0e, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1f}},
 		{'3', {0x1f, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0e}}, {'4', {0x02, 0x06, 0x0a, 0x12, 0x1f, 0x02, 0x02}},
 		{'5', {0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e}}, {'6', {0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e}},
+		{'7', {0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}}, {'8', {0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e}},
+		{'9', {0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c}}, {'0', {0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e}},
+		{'C', {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}}, {'+', {0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00}},
 		{'D', {0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c}}, {'E', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
 		{'I', {0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}}, {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c}},
 		{'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}}, {'M', {0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11}},

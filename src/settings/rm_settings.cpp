@@ -49,6 +49,7 @@ const char* const BEZELS_BUILTIN[] = {"Off", nullptr};
 const char* const ST_TOS[] = {"None", nullptr};
 const char* const ST_MODEL[] = {"ST", "STE", nullptr};
 const char* const ST_CONTROLLER[] = {"Mouse, joystick", "Pinball keys", nullptr};
+const char* const AMIGA_CONTROLLER[] = {"Joystick, mouse", "Pinball keys", nullptr};
 const char* const ST_MONITOR[] = {"Color", "Monochrome", nullptr};
 const char* const ST_DRIVE_B[] = {"Game's disk", "My disk 1", "My disk 2", "My disk 3", "My disk 4", "My disk 5",
                                   "My disk 6",   "My disk 7", "My disk 8", "My disk 9", nullptr};
@@ -73,6 +74,7 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"game.st_monitor", RM_SET_CHOICE, 0, 0, 0, 0, ST_MONITOR, nullptr},  // the same
 	{"game.st_drive_b", RM_SET_CHOICE, 0, 0, 0, 0, ST_DRIVE_B, nullptr},  // the same
 	{"game.st_hard_disk", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},  // the same
+	{"game.amiga_controller", RM_SET_CHOICE, 0, 0, 0, 0, AMIGA_CONTROLLER, nullptr},  // the same
 	{"game.slot", RM_SET_RANGE, 1, 1, 4, 1, nullptr,
 	 nullptr},     // save-state slot  // crop overscan (NES: 8 lines top and bottom)
 	{"game.show_fps", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},

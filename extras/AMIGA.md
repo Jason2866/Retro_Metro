@@ -29,7 +29,7 @@ How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn
 /bios/           the Kickstart
 ```
 
-- **Several disks:** put all disks of a game in one `.zip` (up to six). They are used in the order of their names, so end the names in 1, 2, 3.
+- **Several disks:** put all disks of a game in one `.zip` (up to twelve). They are used in the order of their names, so end the names in 1, 2, 3.
 - An `.adf` has exactly 880 KB (901,120 bytes). An `.adz` is an `.adf` packed with gzip, and has the same size once it is unpacked.
 - **Not supported:** `.ipf`, `.dms`, `.hdf` and WHDLoad. An original disk with copy protection doesn't fit into an `.adf`.
 
@@ -58,6 +58,20 @@ The controller starts as the joystick. **R1** makes it the mouse, and back. **JO
 - Most games have a single fire button, and **up** is often jump.
 - The buttons can be changed in the in-game menu (**Select + Start**, or the controller's Home button) under **Buttons**.
 
+**Pinball games** such as Pinball Dreams listen only to the keyboard. Set **Controller** to **Pinball keys** in the in-game menu, and the controller presses these keys instead of being the joystick. The choice is kept for this game only.
+
+| Button | Key | In Pinball Dreams |
+|---|---|---|
+| L1 / R1 | left / right Shift | the flippers |
+| D-pad | cursor keys | down: the plunger |
+| A | Space | nudge the table |
+| Select held + up, right, down, left | F1, F2, F3, F4 | choose the table, or the number of players |
+| Select held + A, B, X, Y | F5, F6, F7, F8 | |
+| Select held + L1 | none: next disk | |
+| Select held + R1 | none: change to the mouse, and back | for menus before the game |
+
+B, X, Y and Start stay as they are as the joystick. Select alone is Escape when you let it go.
+
 **A USB keyboard** is the Amiga's keyboard. Each key is the one in the same place on an Amiga, so a German keyboard types as an American one: Z and Y are swapped, for example. The Windows or Command keys are the Amiga keys, and Insert is Help. **F11** does the same as R1, **Print Screen** does the same as L1, and **F12** or **Home** opens the in-game menu. If the function keys do nothing, hold **Fn** as well.
 
 **A USB mouse** is the Amiga's mouse, also while the controller is the joystick. If the pointer is too fast or too slow, change **USB mouse speed** in the in-game menu.
@@ -65,7 +79,7 @@ The controller starts as the joystick. **R1** makes it the mouse, and back. **JO
 ## Changing disks
 
 1. Wait until the game asks for the disk. **Changing it earlier can crash a game**, since it may still need the one that is in.
-2. Press **L1** once. **DISK 2** appears at the top of the picture. After the last disk, the first one comes again.
+2. Press **L1** once (with [pinball keys](#controls), hold **Select** and press L1). **DISK 2** appears at the top of the picture. After the last disk, the first one comes again.
 3. Wait for two seconds: the drive is empty for a moment, as when you change a disk by hand.
 4. Press fire, if the game doesn't go on by itself.
 
