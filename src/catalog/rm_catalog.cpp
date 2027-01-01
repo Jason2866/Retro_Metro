@@ -168,6 +168,13 @@ struct Build {
 	std::vector<uint32_t> by_path;  // entry indices sorted by path, for gamelist lookups
 	uint32_t media_unresolved = 0;
 
+	// What the system's folder has besides games, from the one time it is read; "" if it
+	// isn't there. On the card, a search reads the whole folder, and so does opening
+	// anything in its media folder if that comes last: 0.5 s each with 3300 games.
+	std::string gamelist, media, scraped;
+	enum { COVERS, SCREENSHOTS, MARQUEES, VIDEOS, KINDS };
+	std::string kind_dir[KINDS];
+
 	void add(const std::string& rel, const char* file, uint32_t parent, bool folder) {
 		rm_entry_t en;
 		memset(&en, 0, sizeof(en));
@@ -193,7 +200,10 @@ struct Build {
 			const char* n = de->d_name;
 			if (n[0] == '.') continue;  // dotfiles, "._" AppleDouble, . and ..
 			std::string r = rel.empty() ? std::string(n) : rel + "/" + n;
-			if (is_dir_entry(abs, de)) {
+			const bool dir = is_dir_entry(abs, de);
+			if (!depth && dir && media.empty() && !strcasecmp(n, "media")) media = abs + "/" + n;
+			if (!depth && !dir && gamelist.empty() && !strcasecmp(n, "gamelist.xml")) gamelist = abs + "/" + n;
+			if (dir) {
 				if (!strcasecmp(n, "media") || !strcasecmp(n, "downloaded_images") ||
 				    !strcasecmp(n, "downloaded_media"))
 					continue;
@@ -211,6 +221,21 @@ struct Build {
 		for (auto& s : subdirs) {
 			scan(abs + "/" + s.first, std::string(e[s.second].path), s.second, depth + 1);
 		}
+	}
+
+	void look_into_media() {
+		static const char* const names[KINDS] = {"covers", "screenshots", "marquees", "videos"};
+		DIR* d = media.empty() ? nullptr : opendir(media.c_str());
+		if (!d) return;
+		while (struct dirent* de = readdir(d)) {
+			const char* n = de->d_name;
+			std::string* to = !strcasecmp(n, "scraped.xml") ? &scraped : nullptr;
+			const bool want_dir = !to;
+			for (int k = 0; k < KINDS && !to; k++)
+				if (!strcasecmp(n, names[k])) to = &kind_dir[k];
+			if (to && to->empty() && is_dir_entry(media, de) == want_dir) *to = media + "/" + n;
+		}
+		closedir(d);
 	}
 
 	// Gamelist path -> path relative to the system folder, or "" if it points
@@ -391,9 +416,8 @@ struct Build {
 	}
 
 	void merge_scraped() {
-		std::string media, file;
-		if (!find_child(sys->dir, "media", true, &media) || !find_child(media, "scraped.xml", false, &file)) return;
-		if (rm_gamelist_parse(file.c_str(), on_scraped, this) < 0) logf("  %s: could not read", file.c_str());
+		if (scraped.empty()) return;
+		if (rm_gamelist_parse(scraped.c_str(), on_scraped, this) < 0) logf("  %s: could not read", scraped.c_str());
 	}
 
 	void merge_gamelist() {
@@ -401,33 +425,22 @@ struct Build {
 		for (uint32_t i = 0; i < e.size(); i++) by_path[i] = i;
 		std::sort(by_path.begin(), by_path.end(),
 		          [&](uint32_t a, uint32_t b) { return path_less(e[a].path, e[b].path); });
-		std::string file;
-		if (!find_child(sys->dir, "gamelist.xml", false, &file)) {
+		if (gamelist.empty()) {
 			sys->gamelist_entries = -1;
 			return;
 		}
-		sys->gamelist_entries = rm_gamelist_parse(file.c_str(), on_entry, this);
-		if (sys->gamelist_entries < 0) logf("  %s: could not read", file.c_str());
+		sys->gamelist_entries = rm_gamelist_parse(gamelist.c_str(), on_entry, this);
+		if (sys->gamelist_entries < 0) logf("  %s: could not read", gamelist.c_str());
 	}
 
 	// media/<kind>/<rom file name minus extension>.<anything>
 	void media_by_name() {
-		struct Kind {
-			const char* dir;
-			size_t field;
-		};
-		static const Kind kinds[] = {
-			{"covers", offsetof(rm_entry_t, thumbnail)},
-			{"screenshots", offsetof(rm_entry_t, image)},
-			{"marquees", offsetof(rm_entry_t, marquee)},
-			{"videos", offsetof(rm_entry_t, video)},
-		};
-		std::string media;
-		if (!find_child(sys->dir, "media", true, &media)) return;
+		static const size_t fields[KINDS] = {offsetof(rm_entry_t, thumbnail), offsetof(rm_entry_t, image),
+		                                     offsetof(rm_entry_t, marquee), offsetof(rm_entry_t, video)};
 		std::vector<bool> got(e.size(), false);
-		for (const Kind& k : kinds) {
-			std::string kdir;
-			if (!find_child(media, k.dir, true, &kdir)) continue;
+		for (int k = 0; k < KINDS; k++) {
+			const std::string& kdir = kind_dir[k];
+			if (kdir.empty()) continue;
 			// stem -> file name, sorted by stem
 			std::vector<std::pair<std::string, std::string>> files;
 			DIR* d = opendir(kdir.c_str());
@@ -443,7 +456,7 @@ struct Build {
 			          [](const auto& a, const auto& b) { return strcasecmp(a.first.c_str(), b.first.c_str()) < 0; });
 			for (size_t i = 0; i < e.size(); i++) {
 				rm_entry_t& en = e[i];
-				const char** field = (const char**)((char*)&en + k.field);
+				const char** field = (const char**)((char*)&en + fields[k]);
 				if (en.is_folder || **field) continue;
 				const char* dot = strrchr(en.file, '.');
 				std::string stem(en.file, dot ? (size_t)(dot - en.file) : strlen(en.file));
@@ -464,6 +477,7 @@ struct Build {
 	// All of it. False: out of memory.
 	bool run(const std::string& dir) {
 		scan(dir, "", RM_ENTRY_NONE, 0);
+		look_into_media();
 		add_basic();
 		merge_gamelist();
 		merge_arcade();
