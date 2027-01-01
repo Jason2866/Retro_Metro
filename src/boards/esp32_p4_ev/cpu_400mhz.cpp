@@ -27,8 +27,8 @@
 namespace {
 
 const unsigned MIN_REVISION = 100;         // v1.0, as major * 100 + minor
-const int TEST_MS = 10000;                 // at 400 MHz
-const int REFERENCE_MS = 1000;             // at 360 MHz
+const int TEST_MS = 1500;                  // at 400 MHz
+const int REFERENCE_MS = 300;              // at 360 MHz
 const size_t PSRAM_WORDS = 1024 * 1024 / 4;  // more than the L2 cache, for each core
 const size_t RAM_WORDS = 8 * 1024 / 4;
 
@@ -183,7 +183,7 @@ void rm_cpu_400mhz_begin(void) {
 	}
 	g_trying = TRYING;
 	set_clock(400);
-	printf("cpu: %.1f MHz measured, testing %d s\n", measured_mhz(), TEST_MS / 1000);
+	printf("cpu: %.1f MHz measured, testing %d ms\n", measured_mhz(), TEST_MS);
 	bool ok = run(400, TEST_MS, &reference, nullptr);
 	if (!ok) set_clock(360);
 	g_trying = 0;

@@ -10,7 +10,7 @@
 
 #if RM_CPU_400MHZ
 // Call it first in app_main(), before the SD card is mounted and other tasks run.
-// Switches to 400 MHz and tests both cores for some seconds. Goes back to 360 MHz
+// Switches to 400 MHz and tests both cores for about two seconds. Goes back to 360 MHz
 // if a result is wrong, and stays there if the test crashed the last time.
 void rm_cpu_400mhz_begin(void);
 #endif
