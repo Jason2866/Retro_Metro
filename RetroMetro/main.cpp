@@ -564,11 +564,12 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 		hal_blit_rgb565(frame, fmt->w, fmt->h, r->src_x, r->src_y, r->src_w, r->src_h, fb, dst_x, dst_y, dst_w, dst_h);
 	g_gt_blit_us.fetch_add(rm_micros() - t0, std::memory_order_relaxed);
 	rm_fps_shown();
-	if (rm_settings_get("game.show_fps")) {  // "Show frame rate": over the picture's top-left corner
+	if (rm_settings_get("game.show_fps")) {  // "Show frame rate": over the picture's bottom-left corner
 		uint16_t w, h;
 		if (const uint16_t* img = rm_fps_image(rm_millis(), &w, &h)) {
-			hal_blit_rgb565(img, w, h, 0, 0, w, h, fb, dst_x + RM_FPS_MARGIN, dst_y + RM_FPS_MARGIN, w, h);
-			if (bits) shown_1bit_lost(fb, fmt, dst_y + RM_FPS_MARGIN, h);
+			const uint16_t y = dst_y + dst_h - RM_FPS_MARGIN - h;  // the systems' own notices are at the top
+			hal_blit_rgb565(img, w, h, 0, 0, w, h, fb, dst_x + RM_FPS_MARGIN, y, w, h);
+			if (bits) shown_1bit_lost(fb, fmt, y, h);
 		}
 	}
 	// The switch completes at the panel's next frame, while the game emulates
