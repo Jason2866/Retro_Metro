@@ -29,6 +29,7 @@ const size_t KICKSTART_SIZE = 256 * 1024;
 const uint32_t KICKSTART_13 = 0xc4f0f55f;  // CRC-32 of 1.3, revision 34.5
 const size_t MAX_DISKS = 12;  // Monkey Island 2 has 11
 const char CONTROLLER_SETTING[] = "game.amiga_controller";
+const char SAVE_DISK_SETTING[] = "game.amiga_save_disk";
 const int CHANGE_TIME = 75;  // frames that the drive is empty
 
 bool g_running, g_draw = true;
@@ -47,7 +48,7 @@ struct Late {
 		return frames && frames--;
 	}
 } g_select, g_start;
-std::string g_choice_file;  // there if the player has chosen pinball keys for this game
+std::string g_choice_file;  // there if the player has chosen pinball keys or a save disk for this game
 uint32_t g_buttons, g_before;
 int g_speed;
 struct Disk {
@@ -56,6 +57,8 @@ struct Disk {
 	uint8_t written[AM_TRACKS / 8];  // a bit for each track
 };
 std::vector<Disk> g_disks;
+size_t g_save_disk;     // its place in them, always the last, or 0: there is none
+bool g_offer_save_disk;  // L1 puts it in as well: SAVE_DISK_SETTING
 std::string g_disks_file;  // for what is written to them; empty: it isn't kept
 bool g_unsaved;            // something was written since
 int g_disk_rest;           // frames since the drive last read or wrote
@@ -226,6 +229,51 @@ struct disk_head_t {
 	uint32_t crc, tracks;
 };
 
+// Some games save only to a disk of the player's own. This one is empty and formatted as
+// by the Amiga (the "old" file system, which every version reads). Don't change what is on
+// it: kept files have only the tracks that were written since.
+const uint32_t SAVE_DISK_ID = 0x45564153;  // "SAVE", in place of a CRC-32
+
+bool add_save_disk() {
+	if (g_save_disk) return true;
+	uint8_t* const d = (uint8_t*)calloc(1, AM_DISK_SIZE);
+	if (!d) return false;
+	const auto put32 = [](uint8_t* p, uint32_t v) {
+		for (int i = 0; i < 4; i++) p[i] = (uint8_t)(v >> (24 - 8 * i));
+	};
+	const auto sum = [](const uint8_t* p) {  // that all of a block's numbers add up to 0
+		uint32_t s = 0;
+		for (int i = 0; i < 512; i += 4) s -= (uint32_t)p[i] << 24 | p[i + 1] << 16 | p[i + 2] << 8 | p[i + 3];
+		return s;
+	};
+	memcpy(d, "DOS", 3);
+	const uint32_t ROOT = 880, BLOCKS = 1760;
+	uint8_t *const root = d + ROOT * 512, *const map = root + 512;
+	put32(root, 2);
+	put32(root + 12, 72);  // entries for files
+	put32(root + 312, 0xffffffff);  // the map of free blocks is valid
+	put32(root + 316, ROOT + 1);
+	memcpy(root + 432, "\x04Save", 5);
+	put32(root + 508, 1);
+	put32(root + 20, sum(root));
+	for (uint32_t b = 2; b < BLOCKS; b++) {
+		const uint32_t bit = b - 2;  // in big-endian numbers of 32 bits, the lowest first
+		if (b != ROOT && b != ROOT + 1) map[4 + (bit / 32) * 4 + 3 - bit % 32 / 8] |= 1 << bit % 8;
+	}
+	put32(map, sum(map));
+	rm_rom_t f = {};
+	f.data = d;
+	f.size = AM_DISK_SIZE;
+	f.crc32 = SAVE_DISK_ID;
+	g_save_disk = g_disks.size();
+	g_disks.push_back({f, nullptr, {}});
+	return true;
+}
+
+size_t disks_offered() {
+	return g_disks.size() - (g_save_disk && !g_offer_save_disk);
+}
+
 uint32_t disks_size() {
 	size_t size = 0;
 	for (const Disk& d : g_disks) {
@@ -253,6 +301,8 @@ bool get_disks(StateFile* f, size_t end, bool take) {
 	for (size_t i = 0; f->tell() < end; i++) {
 		disk_head_t head;
 		if (f->get(&head, sizeof(head)) != sizeof(head) || head.tracks > AM_TRACKS) return false;
+		// Also if the player doesn't want it any more: what is on it must not get lost
+		if (i == g_disks.size() && head.crc == SAVE_DISK_ID && !add_save_disk()) return false;
 		Disk* const d = i < g_disks.size() && g_disks[i].file.crc32 == head.crc ? &g_disks[i] : nullptr;
 		if (!d && head.tracks && take) printf("amiga: disk %u has changed on the card, what was written to it isn't used\n", (unsigned)i + 1);
 		for (; head.tracks; head.tracks--) {
@@ -333,6 +383,7 @@ void stop() {
 		free(d.original);
 	}
 	g_disks.clear();
+	g_save_disk = 0;
 	g_unsaved = false;
 	free(g_frame_own);
 	g_frame = g_frame_own = nullptr;
@@ -340,14 +391,15 @@ void stop() {
 
 void keep_choice() {
 	if (g_choice_file.empty()) return;
-	if (!g_pinball) {
+	if (!g_pinball && !g_offer_save_disk) {
 		remove(g_choice_file.c_str());
 		return;
 	}
 	for (size_t i = 1; (i = g_choice_file.find('/', i)) != std::string::npos; i++)
 		mkdir(g_choice_file.substr(0, i).c_str(), 0755);
 	if (FILE* f = fopen(g_choice_file.c_str(), "w")) {
-		fprintf(f, "pinball keys\n");
+		if (g_pinball) fprintf(f, "pinball keys\n");
+		if (g_offer_save_disk) fprintf(f, "save disk\n");
 		fclose(f);
 	}
 }
@@ -355,13 +407,18 @@ void keep_choice() {
 void read_choice(const char* save_path) {
 	g_choice_file = save_path ? save_path : "";
 	if (save_path) g_choice_file = g_choice_file.substr(0, g_choice_file.rfind('.')) + ".cfg";
-	char line[16] = "";
+	g_pinball = g_offer_save_disk = false;
+	char line[16];
 	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
-		if (!fgets(line, sizeof(line), f)) line[0] = 0;
+		while (fgets(line, sizeof(line), f)) {
+			g_pinball |= !strncmp(line, "pinball keys", 12);
+			g_offer_save_disk |= !strncmp(line, "save disk", 9);
+		}
 		fclose(f);
 	}
-	g_pinball = !strncmp(line, "pinball keys", 12);
+	g_offer_save_disk = g_offer_save_disk && add_save_disk();
 	rm_settings_set(CONTROLLER_SETTING, g_pinball);
+	rm_settings_set(SAVE_DISK_SETTING, g_offer_save_disk);
 }
 
 void configure(const char*) {
@@ -370,8 +427,10 @@ void configure(const char*) {
 	if (!g_running) return;  // the setting is still the last game's
 	g_select = g_start = {};  // they opened the menu that was just closed
 	const bool pinball = rm_settings_get(CONTROLLER_SETTING) != 0;
-	if (pinball == g_pinball) return;
+	const bool save_disk = rm_settings_get(SAVE_DISK_SETTING) != 0 && add_save_disk();
+	if (pinball == g_pinball && save_disk == g_offer_save_disk) return;
 	g_pinball = pinball;
+	g_offer_save_disk = save_disk;
 	keep_choice();
 }
 
@@ -467,7 +526,7 @@ bool same_picture() {  // as when the player pressed something
 }
 
 void look_for_disk_change(int width) {
-	if (g_disks.size() < 2) return;
+	if (disks_offered() < 2 && !g_in) return;
 	const int i = g_strip_next;
 	g_strip_next = (i + 1) % STRIPS;
 	const uint32_t* p = (const uint32_t*)(g_frame + i * STRIP_LINES * width);
@@ -486,8 +545,10 @@ void look_for_disk_change(int width) {
 	if ((g_tried != 3 && !g_looked) || !same_picture()) return;
 	g_in_vain = 50;  // as long as it stays
 	// Not "insert disk 2": the program may still need the one that is in.
-	snprintf(g_notice_text, sizeof(g_notice_text), "DISK %u/%u  %sL1: NEXT", (unsigned)g_in + 1, (unsigned)g_disks.size(),
-	         g_pinball ? "SELECT+" : "");
+	char disk[16] = "SAVE DISK";
+	const unsigned games = (unsigned)(g_save_disk ? g_save_disk : g_disks.size());
+	if (!g_save_disk || g_in != g_save_disk) snprintf(disk, sizeof(disk), "DISK %u/%u", (unsigned)g_in + 1, games);
+	snprintf(g_notice_text, sizeof(g_notice_text), "%s  %sL1: NEXT", disk, g_pinball ? "SELECT+" : "");
 	g_notice = 2;
 }
 
@@ -512,19 +573,20 @@ uint32_t pinball_keys(uint8_t* want, uint32_t b) {
 }
 
 // The same in other games: with Select held, the buttons are the digits, in the order of
-// the Atari ST's. Games ask for a number from their manual, and for a saved game's name.
-uint32_t digit_keys(uint8_t* want, uint32_t b) {
+// the Atari ST's, and with Start held F1 to F10. Games ask for a number from their manual,
+// and for a saved game's name, and some open their menu with a function key.
+uint32_t number_keys(uint8_t* want, uint32_t b) {
 	static const uint32_t ORDER[] = {RM_BTN_UP, RM_BTN_RIGHT, RM_BTN_DOWN, RM_BTN_LEFT, RM_BTN_A,
 	                                 RM_BTN_B,  RM_BTN_X,     RM_BTN_Y,    RM_BTN_L,    RM_BTN_R};
-	if (!(b & RM_BTN_SELECT)) return b;
+	if (!(b & (RM_BTN_SELECT | RM_BTN_START))) return b;
 	for (int i = 0; i < 10; i++)
-		if (b & ORDER[i]) hold(want, (uint8_t)(0x01 + i));
+		if (b & ORDER[i]) hold(want, (uint8_t)((b & RM_BTN_SELECT ? 0x01 : 0x50) + i));
 	return 0;
 }
 
 void controls() {
 	uint8_t want[16] = {};
-	const uint32_t b = g_pinball ? pinball_keys(want, g_buttons) : digit_keys(want, g_buttons), pressed = b & ~g_before;
+	const uint32_t b = g_pinball ? pinball_keys(want, g_buttons) : number_keys(want, g_buttons), pressed = b & ~g_before;
 	g_before = b;
 	bool f11 = false, print = false;
 	const uint64_t kbd = g_kbd;
@@ -540,13 +602,13 @@ void controls() {
 		g_mouse_mode = !g_mouse_mode;
 		notice(g_mouse_mode ? "MOUSE" : "JOY");
 	}
-	if ((pressed & RM_BTN_L || (print && !g_print)) && g_disks.size() > 1) {
+	if ((pressed & RM_BTN_L || (print && !g_print)) && (disks_offered() > 1 || g_in)) {
 		am_insert(nullptr);  // first: the last thing written belongs to the old one
-		g_in = (g_in + 1) % g_disks.size();
+		g_in = g_in + 1 < disks_offered() ? g_in + 1 : 0;
 		g_changing = CHANGE_TIME;
 		char text[12];
 		snprintf(text, sizeof(text), "DISK %u", (unsigned)g_in + 1);
-		notice(text);
+		notice(g_save_disk && g_in == g_save_disk ? "SAVE DISK" : text);
 	}
 	if (g_changing && !--g_changing) am_insert(g_disks[g_in].file.data);
 	g_f11 = f11;
@@ -585,7 +647,8 @@ void controls() {
 
 	if (b & RM_BTN_X) hold(want, 0x40);       // space
 	if (b & RM_BTN_Y) hold(want, 0x44);       // Return
-	if (g_start.key(g_buttons & RM_BTN_START, g_buttons & RM_BTN_SELECT)) hold(want, 0x50);  // F1
+	const uint32_t others = g_pinball ? RM_BTN_SELECT : ~(uint32_t)RM_BTN_START;
+	if (g_start.key(g_buttons & RM_BTN_START, g_buttons & others)) hold(want, 0x50);  // F1
 	if (g_select.key(g_buttons & RM_BTN_SELECT, g_buttons & ~(uint32_t)RM_BTN_SELECT)) hold(want, 0x45);  // Esc
 	press_keys(want);
 
@@ -614,6 +677,7 @@ void draw_notice() {
 		{'7', {0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}}, {'8', {0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e}},
 		{'9', {0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c}}, {'0', {0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e}},
 		{'C', {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}}, {'+', {0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00}},
+		{'A', {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}}, {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04}},
 		{'D', {0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c}}, {'E', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
 		{'I', {0x0e, 0x04, 0x04, 0x04, 0x04, 0x04, 0x0e}}, {'J', {0x07, 0x02, 0x02, 0x02, 0x02, 0x12, 0x0c}},
 		{'K', {0x11, 0x12, 0x14, 0x18, 0x14, 0x12, 0x11}}, {'M', {0x11, 0x1b, 0x15, 0x15, 0x11, 0x11, 0x11}},
@@ -693,7 +757,7 @@ bool state_load(const char* path) {
 	StateFile in(path, false);
 	state_head_t head;
 	// What isn't a whole state leaves the game as it is
-	if (!in.is_open() || !get(&in, &head, sizeof(head)) || head.in >= g_disks.size() || head.changing > (uint32_t)CHANGE_TIME)
+	if (!in.is_open() || !get(&in, &head, sizeof(head)) || head.changing > (uint32_t)CHANGE_TIME)
 		return false;
 	const bool first = !memcmp(head.magic, MAGIC_1, sizeof(MAGIC_1));
 	if (!first && memcmp(head.magic, MAGIC, sizeof(MAGIC))) return false;
@@ -701,6 +765,7 @@ bool state_load(const char* path) {
 	if (!first && !get(&in, &disks, 4)) return false;
 	const size_t at = in.tell(), rest = machine_size();
 	if (disks > (size_t)s.st_size || (size_t)s.st_size < at + disks + rest || !get_disks(&in, at + disks, false)) return false;
+	if (head.in >= g_disks.size()) return false;
 	size_t writing = 0;
 	if (!first) {  // it says itself how long it is
 		int32_t v[3];
@@ -733,7 +798,9 @@ bool state_load(const char* path) {
 
 const char* info() {
 	static char text[48];
-	snprintf(text, sizeof(text), "Amiga 500, disk %u of %u", (unsigned)g_in + 1, (unsigned)g_disks.size());
+	if (g_save_disk && g_in == g_save_disk) return "Amiga 500, save disk";
+	snprintf(text, sizeof(text), "Amiga 500, disk %u of %u", (unsigned)g_in + 1,
+	         (unsigned)(g_save_disk ? g_save_disk : g_disks.size()));
 	return text;
 }
 

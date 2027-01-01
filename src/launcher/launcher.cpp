@@ -318,6 +318,7 @@ const std::vector<Menu>& menu_templates() {
 			{MI::SET, "", "Monitor (restarts the ST)", "game.st_monitor", 0, nullptr},
 			{MI::SET, "", "Controller", "game.st_controller", 0, nullptr},
 			{MI::SET, "", "Controller", "game.amiga_controller", 0, nullptr},
+			{MI::SET, "", "Save disk", "game.amiga_save_disk", 0, nullptr},
 			{MI::SET, "", IN_GAME_KEYBOARD, "input.keyboard", 0, nullptr},
 			{MI::SET, "", "USB mouse speed", "input.mouse", 0, nullptr},
 			{MI::SUB, "", "Buttons", "this", M_REMAP, nullptr},
@@ -528,7 +529,8 @@ bool row_applies(const MenuItem& it) {
 	    !strcmp(it.id, "input.mouse"))
 		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") ||
 		                           (!strcmp(it.id, "input.mouse") && !strcmp(game_sys()->info->id, "amiga")));
-	if (!strcmp(it.id, "game.amiga_controller")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "amiga");
+	if (!strcmp(it.id, "game.amiga_controller") || !strcmp(it.id, "game.amiga_save_disk"))
+		return ui && cur_sys() && !strcmp(game_sys()->info->id, "amiga");
 	if (!strcmp(it.label, IN_GAME_KEYBOARD))  // the controller settings have the same one for all systems
 		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") || !strcmp(game_sys()->info->id, "zxspectrum"));
 	if (!strcmp(it.id, "game.snes_late")) return ui && cur_sys() && !strcmp(game_sys()->info->id, "snes");

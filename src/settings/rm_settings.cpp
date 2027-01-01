@@ -75,6 +75,7 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"game.st_drive_b", RM_SET_CHOICE, 0, 0, 0, 0, ST_DRIVE_B, nullptr},  // the same
 	{"game.st_hard_disk", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},  // the same
 	{"game.amiga_controller", RM_SET_CHOICE, 0, 0, 0, 0, AMIGA_CONTROLLER, nullptr},  // the same
+	{"game.amiga_save_disk", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},  // the same
 	{"game.slot", RM_SET_RANGE, 1, 1, 4, 1, nullptr,
 	 nullptr},     // save-state slot  // crop overscan (NES: 8 lines top and bottom)
 	{"game.show_fps", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},

@@ -20,6 +20,7 @@ How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn
 | The game waits for another disk, or **DISK 1/2 L1: NEXT** appears | [Change the disk](#changing-disks) |
 | "Software Failure" after a disk change | The disk was changed too early. Start the game again, and change only when it asks |
 | The game asks for a word or a code | That is in the game's printed manual. Numbers can be typed [with the controller](#controls), words need a USB keyboard |
+| The game asks for a save disk | [Switch it on](#saving) in the in-game menu |
 | The game stops while loading | It may need a newer Amiga, or the image isn't complete. Look for another version of it |
 
 ## Files on the card
@@ -57,7 +58,8 @@ The controller starts as the joystick. **R1** makes it the mouse, and back. **JO
 - **Many games wait for a mouse click** before they start, since joystick and mouse are in ports of their own. That is why B does both.
 - Most games have a single fire button, and **up** is often jump.
 - With **Select** held, the buttons are the digits: up 1, right 2, down 3, left 4, A 5, B 6, X 7, Y 8, L1 9, R1 0. Y alone is Return. That is enough for games that ask for a number from their manual, such as Monkey Island 2.
-- Start and Select press their key when you let them go, and not if you pressed both: that opens the in-game menu.
+- With **Start** held, the same buttons are F1 to F10: up F1, right F2, down F3, left F4, A F5, B F6, X F7, Y F8, L1 F9, R1 F10. F5 (Start and A) opens Monkey Island 2's own menu.
+- Start and Select press their key when you let them go, and not if you pressed another button with them. Both together open the in-game menu.
 - The buttons can be changed in the in-game menu (**Select + Start**, or the controller's Home button) under **Buttons**.
 
 **Pinball games** such as Pinball Dreams listen only to the keyboard. Set **Controller** to **Pinball keys** in the in-game menu, and the controller presses these keys instead of being the joystick. The choice is kept for this game only.
@@ -99,13 +101,14 @@ Games load as slowly as on an Amiga, since many of them rely on the drive's timi
 - **To have the original disks back,** quit the game and delete that file. If **Load state on start** is on, switch it off or delete the `.auto` file with the same name as well: that state has the changed disks in it.
 - Changes are written to the card a few seconds after the Amiga has stopped using its drive, when you open the in-game menu and when you quit. Don't switch the board off right after a game has saved.
 - If you replace a game's image on the card by another version, the changes to the old one no longer count.
+- **Some games save only to a disk of your own**, and ask for a "save disk" or "save game disk". Set **Save disk** to on in the in-game menu: an empty, formatted disk then follows the game's last one. Press **L1** until **SAVE DISK** appears, and save. To go on playing, press L1 until the disk is in that the game asks for. The setting and what is on the disk are kept for this game only. If you switch it off, L1 skips the disk, but what is on it stays.
 - **Save state** keeps the whole computer with its disks. Loading a state takes the disks back to how they were then.
 - Only the Amiga's normal disk format is kept. What a game writes in a format of its own is lost when the drive moves on.
 
 ## What is missing
 
 - newer Amigas and their graphics (Amiga 1200, AGA), and faster processors
-- a second disk drive, a hard disk, and empty disks of your own
+- a second disk drive, a hard disk, and more than one save disk
 - stereo: the channels are mixed
 - a second joystick, so no games for two players at once
 - interlace, which a few programs use for twice the lines: only half of them are seen at a time
