@@ -64,6 +64,12 @@ typedef struct {
 	// show it (the size, no memory): the same frame then comes to present().
 	bool (*present_1bit)(const uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* rect, bool refit,
 	                     void* ctx);
+	// Optional: like present(), for a machine with draw_to(), without a copy: the
+	// platform keeps `frame` and returns another buffer for the next picture. What
+	// is in `frame` stays as it is until that buffer comes back from here. NULL if
+	// it can't: the same frame then comes to present().
+	uint16_t* (*present_swap)(uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* rect, bool refit,
+	                          void* ctx);
 } rm_game_platform_t;
 
 typedef enum {

@@ -51,7 +51,8 @@ bool g_unsaved;            // something was written since
 int g_disk_rest;           // frames since the drive last read or wrote
 size_t g_in;    // the one in the drive
 int g_changing;  // frames until it is there: some programs must see the drive empty first
-uint16_t* g_frame;
+uint16_t* g_frame;      // the picture, here or in a buffer from draw_to()
+uint16_t* g_frame_own;
 rm_video_format_t g_format = {AM_WIDTH, AM_LINES, 4, 3, 0, 0, 0, 0};
 std::atomic<uint64_t> g_kbd;  // usages 0-5 and the modifiers, a byte each: one whole report
 uint8_t g_keys[16];           // held, a bit for each of the Amiga's keys
@@ -323,8 +324,8 @@ void stop() {
 	}
 	g_disks.clear();
 	g_unsaved = false;
-	free(g_frame);
-	g_frame = nullptr;
+	free(g_frame_own);
+	g_frame = g_frame_own = nullptr;
 }
 
 void keep_choice() {
@@ -385,7 +386,10 @@ bool start_file(const char* path, uint32_t rate, const char* save_path, char* er
 		stop();
 		return false;
 	}
-	g_frame = (uint16_t*)calloc(2 * AM_WIDTH * AM_LINES, 2);
+	// Aligned to the board's cache lines, as the scaling hardware reads it from here
+	const size_t size = (2 * AM_WIDTH * AM_LINES * 2 + 127) & ~127u;
+	g_frame = g_frame_own = (uint16_t*)aligned_alloc(128, size);
+	if (g_frame) memset(g_frame, 0, size);
 	g_running = rate == AM_RATE && g_frame && am_init(kickstart.data, kickstart.size);
 	free(kickstart.data);
 	if (!g_running) {
@@ -760,6 +764,7 @@ const rm_machine_t g_machine = {
 	nullptr,  // frame_1bit
 	// Not while it loads or writes. Some games never stop the motor.
 	[]() { return !g_running || (g_disk_rest > 50 && !am_disk_motor()) || g_disk_rest > 250; },
+	[](uint16_t* buffer) { g_frame = buffer; },
 };
 
 }  // namespace

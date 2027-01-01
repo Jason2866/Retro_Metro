@@ -582,7 +582,8 @@ static void present_now(const uint16_t* frame, const rm_video_format_t* fmt, con
 //
 // The blit can be slow, and it used to run on the game task, so fewer
 // frames were shown. Now the game copies its frame into a staging buffer
-// (~0.3 ms) and hands it to this task on core 0, which blits and swaps
+// (~0.3 ms; larger ones are swapped for it, see fill_stage()) and hands it
+// to this task on core 0, which blits and swaps
 // while the game emulates the next frame. A frame that comes while the last
 // one is still being blitted is skipped; the game never waits.
 //
@@ -598,6 +599,7 @@ static bool g_pwaiting;            // g_pmutex guards it, g_pbusy, g_job_next an
 static SemaphoreHandle_t g_pmutex;
 static const size_t STAGE_CAP = 640 * 400 * 2;  // the largest frame (Atari ST, monochrome)
 static uint16_t* g_stage_arena;    // the one of the two that is in the arena, if any
+static uint16_t* g_stage_heap[2];  // the others, to free: with present_swap() the game draws in them too
 static std::atomic<bool> g_pbusy{false};  // a frame handed over and not yet on screen
 static std::atomic<bool> g_pending_refit{false};  // a refit asked for while a frame was skipped
 static SemaphoreHandle_t g_psem;
@@ -636,8 +638,10 @@ static void presenter_task(void*) {
 }
 
 static void free_stages() {
-	if (g_stage != g_stage_arena) free(g_stage);  // (the arena's is given back with it)
-	if (g_stage_next != g_stage_arena) free(g_stage_next);
+	for (uint16_t*& b : g_stage_heap) {  // (the arena's is given back with it)
+		free(b);
+		b = nullptr;
+	}
 	g_stage = g_stage_next = g_stage_arena = nullptr;
 	for (Shown1bit& s : g_shown_1bit) {
 		free(s.bits);
@@ -650,29 +654,42 @@ static void present_idle() {
 	while (g_pbusy) vTaskDelay(1);
 }
 
-// Gives the presenter a frame, on the game task.
-static void hand_over(const uint16_t* frame, size_t bytes, const rm_video_format_t* fmt, const rm_video_rect_t* r,
-                      bool refit, bool bits) {
+// The frame for one of the buffers: copied, or with `swap` put in its place, and the
+// game gets what was there. An Amiga's picture of twice the width took 6 ms to copy.
+static void fill_stage(uint16_t*& stage, const uint16_t*& frame, size_t bytes, bool swap) {
+	if (swap) {
+		uint16_t* const was = stage;
+		stage = (uint16_t*)frame;
+		frame = was;
+	} else if (stage != frame) {  // (shown again after the menu, it can be there already)
+		memcpy(stage, frame, bytes);
+	}
+}
+
+// Gives the presenter a frame, on the game task. With `swap` (only if there is a
+// second buffer) returns the one that the game has instead of the frame's now.
+static const uint16_t* hand_over(const uint16_t* frame, size_t bytes, const rm_video_format_t* fmt,
+                                 const rm_video_rect_t* r, bool refit, bool bits, bool swap = false) {
 	if (refit) g_pending_refit = true;
 	if (g_pbusy && !g_stage_next) {  // still on the last one: skip this frame
 		g_gt_skips.fetch_add(1, std::memory_order_relaxed);
-		return;
+		return frame;
 	}
 	if (g_stage_next) {
 		xSemaphoreTake(g_pmutex, portMAX_DELAY);
 		const bool busy = g_pbusy;
 		if (busy) {  // this frame is next
 			if (g_pwaiting) g_gt_skips.fetch_add(1, std::memory_order_relaxed);
-			memcpy(g_stage_next, frame, bytes);
+			fill_stage(g_stage_next, frame, bytes, swap);
 			g_job_next = {*fmt, *r, g_pending_refit || (g_pwaiting && g_job_next.refit), bits};
 			g_pending_refit = false;
 			g_pwaiting = true;
 		}
 		xSemaphoreGive(g_pmutex);
-		if (busy) return;
+		if (busy) return frame;
 	}
 	// The presenter is idle until g_psem
-	memcpy(g_stage, frame, bytes);
+	fill_stage(g_stage, frame, bytes, swap);
 	g_job.fmt = *fmt;
 	g_job.rect = *r;
 	g_job.refit = g_pending_refit;
@@ -684,6 +701,7 @@ static void hand_over(const uint16_t* frame, size_t bytes, const rm_video_format
 	g_s.rect = *r;
 	g_pbusy = true;
 	xSemaphoreGive(g_psem);
+	return frame;
 }
 
 static const rm_game_platform_t g_game_platform = {
@@ -727,6 +745,11 @@ static const rm_game_platform_t g_game_platform = {
 			return false;
 		hand_over(frame, (size_t)fmt->w * fmt->h / 8, fmt, r, refit, true);
 		return true;
+	},
+	[](uint16_t* frame, const rm_video_format_t* fmt, const rm_video_rect_t* r, bool refit, void*) -> uint16_t* {
+		const size_t bytes = (size_t)fmt->w * fmt->h * 2;
+		if (!g_stage || !g_stage_next || !g_psem || bytes > STAGE_CAP) return nullptr;
+		return (uint16_t*)hand_over(frame, bytes, fmt, r, refit, false, true);
 	},
 };
 
@@ -860,11 +883,11 @@ static bool game_start_now(const rm_system_t* sys, const rm_entry_t* entry, char
 	// game task as before.
 	g_stage = (uint16_t*)rm_arena_alloc(STAGE_CAP);
 	g_stage_arena = g_stage;
-	if (!g_stage) g_stage = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
+	if (!g_stage) g_stage = g_stage_heap[0] = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
 	const bool has_1bit = rm_game_machine()->frame_1bit;
 	// Only where it helps: the GBA needs all its time and gains nothing from it
 	if (has_1bit || !strcmp(sys->info->id, "amiga"))
-		g_stage_next = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
+		g_stage_next = g_stage_heap[1] = (uint16_t*)heap_caps_aligned_alloc(128, STAGE_CAP, MALLOC_CAP_SPIRAM);
 	if (has_1bit) {
 		for (Shown1bit& s : g_shown_1bit) s.bits = (uint16_t*)heap_caps_malloc(STAGE_CAP / 16, MALLOC_CAP_SPIRAM);
 	}

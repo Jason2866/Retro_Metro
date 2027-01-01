@@ -37,6 +37,7 @@ struct Game {
 	rm_video_format_t fmt{};
 	rm_video_rect_t rect{};
 	bool refit = false;           // the next present() clears the borders
+	const uint16_t* swapped = nullptr;  // the last picture, if the platform has its buffer now
 	uint16_t vx = 0, vy = 0, vw = RM_SCREEN_W, vh = RM_SCREEN_H;  // the viewport
 	uint32_t start_ms = 0;        // pacing: frame N is due at start_ms + N / fps
 	uint64_t frames = 0;
@@ -63,10 +64,22 @@ std::string slot_path() {
 	return g.stem + ".state" + std::to_string(rm_settings_get("game.slot"));
 }
 
-void present(bool refit) {
+// `drawn`: the machine has made a new picture since the last call.
+void present(bool refit, bool drawn) {
 	const uint16_t* bits = g.p.present_1bit && g.m->frame_1bit ? g.m->frame_1bit() : nullptr;
 	if (bits && g.p.present_1bit(bits, &g.fmt, &g.rect, refit, g.p.ctx)) return;
-	if (g.p.present) g.p.present(g.m->frame(), &g.fmt, &g.rect, refit, g.p.ctx);
+	if (drawn) {
+		g.swapped = nullptr;
+		if (g.p.present_swap && g.m->draw_to) {
+			uint16_t* const frame = (uint16_t*)g.m->frame();
+			if (uint16_t* const next = g.p.present_swap(frame, &g.fmt, &g.rect, refit, g.p.ctx)) {
+				g.m->draw_to(next);
+				g.swapped = frame;
+				return;
+			}
+		}
+	}
+	if (g.p.present) g.p.present(g.swapped ? g.swapped : g.m->frame(), &g.fmt, &g.rect, refit, g.p.ctx);
 }
 
 // The picture's size and shape this frame, fitted with this system's video settings.
@@ -116,6 +129,7 @@ bool rm_game_start(const rm_game_platform_t* platform, const char* system_id, co
 		if (st != RM_ROM_OK) return snprintf(err, cap, "%s", rm_rom_status_str(st)), false;
 	}
 	g.p = *platform;
+	g.swapped = nullptr;
 	g.m = m;
 	g.sys = system_id;
 	g.stem = saves_stem ? saves_stem : "";
@@ -224,7 +238,7 @@ rm_game_event_t rm_game_tick(uint32_t held) {
 	if (catchup > 1) s_catchup_frames += catchup - 1;
 	if (ran) {
 		if (m->video_format && memcmp(m->video_format(), &g.fmt, sizeof(g.fmt))) fit();  // the game changed video mode
-		present(g.refit);
+		present(g.refit, true);
 		g.refit = false;
 		// Keep the battery save current: a power cut loses at most a few seconds.
 		if ((g.frames - g.last_battery) * 1000.0 / m->fps >= RM_GAME_BATTERY_SAVE_MS && (!m->may_save || m->may_save())) {
@@ -251,7 +265,7 @@ void rm_game_resume(void) {
 	restart_pacing();  // carry on from the paused frame, not from the clock
 	if (g.p.audio_resume) g.p.audio_resume(g.p.ctx);
 	// Show the picture again at once (the menu covered it).
-	present(true);
+	present(true, false);
 	g.refit = false;
 }
 
