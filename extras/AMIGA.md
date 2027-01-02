@@ -116,12 +116,13 @@ It is the file `/retro_metro/saves/amiga/Hard disk.hdf`, with 50 MB. Retro_Metro
 - **Wait about five seconds** after a program has written to the disk before you quit or switch the board off. AmigaDOS finishes its work only then. If you were too early, Kickstart 1.3 says that the disk "is not validated". Start once with Kickstart 2.04, which repairs it, or with a Workbench 1.3 disk.
 - **Your own image:** replace the file with an `.hdf` of up to 2 GB that has a single file system and no partition table ("RDB"). Kickstart 1.3 reads only the "old" file system (OFS), 2.04 also the faster one (FFS). If the file can't be used, **NO HARD DISK** appears.
 - **Save states don't contain the hard disk.** If it has changed since the state was saved, **HARD DISK IS READ ONLY** appears when you load the state. The Amiga remembers parts of the old disk then, and writing would damage it. After a restart everything is normal again.
+- To put files on it from your computer, see [below](#files-from-your-computer).
 
 ## Workbench
 
 If there is a Kickstart in `/bios`, the list of games also has **Amiga Workbench**. It starts the Amiga as a computer, without a game. You need a Workbench of your own: it isn't part of Retro_Metro.
 
-- **From the hard disk:** if the [hard disk](#hard-disk) has a Workbench on it, the Amiga starts from it.
+- **From the hard disk:** if the [hard disk](#hard-disk) has a Workbench on it, the Amiga starts from it. [amiga_hard.py](#files-from-your-computer) puts it there from your disks.
 - **From floppy disks:** copy them to `/bios` as `.adf` or `.adz`, or as a `.zip` with "Workbench" in its name. The disks with "Workbench" in their names come first, the others follow by name, up to seven. **L1** puts in the next one. The last one is always an empty disk, and what you write to it is kept.
 - **Without either,** Kickstart 2.04 only shows its start picture, or a window for typing commands if there is an empty hard disk.
 
@@ -130,6 +131,41 @@ This entry has settings of its own: the newest Kickstart on the card, 4 MB of fa
 The Workbench has to fit the Kickstart: **Workbench 2.04 for Kickstart 2.04**, 3.1 for 3.1. Workbench 1.3 is for Kickstart 1.3, which you choose in the in-game menu.
 
 If Workbench 2.04 is started from floppy disks, it asks for the keyboard each time. Answer `0` and Return.
+
+## Files from your computer
+
+`extras/tools/amiga_hard.py` puts files on the hard disk while it is on your computer. It needs Python 3.8 or newer. `amiga_hard_gui.py` is the same with a window to drop files on, and needs Qt (see the beginning of that file).
+
+1. Quit the Amiga, and copy `/retro_metro/saves/amiga/Hard disk.hdf` from the card to your computer. If there is none yet, make one with `--new`, or with **New** in the window.
+2. Add what you want:
+
+   ```sh
+   extras/tools/amiga_hard.py "Hard disk.hdf" --workbench Workbench.adf Extras.adf Fonts.adf
+   extras/tools/amiga_hard.py "Hard disk.hdf" --to Tools FILE_OR_FOLDER
+   ```
+
+3. Copy the file back to the card.
+
+Archives (`.lha`) are unpacked, and new folders get an icon, since the Workbench doesn't show them otherwise. The keyboard is set to American: for a German one, set [USB keyboard layout](#controls) in the in-game menu. A new disk has 100 MB (`--size` changes that) and the faster file system, which Kickstart 1.3 can't read: add `--ofs` if you need it there.
+
+## WHDLoad
+
+[WHDLoad](https://whdload.de) starts games from the hard disk that were made for floppy disks. It needs Kickstart 2.04 or newer and fast RAM, as **Amiga Workbench** has them. It isn't part of Retro_Metro either. Get these files:
+
+- `WHDLoad_usr.lha` from [whdload.de](https://whdload.de)
+- `skick346.lha` from [Aminet](https://aminet.net/package/util/boot/skick346)
+- your Kickstart 1.3 for the Amiga 500 (34.5, 256 KB), which many games need in addition
+
+```sh
+extras/tools/amiga_hard.py "Hard disk.hdf" --whdload WHDLoad_usr.lha skick346.lha kickstart13.rom
+extras/tools/amiga_hard.py "Hard disk.hdf" --to Games Game.lha
+```
+
+- **A game** has to be installed for WHDLoad, from your own disks with the installers on whdload.de, or as a folder or archive that is installed already. Open its folder on the Workbench and click its icon twice.
+- **Without a Workbench,** WHDLoad runs from the command window too. With a USB keyboard, type `CD Games/Game` and then `WHDLoad Game.slave PRELOAD`. This works only if the hard disk has no `S/Startup-Sequence`.
+- **To quit a game,** press the key that its manual names, often F10 or `*` on the number pad. On the Amiga 500's processor that doesn't work in every game: choose **Reset game** in the in-game menu then.
+- Games for AGA, or ones that need a faster processor or more than 512 KB of chip memory, don't run.
+- Save games with **Save state**, or in the game itself: that is kept on the hard disk.
 
 ## More memory
 
