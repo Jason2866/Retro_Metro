@@ -140,8 +140,8 @@ bool rm_kickstart_version(const char* path, unsigned* version, unsigned* revisio
 	if (!read || h[0] != 0x11 || h[1] != (st.st_size == SIZE ? 0x11 : 0x14) || h[2] != 0x4e || h[3] != 0xf9) return false;
 	*version = h[12] << 8 | h[13];
 	*revision = h[14] << 8 | h[15];
-	// 3.0 was made for newer processors only, and so were the later ones of 3.1
-	return *version != 39 && *version <= 40 && (*version != 40 || *revision <= 63);
+	// 3.0 was made for newer processors only, and so were all others of 3.1
+	return *version < 39 || (*version == 40 && *revision == 63);
 }
 
 const char* const* rm_spectrum_rom_names(bool is128) {

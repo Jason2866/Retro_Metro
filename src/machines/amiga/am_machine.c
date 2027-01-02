@@ -244,7 +244,10 @@ void am_insert(int drive, uint8_t* adf) {
 }
 
 void am_second_drive(bool there) {
-	if (!there) am_insert(1, NULL);
+	if (!there) {
+		am_insert(1, NULL);
+		g_drive[1].motor = g_drive[1].selected = false;
+	}
 	g_second = there;
 }
 

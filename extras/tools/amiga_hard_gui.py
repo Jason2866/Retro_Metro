@@ -145,6 +145,15 @@ class Window(QWidget):
             told = step(disk)
         return disk, told
 
+    def read(self, what, paths):
+        """What is in these files, or None. The steps are done again after each change, and
+        must not find other files then."""
+        try:
+            return [i for path in paths for i in what(path)]
+        except (DiskError, OSError) as e:
+            self.failed(f"Not added: {e}")
+            return None
+
     def do(self, step):
         """False: it couldn't be done, and the disk is as it was"""
         self.setCursor(Qt.CursorShape.WaitCursor)
@@ -165,9 +174,12 @@ class Window(QWidget):
 
     def add(self, paths, to):
         for path in map(os.path.abspath, paths):
+            items = self.read(amiga_hard.scan, [path])
+            if items is None:
+                continue
 
-            def step(disk, path=path, there="refuse"):
-                amiga_hard.add_files(disk, [path], to, there)
+            def step(disk, items=items, there="refuse"):
+                amiga_hard.add_files(disk, items, to, there)
 
             try:
                 self.do(step)
@@ -178,8 +190,8 @@ class Window(QWidget):
 
     def undo(self):
         if self.steps:
+            self.disk, _ = self.build(self.steps[:-1])
             self.steps.pop()
-            self.disk, _ = self.build(self.steps)
             self.show_disk()
 
     def save(self):
@@ -307,14 +319,16 @@ class Window(QWidget):
     def pick_workbench(self):
         if self.explain("Workbench", WORKBENCH):
             paths = self.pick("Workbench disks", "Amiga disks (*.adf *.adz *.zip)")
-            if paths:
-                self.do(lambda disk: amiga_hard.add_workbench(disk, paths))
+            disks = self.read(amiga_hard.floppies, paths)
+            if disks:
+                self.do(lambda disk: amiga_hard.add_workbench(disk, disks))
 
     def pick_whdload(self):
         if self.explain("WHDLoad", WHDLOAD):
             paths = self.pick("WHDLoad")
-            if paths:
-                self.do(lambda disk: amiga_hard.add_whdload(disk, paths))
+            files = self.read(lambda path: amiga_hard.read_whdload([path]), paths)
+            if files:
+                self.do(lambda disk: amiga_hard.add_whdload(disk, files))
 
     def new_folder(self):
         to = self.chosen_folder()

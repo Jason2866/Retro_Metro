@@ -232,6 +232,8 @@ const char* am_hard_open(const char* path) {
 }
 
 void am_hard_close(void) {
+	// The last chance for what the Amiga believes is written
+	for (int i = 0; i < 3 && g_fd >= 0 && !flush_all(); i++) {}
 	am_hard_sync();
 	if (g_fd >= 0) close(g_fd);
 	g_fd = -1;

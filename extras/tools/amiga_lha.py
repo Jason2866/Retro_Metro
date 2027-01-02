@@ -48,6 +48,8 @@ class Code:
 
     def __init__(self, lengths):
         self.longest = max(lengths, default=0)
+        if self.longest > 16:  # before the table gets too large
+            raise LhaError("it is damaged")
         self.table = []
         for length in range(1, self.longest + 1):
             for symbol, n in enumerate(lengths):

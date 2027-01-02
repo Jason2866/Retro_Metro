@@ -47,6 +47,7 @@ window to drop the files on; that one needs Qt.
 """
 
 import argparse
+import copy
 import gzip
 import io
 import os
@@ -105,6 +106,13 @@ class New:
     def __init__(self, name, data=None, items=None, path="", date=None, protection=0, comment=b""):
         self.name, self.data, self.items, self.path = name, data, items, path
         self.date, self.protection, self.comment = date or amiga_date(time.time()), protection, comment[:79]
+
+    def copy(self):
+        """HardDisk.add() may change the one that it gets"""
+        new = copy.copy(self)
+        if self.items is not None:
+            new.items = [i.copy() for i in self.items]
+        return new
 
 
 class Entry:
@@ -564,9 +572,19 @@ def give_icon(disk, folder, name):
             return
 
 
-def add_files(disk, paths, to=(), there="refuse", packed=False):
-    """Files, folders and archives of this computer, into the folder with the path `to`"""
-    items = [i for path in paths for i in scan(path, packed)]
+def give_icons(disk, folder, items):
+    """To the new folders, and to those in them. Where some have icons, whoever made them
+    didn't want the others to be seen."""
+    for i in items:
+        inside = i.items is not None and disk.find(folder, i.name)
+        if inside:
+            give_icon(disk, folder, i.name)
+            if not any(k.name.lower().endswith(b".info") for k in i.items):
+                give_icons(disk, inside, i.items)
+
+
+def add_files(disk, items, to=(), there="refuse"):
+    """What scan() found, into the folder with the path `to`"""
     folder = disk.root
     for name in to:
         if not disk.find(folder, name):
@@ -576,10 +594,9 @@ def add_files(disk, paths, to=(), there="refuse", packed=False):
         if folder and folder.items is None:
             raise DiskError(f"{text(name)} on the hard disk is a file, not a folder")
         folder = folder or disk.make_folder(above, New(name))
+    items = [i.copy() for i in items]
     disk.add(items, folder, there)
-    for i in items:
-        if i.items is not None:
-            give_icon(disk, folder, i.name)
+    give_icons(disk, folder, items)
 
 
 def copy_of(disk, folder):
@@ -594,31 +611,30 @@ def copy_of(disk, folder):
     return items
 
 
-def add_workbench(disk, paths):
-    """Returns what was done, as lines of text"""
+def add_workbench(disk, disks):
+    """What floppies() found. Returns what was done, as lines of text"""
     told, top = [], False
-    for path in paths:
-        for name, floppy in floppies(path):
-            label = (floppy.label.decode("latin-1") + " " + name).lower()
-            own = floppy.label.decode("latin-1").lower()
-            items = copy_of(floppy, floppy.root)
-            if "install" in own or ("install" in label and "workbench" not in own):
-                told.append(f"{name}: left out, it is only for installing on an Amiga")
-                continue
-            to = []
-            # Some of those disks have at their top what belongs into the folder, others the folder itself
-            for word, folder in (("font", b"Fonts"), ("locale", b"Locale"), ("storage", b"Storage")):
-                if word in own and not disk_has(items, folder):
-                    to = [folder]
-            if to:
-                items = [i for i in items if i.name.lower() not in (b"disk.info", b".info")]
-            if disk.root.items:  # the icons of two disks may have the same place
-                for i in items:
-                    if i.items is None and i.name.lower().endswith(b".info"):
-                        i.data = unplaced(i.data)
-            kept = disk.add(items, disk.folder(to), "keep")
-            top = top or disk_has(items, b"S")
-            told.append(f"{name}: added{' to ' + text(to[0]) if to else ''}" + (f", already there: {kept}" if kept else ""))
+    for name, floppy in disks:
+        label = (floppy.label.decode("latin-1") + " " + name).lower()
+        own = floppy.label.decode("latin-1").lower()
+        items = copy_of(floppy, floppy.root)
+        if "install" in own or ("install" in label and "workbench" not in own):
+            told.append(f"{name}: left out, it is only for installing on an Amiga")
+            continue
+        to = []
+        # Some of those disks have at their top what belongs into the folder, others the folder itself
+        for word, folder in (("font", b"Fonts"), ("locale", b"Locale"), ("storage", b"Storage")):
+            if word in own and not disk_has(items, folder):
+                to = [folder]
+        if to:
+            items = [i for i in items if i.name.lower() not in (b"disk.info", b".info")]
+        if disk.root.items:  # the icons of two disks may have the same place
+            for i in items:
+                if i.items is None and i.name.lower().endswith(b".info"):
+                    i.data = unplaced(i.data)
+        kept = disk.add(items, disk.folder(to), "keep")
+        top = top or disk_has(items, b"S")
+        told.append(f"{name}: added{' to ' + text(to[0]) if to else ''}" + (f", already there: {kept}" if kept else ""))
     # Workbench 2.04 would ask for the keyboard at its first start. Retro_Metro translates the
     # keys of a German one itself, for an Amiga with the American one.
     archive = disk.root
@@ -638,13 +654,26 @@ def disk_has(items, name):
     return any(i.name.lower() == name.lower() and i.items is not None for i in items)
 
 
-def add_whdload(disk, paths):
-    """WHDLoad's archive, the one with the relocation files, and Kickstarts, in any order"""
-    told = []
+def read_whdload(paths):
+    """(name, path, contents) of each file: a list of New for an archive, else its bytes"""
+    found = []
     for path in paths:
-        name = os.path.basename(path)
-        if name.lower().endswith((".lha", ".lzh")):
-            items = from_archive(path)
+        if path.lower().endswith((".lha", ".lzh")):
+            contents = from_archive(path)
+        else:
+            with open(path, "rb") as f:
+                contents = f.read(1 << 20)
+        found.append((os.path.basename(path), path, contents))
+    return found
+
+
+def add_whdload(disk, files):
+    """What read_whdload() found: WHDLoad's archive, the one with the relocation files, and
+    Kickstarts, in any order"""
+    told = []
+    for name, path, contents in files:
+        if isinstance(contents, list):
+            items = [i.copy() for i in contents]
             own = next((i for i in items if i.name.lower() == b"whdload" and i.items is not None), None)
             kicks = next((i for i in items if i.name.lower() == b"kickstarts" and i.items is not None), None)
             if own:
@@ -662,12 +691,10 @@ def add_whdload(disk, paths):
                 told.append(f"{name}: {len(tables)} relocation files added to Devs/Kickstarts")
                 continue
             raise DiskError(f"{name} is neither WHDLoad nor the relocation files. Add a game without --whdload")
-        with open(path, "rb") as f:
-            data = f.read(1 << 20)
-        kick = KICKSTARTS.get(zlib.crc32(data))
+        kick = KICKSTARTS.get(zlib.crc32(contents))
         if not kick:
             raise DiskError(f"{name} isn't a Kickstart that WHDLoad uses: 34.5 (1.3), 33.180 (1.2) or 40.63 (3.1), unchanged")
-        disk.add([New(kick.encode(), data, path=path)], disk.folder([b"Devs", b"Kickstarts"]), "replace")
+        disk.add([New(kick.encode(), contents, path=path)], disk.folder([b"Devs", b"Kickstarts"]), "replace")
         told.append(f"{name}: added as Devs/Kickstarts/{kick}")
     return told
 
@@ -748,12 +775,12 @@ def main():
             show(disk.root)
             print(f"{text(disk.label)}: {SYSTEMS[disk.data[3]]}, {disk.free() // 1024} KB free")
             return
-        told += add_workbench(disk, a.workbench) if a.workbench else []
-        told += add_whdload(disk, a.whdload) if a.whdload else []
+        told += add_workbench(disk, [d for path in a.workbench for d in floppies(path)]) if a.workbench else []
+        told += add_whdload(disk, read_whdload(a.whdload)) if a.whdload else []
         paths = []
         for path in a.files:
             paths += inside(path) if os.path.isdir(path) and path.endswith(("/", os.sep)) else [path]
-        add_files(disk, paths, folder_path(a.to), "replace" if a.replace else "refuse", a.packed)
+        add_files(disk, [i for path in paths for i in scan(path, a.packed)], folder_path(a.to), "replace" if a.replace else "refuse")
         write(disk, a.image, before)
     except Exists as e:
         sys.exit(f"amiga_hard: {e}; --replace replaces files. Nothing was added.")

@@ -39,7 +39,7 @@ How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn
 
 The Kickstart is the Amiga's built-in software. It isn't part of Retro_Metro: copy **Kickstart 1.3** for the Amiga 500 (revision 34.5) to `/bios`. The file has 256 KB, and its name doesn't matter.
 
-**Other versions** can be in `/bios` as well: 1.2, 2.04, 2.05, and the 3.1 for the Amiga 500 (revision 40.63). Files of 256 and 512 KB are recognized by what is in them. Those for an Amiga 1200, 3000 or 4000 need a faster processor and aren't offered.
+**Other versions** can be in `/bios` as well: 1.2, 2.04, 2.05, and the 3.1 for the Amiga 500 (revision 40.63). Files of 256 and 512 KB are recognized by what is in them. Those for an Amiga 1200, 4000 or CD32 need a faster processor and aren't offered. The 2.04 for an Amiga 3000 needs one too, but has the same version number as the other 2.04: don't copy it.
 
 1.3 is used if it is there, since most games were made for it. To change it, open **Kickstart** in the in-game menu. The Amiga restarts, and the choice is kept for this game only. Only 1.3 and 2.04 (37.175) have been tried.
 
@@ -146,7 +146,7 @@ If Workbench 2.04 is started from floppy disks, it asks for the keyboard each ti
 
 3. Copy the file back to the card.
 
-Archives (`.lha`) are unpacked, and new folders get an icon, since the Workbench doesn't show them otherwise. The keyboard is set to American: for a German one, set [USB keyboard layout](#controls) in the in-game menu. A new disk has 100 MB (`--size` changes that) and the faster file system, which Kickstart 1.3 can't read: add `--ofs` if you need it there.
+Archives (`.lha`) are unpacked, and new folders get an icon, since the Workbench doesn't show them otherwise. If a folder has icons in it already, those without one stay hidden. The keyboard is set to American: for a German one, set [USB keyboard layout](#controls) in the in-game menu. A new disk has 100 MB (`--size` changes that) and the faster file system, which Kickstart 1.3 can't read: add `--ofs` if you need it there.
 
 ## WHDLoad
 

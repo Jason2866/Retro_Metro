@@ -224,8 +224,9 @@ bool look_for_kickstarts(const std::string& bios) {
 		g_kickstart_names.push_back(g_kickstarts[i].name.c_str());
 		if (g_kickstarts[i].version == KICKSTART_13) g_kickstart_default = i;
 	}
+	if (g_kickstarts.empty()) g_kickstart_names.push_back("None");  // the settings have this list, not a copy
 	g_kickstart_names.push_back(nullptr);
-	if (!g_kickstarts.empty()) rm_settings_set_choices(KICKSTART_SETTING, g_kickstart_names.data());
+	rm_settings_set_choices(KICKSTART_SETTING, g_kickstart_names.data());
 	return !g_kickstarts.empty();
 }
 
@@ -353,8 +354,9 @@ bool put_disks(StateFile* f) {
 }
 
 // Up to the place end in the file. Only looks whether all of it is there and fits,
-// or takes the tracks over: nothing may change before the first is done.
-bool get_disks(StateFile* f, size_t end, bool take) {
+// or takes the tracks over: nothing may change before the first is done. `places`: where
+// each of the file's disks is now, or NO_DISK.
+bool get_disks(StateFile* f, size_t end, bool take, std::vector<size_t>* places = nullptr) {
 	for (size_t i = 0; f->tell() < end; i++) {
 		disk_head_t head;
 		if (f->get(&head, sizeof(head)) != sizeof(head) || head.tracks > AM_TRACKS) return false;
@@ -367,6 +369,7 @@ bool get_disks(StateFile* f, size_t end, bool take) {
 			for (size_t k = 0; k < g_disks.size(); k++)
 				if (g_disks[k].file.crc32 == head.crc) at = k;
 		Disk* const d = at < g_disks.size() && g_disks[at].file.crc32 == head.crc ? &g_disks[at] : nullptr;
+		if (places) places->push_back(d ? at : NO_DISK);
 		if (!d && head.tracks && take) printf("amiga: disk %u has changed on the card, what was written to it isn't used\n", (unsigned)i + 1);
 		for (; head.tracks; head.tracks--) {
 			uint32_t t;
@@ -1086,8 +1089,8 @@ bool state_load(const char* path) {
 	uint32_t disks = 0;
 	if (!first && !get(&in, &disks, 4)) return false;
 	const size_t at = in.tell(), rest = machine_size();
-	if (disks > (size_t)s.st_size || (size_t)s.st_size < at + disks + rest || !get_disks(&in, at + disks, false)) return false;
-	if (head.in >= g_disks.size()) return false;
+	std::vector<size_t> places;
+	if (disks > (size_t)s.st_size || (size_t)s.st_size < at + disks + rest || !get_disks(&in, at + disks, false, &places)) return false;
 	size_t writing = 0;
 	if (!first) {  // it says itself how long it is
 		int32_t v[3];
@@ -1110,7 +1113,13 @@ bool state_load(const char* path) {
 		end += sizeof(fast);
 		for (const uint8_t b : fast.pages) end += (size_t)__builtin_popcount(b) * AM_FAST_PAGE;
 	}
-	if ((size_t)s.st_size != end || more.in_2 < -1 || more.in_2 >= (int32_t)g_disks.size() || more.in_2 == (int32_t)head.in) return false;
+	// The disks in /bios may be others by now, and what AmigaDOS has in memory of one must
+	// not get to another. A game's disk is the one in the same place, also if it has changed.
+	const auto place = [&places](size_t i) { return i < places.size() && (g_computer || places[i] != NO_DISK) ? places[i] : i; };
+	const size_t first_disk = place(head.in), second_disk = more.in_2 < 0 ? NO_DISK : place((size_t)more.in_2);
+	if ((size_t)s.st_size != end || more.in_2 < -1 || first_disk >= g_disks.size() || second_disk == first_disk ||
+	    (more.in_2 >= 0 && second_disk >= g_disks.size()))
+		return false;
 	// AmigaDOS in the state knows the hard disk, so it has to be there
 	if (more.hard.on && !open_hard_disk()) return false;
 	if (!set_fast_ram(fast.on)) {
@@ -1120,8 +1129,10 @@ bool state_load(const char* path) {
 	take_disks_out();
 	set_hard_disk(!more.hard.on ? HARD_OFF : g_hard ? g_hard : HARD_ON);
 	set_second_drive(second[0]);
+	// Before the third version 1.3 was always used if it was there
+	const uint32_t kickstart = version < 3 ? KICKSTART_13 : more.kickstart;
 	for (size_t i = 0; i < g_kickstarts.size(); i++)
-		if (g_kickstarts[i].version == more.kickstart && i != g_kickstart) use_kickstart(i);
+		if (g_kickstarts[i].version == kickstart && i != g_kickstart) use_kickstart(i);
 	for (Disk& d : g_disks) {
 		if (d.original) memcpy(d.file.data, d.original, AM_DISK_SIZE);
 		memset(d.written, 0, sizeof(d.written));
@@ -1129,8 +1140,8 @@ bool state_load(const char* path) {
 	g_unsaved = false;  // the .sav file stays until the program writes again
 	in.seek(at);
 	bool ok = get_disks(&in, at + disks, true);
-	g_in = head.in;
-	g_in_2 = more.in_2 < 0 ? NO_DISK : (size_t)more.in_2;
+	g_in = first_disk;
+	g_in_2 = second_disk;
 	g_empty = more.empty;
 	g_changing = (int)head.changing;
 	g_changing_2 = more.changing_2;
