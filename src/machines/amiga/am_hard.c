@@ -250,6 +250,41 @@ bool am_hard_on(void) {
 	return g_fd >= 0;
 }
 
+static uint32_t get32(const uint8_t* p) {
+	return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+
+static unsigned upper(unsigned c) {
+	return c >= 'a' && c <= 'z' ? c - 32 : c;
+}
+
+// The block of a file or folder in the one whose block is `in`, or 0
+static uint32_t find(uint32_t in, const char* name) {
+	const unsigned n = (unsigned)strlen(name);
+	unsigned hash = n;
+	for (unsigned i = 0; i < n; i++) hash = (hash * 13 + upper((uint8_t)name[i])) & 0x7ff;
+	uint32_t at = 24 + hash % 72 * 4;
+	for (int i = 0; i < 1000; i++) {  // a damaged disk may have a ring
+		const int w = window(in);
+		if (w < 0) return 0;
+		in = get32(block_data(w, in) + at);
+		if (in < RESERVED || in >= g_blocks) return 0;
+		const int v = window(in);
+		if (v < 0) return 0;
+		const uint8_t* const p = block_data(v, in) + 432;
+		unsigned same = 0;
+		while (*p == n && same < n && upper(p[1 + same]) == upper((uint8_t)name[same])) same++;
+		if (same == n) return in;
+		at = 496;  // the next with this hash
+	}
+	return 0;
+}
+
+bool am_hard_has_system(void) {
+	const uint32_t s = g_fd < 0 ? 0 : find(g_blocks / 2, "S");
+	return s && find(s, "Startup-Sequence");
+}
+
 bool am_hard_used(void) {
 	const bool used = g_used;
 	g_used = false;

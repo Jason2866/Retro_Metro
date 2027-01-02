@@ -16,7 +16,8 @@ RetroPie/EmulationStation style, so existing RetroPie ROM folders and Skyscraper
       covers/  screenshots/  marquees/
   snes/  gb/  gbc/  megadrive/  mastersystem/  pcengine/  ...
   ports/doom/                RetroPie keeps engine games under ports/
-/bios/                       BIOS files for systems that need them, RetroPie names
+/bios/                       BIOS files for systems that need them, RetroPie names,
+                             and the disks of an Amiga Workbench
 /themes/<theme name>/        launcher themes, converted for the board (see Themes below)
 /retro_metro/                Retro_Metro's own files
   settings.json              the settings (defaults come back if it's deleted),

@@ -21,6 +21,9 @@ extern "C" {
 const char* am_hard_open(const char* path);
 void am_hard_close(void);
 bool am_hard_on(void);
+// Whether an Amiga can start a system from it: it has an S/Startup-Sequence. Only before
+// the Amiga runs.
+bool am_hard_has_system(void);
 // Writes what is still in memory to the card. False: there was nothing, or it failed.
 bool am_hard_sync(void);
 bool am_hard_used(void);  // since the last call

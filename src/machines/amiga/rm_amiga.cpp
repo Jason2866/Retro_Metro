@@ -54,6 +54,7 @@ struct Late {
 		return frames && frames--;
 	}
 } g_select, g_start;
+bool g_computer;            // without a game: Workbench
 std::string g_choice_file;  // there if the player has chosen something for this game only
 uint32_t g_buttons, g_before;
 int g_speed;
@@ -64,6 +65,7 @@ struct Disk {
 };
 std::vector<Disk> g_disks;
 size_t g_save_disk;     // its place in them, always the last, or 0: there is none
+size_t g_empty_disk = (size_t)-1;  // its place, if the Amiga is a computer: see add_empty_disk()
 bool g_offer_save_disk;  // L1 puts it in as well: SAVE_DISK_SETTING
 std::string g_disks_file;  // for what is written to them; empty: it isn't kept
 bool g_unsaved;            // something was written since
@@ -82,7 +84,7 @@ std::vector<Kickstart> g_kickstarts;  // on the card, by version
 std::vector<const char*> g_kickstart_names;  // for the menu: KICKSTART_SETTING
 size_t g_kickstart, g_kickstart_default;
 enum { HARD_OFF, HARD_ON, HARD_START };  // START: the floppy drive is empty at first
-int g_hard;
+int g_hard, g_hard_default;
 bool g_hard_used;  // in the last frame
 uint16_t* g_frame;      // the picture, here or in a buffer from draw_to()
 uint16_t* g_frame_own;
@@ -274,6 +276,8 @@ struct disk_head_t {
 // it: kept files have only the tracks that were written since.
 const uint32_t SAVE_DISK_ID = 0x45564153;  // "SAVE", in place of a CRC-32
 
+const uint32_t EMPTY_DISK_ID = 0x454d5054;  // "EMPT"
+
 bool add_formatted_disk(const char* name, uint32_t id) {
 	uint8_t* const d = (uint8_t*)calloc(1, AM_DISK_SIZE);
 	if (!d) return false;
@@ -313,6 +317,13 @@ bool add_save_disk() {
 	if (g_save_disk) return true;
 	if (!add_formatted_disk("Save", SAVE_DISK_ID)) return false;
 	g_save_disk = g_disks.size() - 1;
+	return true;
+}
+
+// For the computer, so that there is always one to put in
+bool add_empty_disk() {
+	if (!add_formatted_disk("Empty", EMPTY_DISK_ID)) return false;
+	g_empty_disk = g_disks.size() - 1;
 	return true;
 }
 
@@ -528,6 +539,7 @@ void stop() {
 	}
 	g_disks.clear();
 	g_save_disk = 0;
+	g_empty_disk = NO_DISK;
 	g_unsaved = false;
 	free(g_frame_own);
 	g_frame = g_frame_own = nullptr;
@@ -535,7 +547,7 @@ void stop() {
 
 void keep_choice() {
 	if (g_choice_file.empty()) return;
-	if (!g_pinball && !g_offer_save_disk && !g_hard && !am_fast && !am_has_second_drive() &&
+	if (!g_pinball && !g_offer_save_disk && g_hard == g_hard_default && !am_fast == !g_computer && !am_has_second_drive() &&
 	    g_kickstart == g_kickstart_default) {
 		remove(g_choice_file.c_str());
 		return;
@@ -546,8 +558,11 @@ void keep_choice() {
 		if (g_pinball) fprintf(f, "pinball keys\n");
 		if (g_offer_save_disk) fprintf(f, "save disk\n");
 		if (am_has_second_drive()) fprintf(f, "second drive\n");
-		if (g_hard) fputs(g_hard == HARD_START ? "start from hard disk\n" : "hard disk\n", f);
-		if (am_fast) fputs("fast ram\n", f);
+		// Only what isn't so anyway: the computer starts from the hard disk by itself once
+		// there is a system on it
+		if (g_hard != g_hard_default)
+			fputs(g_hard == HARD_START ? "start from hard disk\n" : g_hard ? "hard disk\n" : "no hard disk\n", f);
+		if (!am_fast != !g_computer) fputs(am_fast ? "fast ram\n" : "no fast ram\n", f);
 		const uint32_t v = g_kickstarts[g_kickstart].version;
 		if (g_kickstart != g_kickstart_default) fprintf(f, "kickstart %u.%u\n", (unsigned)(v >> 16), (unsigned)(v & 0xffff));
 		fclose(f);
@@ -558,8 +573,13 @@ void read_choice(const char* save_path) {
 	g_choice_file = save_path ? save_path : "";
 	if (save_path) g_choice_file = g_choice_file.substr(0, g_choice_file.rfind('.')) + ".cfg";
 	g_pinball = g_offer_save_disk = false;
-	bool second = false, fast = false;
-	int hard = HARD_OFF;
+	bool second = false, fast = g_computer;
+	struct stat there;
+	g_hard_default = HARD_OFF;
+	// The computer has the hard disk at once, if the player has one
+	if (g_computer && !stat(hard_disk_path().c_str(), &there) && open_hard_disk())
+		g_hard_default = am_hard_has_system() || g_disks.size() < 2 ? HARD_START : HARD_ON;
+	int hard = g_hard_default;
 	g_kickstart = g_kickstart_default;
 	char line[32];
 	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
@@ -568,6 +588,8 @@ void read_choice(const char* save_path) {
 			g_offer_save_disk |= !strncmp(line, "save disk", 9);
 			second |= !strncmp(line, "second drive", 12);
 			fast |= !strncmp(line, "fast ram", 8);
+			if (!strncmp(line, "no fast ram", 11)) fast = false;
+			if (!strncmp(line, "no hard disk", 12)) hard = HARD_OFF;
 			if (!strncmp(line, "hard disk", 9)) hard = HARD_ON;
 			if (!strncmp(line, "start from hard disk", 20)) hard = HARD_START;
 			unsigned v = 0, n = 0;
@@ -621,12 +643,39 @@ void configure(const char*) {
 	keep_choice();
 }
 
+// The computer's: the player's Workbench and other disks in /bios. Workbench is the first.
+const char* load_workbench(const std::string& bios) {
+	const size_t MOST = 7;  // with more there would be no room for the fast RAM
+	const auto is_workbench = [](const std::string& name) { return strcasestr(name.c_str(), "workbench") != nullptr; };
+	std::vector<std::string> files;
+	if (DIR* d = opendir(bios.c_str())) {
+		while (const dirent* e = readdir(d)) {
+			const char* const dot = strrchr(e->d_name, '.');
+			if (e->d_name[0] == '.' || !dot) continue;
+			if (!strcasecmp(dot, ".adf") || !strcasecmp(dot, ".adz") || (!strcasecmp(dot, ".zip") && is_workbench(e->d_name)))
+				files.push_back(e->d_name);
+		}
+		closedir(d);
+	}
+	std::sort(files.begin(), files.end(), [&](const std::string& a, const std::string& b) {
+		return is_workbench(a) != is_workbench(b) ? is_workbench(a) : disk_before(a, b);
+	});
+	for (const std::string& name : files) {
+		if (g_disks.size() >= MOST) break;
+		// One that can't be used must not keep the others from it
+		if (const char* const wrong = load_disks((bios + name).c_str())) printf("amiga: %s: %s\n", name.c_str(), wrong);
+	}
+	for (; g_disks.size() > MOST; g_disks.pop_back()) rm_rom_free(&g_disks.back().file);
+	return add_empty_disk() ? nullptr : "Out of memory";
+}
+
 bool start_file(const char* path, uint32_t rate, const char* save_path, char* err, size_t cap) {
 	stop();
 	const std::string p = path;
 	const size_t at = p.rfind("/roms/");
 	const std::string bios = (at == std::string::npos ? std::string("/sdcard") : p.substr(0, at)) + "/bios/";
-	if (const char* wrong = load_disks(path)) {
+	g_computer = rm_is_basic(path);
+	if (const char* wrong = g_computer ? load_workbench(bios) : load_disks(path)) {
 		snprintf(err, cap, "%s", wrong);
 		stop();
 		return false;
@@ -642,6 +691,7 @@ bool start_file(const char* path, uint32_t rate, const char* save_path, char* er
 		stop();
 		return false;
 	}
+	if (g_computer) g_kickstart_default = g_kickstarts.size() - 1;  // the newest, which WHDLoad needs
 	// Aligned to the board's cache lines, as the scaling hardware reads it from here
 	const size_t size = (2 * AM_WIDTH * AM_LINES * 2 + 127) & ~127u;
 	g_frame = g_frame_own = (uint16_t*)aligned_alloc(128, size);
@@ -661,7 +711,7 @@ bool start_file(const char* path, uint32_t rate, const char* save_path, char* er
 	switch_on();
 	g_format.w = AM_WIDTH;
 	g_buttons = g_before = 0;
-	g_mouse_mode = false;
+	g_mouse_mode = g_computer;
 	g_f11 = g_print = false;
 	g_speed = g_notice = g_usb_x = g_usb_y = 0;
 	g_select = g_start = {};
@@ -780,7 +830,7 @@ bool same_picture() {  // as when the player pressed something
 }
 
 void look_for_disk_change(int width) {
-	if (disks_offered() < 2 && !g_in && !g_empty) return;
+	if ((disks_offered() < 2 && !g_in && !g_empty) || g_computer) return;
 	const int i = g_strip_next;
 	g_strip_next = (i + 1) % STRIPS;
 	const uint32_t* p = (const uint32_t*)(g_frame + i * STRIP_LINES * width);
@@ -859,7 +909,7 @@ void controls() {
 		next_disk();
 		char text[12];
 		snprintf(text, sizeof(text), "DISK %u", (unsigned)g_in + 1);
-		notice(g_save_disk && g_in == g_save_disk ? "SAVE DISK" : text);
+		notice(g_save_disk && g_in == g_save_disk ? "SAVE DISK" : g_in == g_empty_disk ? "EMPTY DISK" : text);
 	}
 	if (g_changing && !--g_changing) {
 		am_insert(0, g_disks[g_in].file.data);

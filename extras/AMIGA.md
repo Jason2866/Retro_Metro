@@ -28,7 +28,7 @@ How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn
 
 ```
 /roms/amiga/     the games: .adf or .adz, or one or more of them in a .zip
-/bios/           the Kickstart
+/bios/           the Kickstart, and the disks of your Workbench if you have one
 ```
 
 - **Several disks:** put all disks of a game in one `.zip` (up to twelve). They are used in the order of their names, so end the names in 1, 2, 3.
@@ -111,11 +111,25 @@ Set **Hard disk** in the in-game menu. The Amiga restarts. The choice is kept fo
 - **On:** the hard disk is there as **DH0:**, and the Amiga starts from the floppy disk as before.
 - **Start from it:** DF0 is empty at first, so that the Amiga starts from the hard disk. Press **L1** to put the first disk in.
 
-It is the file `/retro_metro/saves/amiga/Hard disk.hdf`, with 50 MB. Retro_Metro makes it the first time, empty and formatted, with the name "Harddisk". It has no programs on it: to start from it, it needs a Workbench of your own. Games have to support a hard disk to be installed on it.
+It is the file `/retro_metro/saves/amiga/Hard disk.hdf`, with 50 MB. Retro_Metro makes it the first time, empty and formatted, with the name "Harddisk". It has no programs on it: to start from it, [put your Workbench there](#workbench). Games have to support a hard disk to be installed on it.
 
 - **Wait about five seconds** after a program has written to the disk before you quit or switch the board off. AmigaDOS finishes its work only then. If you were too early, Kickstart 1.3 says that the disk "is not validated". Start once with Kickstart 2.04, which repairs it, or with a Workbench 1.3 disk.
 - **Your own image:** replace the file with an `.hdf` of up to 2 GB that has a single file system and no partition table ("RDB"). Kickstart 1.3 reads only the "old" file system (OFS), 2.04 also the faster one (FFS). If the file can't be used, **NO HARD DISK** appears.
 - **Save states don't contain the hard disk.** If it has changed since the state was saved, **HARD DISK IS READ ONLY** appears when you load the state. The Amiga remembers parts of the old disk then, and writing would damage it. After a restart everything is normal again.
+
+## Workbench
+
+If there is a Kickstart in `/bios`, the list of games also has **Amiga Workbench**. It starts the Amiga as a computer, without a game. You need a Workbench of your own: it isn't part of Retro_Metro.
+
+- **From the hard disk:** if the [hard disk](#hard-disk) has a Workbench on it, the Amiga starts from it.
+- **From floppy disks:** copy them to `/bios` as `.adf` or `.adz`, or as a `.zip` with "Workbench" in its name. The disks with "Workbench" in their names come first, the others follow by name, up to seven. **L1** puts in the next one. The last one is always an empty disk, and what you write to it is kept.
+- **Without either,** Kickstart 2.04 only shows its start picture, or a window for typing commands if there is an empty hard disk.
+
+This entry has settings of its own: the newest Kickstart on the card, 4 MB of fast RAM, and the hard disk if its file is there. All of it can be changed in the in-game menu, and is remembered. The controller is the mouse at first. A USB mouse and keyboard are much better here.
+
+The Workbench has to fit the Kickstart: **Workbench 2.04 for Kickstart 2.04**, 3.1 for 3.1. Workbench 1.3 is for Kickstart 1.3, which you choose in the in-game menu.
+
+If Workbench 2.04 is started from floppy disks, it asks for the keyboard each time. Answer `0` and Return.
 
 ## More memory
 
