@@ -127,6 +127,23 @@ bool rm_read_tos_header(const char* path, uint8_t h[RM_TOS_HEADER]) {
 	return read && h[0] == 0x60 && !h[8] && (h[9] == 0xfc || h[9] == 0xe0) && !h[10] && !h[11];
 }
 
+bool rm_kickstart_version(const char* path, unsigned* version, unsigned* revision) {
+	struct stat st;
+	const long SIZE = 0x40000;
+	if (stat(path, &st) || (st.st_size != SIZE && st.st_size != 2 * SIZE)) return false;
+	uint8_t h[16];
+	FILE* f = fopen(path, "rb");
+	if (!f) return false;
+	const bool read = fread(h, 1, sizeof(h), f) == sizeof(h);
+	fclose(f);
+	// All of them begin so; a TOS for the STE has the same size
+	if (!read || h[0] != 0x11 || h[1] != (st.st_size == SIZE ? 0x11 : 0x14) || h[2] != 0x4e || h[3] != 0xf9) return false;
+	*version = h[12] << 8 | h[13];
+	*revision = h[14] << 8 | h[15];
+	// 3.0 was made for newer processors only, and so were all others of 3.1
+	return *version < 39 || (*version == 40 && *revision == 63);
+}
+
 const char* const* rm_spectrum_rom_names(bool is128) {
 	static const char* const ROM48[] = {"spectrum48.rom", "spec48.rom", "48.rom", nullptr};
 	static const char* const ROM128[] = {"spectrum128.rom", "spec128uk.rom", "128.rom", nullptr};

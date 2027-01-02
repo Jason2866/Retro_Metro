@@ -400,12 +400,35 @@ struct Build {
 		}
 	}
 
+	// The Amiga without a game, if there is a Kickstart
+	void add_workbench(const std::string& bios) {
+		bool have = false;
+		unsigned version, revision;
+		if (DIR* d = opendir(bios.c_str())) {
+			while (const dirent* de = have ? nullptr : readdir(d))
+				have = de->d_name[0] != '.' && rm_kickstart_version((bios + "/" + de->d_name).c_str(), &version, &revision);
+			closedir(d);
+		}
+		if (!have) return;
+		add(RM_AMIGA_WORKBENCH, RM_AMIGA_WORKBENCH, RM_ENTRY_NONE, false);
+		rm_entry_t& en = e.back();
+		en.builtin = 1;
+		en.desc = "The Amiga as a computer, for Workbench and the programs on the hard disk. Needs your own Workbench, as disks "
+		          "in the folder bios or on the hard disk. Use a USB mouse and keyboard. The hard disk and the Kickstart are in "
+		          "the in-game menu.";
+		en.developer = en.publisher = "Commodore";
+		en.genre = "Computer";
+		en.release = "19870101T000000";
+	}
+
 	// A computer by itself: started without a file, if its ROM is there.
 	void add_basic() {
 		std::string bios, rom;
 		const bool st = !strcmp(sys->info->id, "atarist");
-		if ((!st && strcmp(sys->info->id, "zxspectrum")) || !find_child(root, "bios", true, &bios)) return;
+		const bool amiga = !strcmp(sys->info->id, "amiga");
+		if ((!st && !amiga && strcmp(sys->info->id, "zxspectrum")) || !find_child(root, "bios", true, &bios)) return;
 		if (st) return add_desktops(bios);
+		if (amiga) return add_workbench(bios);
 		for (bool is128 : {false, true}) {
 			bool have = false;
 			for (const char* const* n = rm_spectrum_rom_names(is128); *n && !have; n++)

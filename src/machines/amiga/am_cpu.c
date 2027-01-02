@@ -20,6 +20,8 @@
 uint16_t *am_chip, *am_slow, *am_rom;
 uint32_t am_chip_size;  // what the CPU sees of it at 0: nothing while the ROM is there
 uint32_t am_slow_size;
+uint16_t* am_fast;
+uint32_t am_fast_base, am_fast_size;
 
 static void address_error(unsigned address, bool write);
 static unsigned next_pc(void);
@@ -37,28 +39,42 @@ static void overwritten(unsigned short now);
 
 // ---- Memory -------------------------------------------------------------------------
 
+// The fast RAM is here and not with the others below, so that games without it, nearly
+// all, don't pay for it in every instruction.
 // Nothing on the Amiga answers with a bus error
-static SLOW unsigned read_other(unsigned a, bool word) {
+static __attribute__((noinline)) unsigned read_other(unsigned a, bool word) {
 	if (word && (a & 1)) address_error(a, false);
+	const unsigned f = a - am_fast_base;
+	if (f < am_fast_size) return word ? am_fast[f >> 1] : ((const uint8_t*)am_fast)[f ^ 1];
 	return am_io_read(a, word);
 }
 
-static SLOW void write_other(unsigned a, bool word, unsigned v) {
+static __attribute__((noinline)) void write_other(unsigned a, bool word, unsigned v) {
 	if (word && (a & 1)) address_error(a, true);
+	const unsigned f = a - am_fast_base;
+	if (f < am_fast_size) {
+		if (word) {
+			if (__builtin_expect(a == next_pc(), 0)) overwritten(am_fast[f >> 1]);
+			am_fast[f >> 1] = (uint16_t)v;
+		} else {
+			((uint8_t*)am_fast)[f ^ 1] = (uint8_t)v;
+		}
+		return;
+	}
 	am_io_write(a, word, v);
 }
 
 static inline unsigned m68k_read_memory_16(unsigned a) {
 	if (a & 1) return read_other(a, true);
 	if (a < am_chip_size) return am_chip[a >> 1];
-	if (a >= 0xf80000) return am_rom[(a & 0x3ffff) >> 1];
+	if (a >= 0xf80000) return am_rom[(a & 0x7ffff) >> 1];
 	if (a - 0xc00000 < am_slow_size) return am_slow[(a - 0xc00000) >> 1];
 	return read_other(a, true);
 }
 
 static inline unsigned m68k_read_memory_8(unsigned a) {
 	if (a < am_chip_size) return ((const uint8_t*)am_chip)[a ^ 1];
-	if (a >= 0xf80000) return ((const uint8_t*)am_rom)[(a & 0x3ffff) ^ 1];
+	if (a >= 0xf80000) return ((const uint8_t*)am_rom)[(a & 0x7ffff) ^ 1];
 	if (a - 0xc00000 < am_slow_size) return ((const uint8_t*)am_slow)[(a - 0xc00000) ^ 1];
 	return read_other(a, false);
 }
@@ -171,7 +187,7 @@ static uint8_t idle_of(unsigned op) {
 // with what they take, so that everything after them is as it would have been.
 // Returns the cycles of a round that begins at pc, or 0 if it isn't such a loop.
 static inline bool in_ram(unsigned a) {
-	return a < am_chip_size || a - 0xc00000 < am_slow_size;
+	return a < am_chip_size || a - 0xc00000 < am_slow_size || a - am_fast_base < am_fast_size;
 }
 
 // The mouse button and the joystick's, whether the blitter is busy, and the right
@@ -539,6 +555,10 @@ int am_cpu_access(void) {
 
 void am_cpu_use(int cycles) {
 	USE_CYCLES(cycles);
+}
+
+uint32_t am_cpu_register(int n) {
+	return n < 16 ? m68ki_cpu.dar[n] : REG_PC;
 }
 
 void am_cpu_cut(void) {

@@ -48,9 +48,9 @@ const rm_arcade_set_t* rm_arcade_set(const char* filename);
 // Its title ("pacman.zip" -> "Pac-Man"), NULL if Retro_Metro doesn't run that set.
 const char* rm_arcade_title(const char* filename);
 
-// ---- The Spectrum and the Atari ST as computers ----
+// ---- The Spectrum, the Atari ST and the Amiga as computers ----
 // Entries of the catalog that are no files: "48K BASIC.basic" and "128K
-// BASIC.basic", or the ones of the ST below, start the machine with nothing
+// BASIC.basic", or the ones of the ST and the Amiga below, start the machine with nothing
 // loaded. What the player writes on the Spectrum is kept as a snapshot in this
 // folder of the system's folder.
 #define RM_BASIC_EXT ".basic"
@@ -62,6 +62,9 @@ const char* const* rm_spectrum_rom_names(bool is128);
 #define RM_ST_COLOR "Atari ST Color" RM_BASIC_EXT
 #define RM_ST_MONO "Atari ST Monochrome" RM_BASIC_EXT
 #define RM_ST_STE "Atari STE" RM_BASIC_EXT
+#define RM_AMIGA_WORKBENCH "Amiga Workbench" RM_BASIC_EXT
+// Whether a file is a Kickstart that an Amiga with a 68000 starts with. Reads its first bytes.
+bool rm_kickstart_version(const char* path, unsigned* version, unsigned* revision);
 #define RM_TOS_HEADER 0x30
 // Reads a file's first bytes. False: it isn't an Atari's TOS.
 bool rm_read_tos_header(const char* path, uint8_t h[RM_TOS_HEADER]);

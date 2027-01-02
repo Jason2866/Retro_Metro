@@ -50,6 +50,10 @@ const char* const ST_TOS[] = {"None", nullptr};
 const char* const ST_MODEL[] = {"ST", "STE", nullptr};
 const char* const ST_CONTROLLER[] = {"Mouse, joystick", "Pinball keys", nullptr};
 const char* const AMIGA_CONTROLLER[] = {"Joystick, mouse", "Pinball keys", nullptr};
+// Its Kickstart versions on the card, replaced when a game starts (src/machines/amiga).
+const char* const AMIGA_KICKSTART[] = {"None", nullptr};
+const char* const AMIGA_FAST_RAM[] = {"Off", "4 MB", nullptr};
+const char* const AMIGA_HARD_DISK[] = {"Off", "On", "Start from it", nullptr};
 const char* const ST_MONITOR[] = {"Color", "Monochrome", nullptr};
 const char* const ST_DRIVE_B[] = {"Game's disk", "My disk 1", "My disk 2", "My disk 3", "My disk 4", "My disk 5",
                                   "My disk 6",   "My disk 7", "My disk 8", "My disk 9", nullptr};
@@ -76,6 +80,10 @@ const rm_setting_def_t RM_SETTINGS[] = {
 	{"game.st_hard_disk", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},  // the same
 	{"game.amiga_controller", RM_SET_CHOICE, 0, 0, 0, 0, AMIGA_CONTROLLER, nullptr},  // the same
 	{"game.amiga_save_disk", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},  // the same
+	{"game.amiga_drive_2", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},  // the same
+	{"game.amiga_hard_disk", RM_SET_CHOICE, 0, 0, 0, 0, AMIGA_HARD_DISK, nullptr},  // the same
+	{"game.amiga_fast_ram", RM_SET_CHOICE, 0, 0, 0, 0, AMIGA_FAST_RAM, nullptr},  // the same
+	{"game.amiga_kickstart", RM_SET_CHOICE, 0, 0, 0, 0, AMIGA_KICKSTART, nullptr},  // the same
 	{"game.slot", RM_SET_RANGE, 1, 1, 4, 1, nullptr,
 	 nullptr},     // save-state slot  // crop overscan (NES: 8 lines top and bottom)
 	{"game.show_fps", RM_SET_BOOL, 0, 0, 1, 1, nullptr, nullptr},

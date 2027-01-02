@@ -12,6 +12,7 @@
 #include <string.h>
 
 #include "machines/amiga/am.h"
+#include "machines/amiga/am_hard.h"
 
 enum {
 	LINE_CC = 227,  // color clocks
@@ -21,7 +22,7 @@ enum {
 	SPACE = 512,    // low resolution pixels of a line, seen or not
 	CHIP_BYTES = 512 * 1024,
 	SLOW_BYTES = 512 * 1024,
-	ROM_BYTES = 256 * 1024,
+	ROM_BYTES = 512 * 1024,
 };
 #define CHIP_MASK (CHIP_BYTES - 1)
 
@@ -126,18 +127,22 @@ static unsigned joystick_counters(void) {
 // ---- Floppy drive -------------------------------------------------------------------
 
 enum { TRACK_WORDS = AM_TRACK_WORDS, SECTOR_WORDS = 544 };
-static uint8_t* g_disk;
+static struct {
+	uint8_t* disk;
+	int cylinder;
+	bool motor, selected, changed;
+} g_drive[2];  // DF0 and DF1
+static bool g_second;      // there is a DF1
+static int g_side;
 static uint16_t* g_track;  // as it is on the disk, in MFM
-static int g_track_number = -1;
-static int g_cylinder, g_side;
-static bool g_motor, g_selected, g_changed;
+static int g_track_number = -1, g_track_drive;
 static int g_disk_place;       // the word under the head
 static int g_turn;             // pictures since the index
 static int g_disk_left;        // words that the DMA still wants
 static bool g_disk_read, g_input_read;  // in this picture
 static bool g_disk_wait_sync;
 static bool g_disk_writing;    // the DMA writes
-static bool g_track_written;   // g_track has what isn't in g_disk yet
+static bool g_track_written;   // g_track has what isn't in the image yet
 static bool g_disk_armed;      // DSKLEN has to be written twice
 static uint16_t g_disk_word;
 static int g_disk_seen;        // bytes of g_disk_word that DSKBYTR gave
@@ -175,8 +180,9 @@ static uint32_t decode_long(const uint16_t* p, int half, uint32_t* sum) {
 static void keep_track(void) {
 	if (!g_track_written) return;
 	g_track_written = false;
-	if (!g_disk || g_track_number < 0 || g_track_number >= AM_TRACKS) return;
-	uint8_t* const to = g_disk + g_track_number * AM_TRACK_SIZE;
+	uint8_t* const disk = g_drive[g_track_drive].disk;
+	if (!disk || g_track_number < 0 || g_track_number >= AM_TRACKS) return;
+	uint8_t* const to = disk + g_track_number * AM_TRACK_SIZE;
 	uint16_t s[SECTOR_WORDS];
 	bool asked = false;
 	for (int i = 0; i < TRACK_WORDS; i++) {
@@ -194,19 +200,21 @@ static void keep_track(void) {
 			for (int b = 0; b < 4; b++) data[k * 2 + b] = (uint8_t)(v >> (24 - b * 8));
 		}
 		if (decode_long(s + 24, 2, NULL) != sum || !memcmp(to + sector * 512, data, 512)) continue;
-		if (!asked && !am_disk_write(g_track_number)) return;
+		if (!asked && !am_disk_write(g_track_drive, g_track_number)) return;
 		asked = true;
 		memcpy(to + sector * 512, data, 512);
 	}
 }
 
-static void load_track(void) {
-	const int number = g_cylinder * 2 + g_side;
-	if (number == g_track_number) return;
+static void load_track(int drive) {
+	const int number = g_drive[drive].cylinder * 2 + g_side;
+	if (number == g_track_number && drive == g_track_drive) return;
 	keep_track();
 	g_track_number = number;
+	g_track_drive = drive;
 	for (int i = 0; i < TRACK_WORDS; i++) g_track[i] = 0xaaaa;
-	if (!g_disk || number >= 160) return;
+	const uint8_t* const disk = g_drive[drive].disk;
+	if (!disk || number >= 160) return;
 	for (int s = 0; s < 11; s++) {
 		uint16_t* p = g_track + 2 + s * SECTOR_WORDS;
 		*p++ = 0xaaaa;
@@ -220,22 +228,41 @@ static void load_track(void) {
 		p = encode(p, label, 16, &sum);
 		p = encode_sum(p, sum);
 		sum = 0;
-		encode(p + 4, g_disk + (number * 11 + s) * 512, 512, &sum);
+		encode(p + 4, disk + (number * 11 + s) * 512, 512, &sum);
 		p = encode_sum(p, sum);
 		if (p[-1] & 1) p[0] &= 0x7fff;
 	}
 }
 
-void am_insert(uint8_t* adf) {
-	keep_track();
-	g_disk = adf;
-	g_changed = true;
-	g_track_number = -1;
+void am_insert(int drive, uint8_t* adf) {
+	if (drive == g_track_drive) {
+		keep_track();
+		g_track_number = -1;
+	}
+	g_drive[drive].disk = adf;
+	g_drive[drive].changed = true;
+}
+
+void am_second_drive(bool there) {
+	if (!there) {
+		am_insert(1, NULL);
+		g_drive[1].motor = g_drive[1].selected = false;
+	}
+	g_second = there;
+}
+
+bool am_has_second_drive(void) {
+	return g_second;
+}
+
+static bool turns(int drive) {
+	return g_drive[drive].motor && g_drive[drive].selected;
 }
 
 // Two words pass the head in every line
 static void disk_line(void) {
-	if (!g_motor || !g_selected || !g_disk) {
+	const int drive = turns(0) && g_drive[0].disk ? 0 : 1;
+	if (!turns(drive) || !g_drive[drive].disk) {
 		// The DMA goes on writing when the disk is taken out, or the rest would
 		// get onto the next one
 		if (!g_disk_writing || !g_disk_left || !dma(DMA_DSK)) return;
@@ -244,7 +271,7 @@ static void disk_line(void) {
 		if (!(g_disk_left -= n)) interrupt(INT_DSKBLK);
 		return;
 	}
-	load_track();
+	load_track(drive);
 	for (int i = 0; i < 2; i++) {
 		if (++g_disk_place >= TRACK_WORDS) {
 			g_disk_place = 0;
@@ -303,7 +330,7 @@ static unsigned disk_byte(void) {
 	unsigned v = g_disk_left && dma(DMA_DSK) ? 0x4000 : 0;
 	if (g_disk_word == REG(DSKSYNC)) v |= 0x1000;
 	const int there = now() >= LINE_CYCLES / 4 ? 2 : 1;
-	if (g_motor && g_selected && g_disk_seen < there) {
+	if ((turns(0) || turns(1)) && g_disk_seen < there) {
 		v |= 0x8000;
 		g_disk_seen++;
 	}
@@ -311,23 +338,32 @@ static unsigned disk_byte(void) {
 }
 
 static void drive_control(unsigned before, unsigned v) {
-	const bool was = g_selected;
-	g_selected = !(v & 0x08);
 	g_side = !(v & 0x04);
-	if (g_selected && !was) g_motor = !(v & 0x80);
-	if (g_selected && (before & 1) && !(v & 1)) {
+	for (int d = 0; d <= g_second; d++) {
+		const bool was = g_drive[d].selected;
+		g_drive[d].selected = !(v & (0x08u << d));
+		if (!g_drive[d].selected) continue;
+		if (!was) g_drive[d].motor = !(v & 0x80);
+		if (!(before & 1) || (v & 1)) continue;
 		if (v & 2) {
-			if (g_cylinder > 0) g_cylinder--;
-		} else if (g_cylinder < 82) {
-			g_cylinder++;
+			if (g_drive[d].cylinder > 0) g_drive[d].cylinder--;
+		} else if (g_drive[d].cylinder < 82) {
+			g_drive[d].cylinder++;
 		}
-		if (g_disk) g_changed = false;
+		if (g_drive[d].disk) g_drive[d].changed = false;
 	}
 }
 
+// While its motor is off, an external drive says what it is with the line that else
+// means "ready": always low is one for 880 KB. The built-in drive has no such number.
 static unsigned drive_status(void) {
-	if (!g_selected) return 0x3c;
-	return (g_changed ? 0 : 0x04u) | (g_disk ? 0x08u : 0) | (g_cylinder ? 0x10u : 0) | (g_motor && g_disk ? 0 : 0x20u);
+	unsigned v = 0x3c;
+	for (int d = 0; d <= g_second; d++) {
+		if (!g_drive[d].selected) continue;
+		const bool disk = g_drive[d].disk, ready = g_drive[d].motor ? disk : d > 0;
+		v &= (g_drive[d].changed ? 0 : 0x04u) | (disk ? 0x08u : 0) | (g_drive[d].cylinder ? 0x10u : 0) | (ready ? 0 : 0x20u);
+	}
+	return v;
 }
 
 // ---- CIAs ---------------------------------------------------------------------------
@@ -1304,6 +1340,23 @@ static int g_cop_at;      // color clock of its next instruction in this line
 static bool g_cop_on, g_cop_waits;
 static uint16_t g_cop_1, g_cop_2;
 
+// Kickstart 1.3's lists point COP1LC to another list for a part of the picture, and back
+// further down. WHDLoad turns the copper off at the start of a picture, to load a file,
+// but with a 68000 it can be late, when a task of the game comes first. It can't read
+// COP1LC, so that stayed where it was, and the picture was noise from then on. So it gets
+// back what it had at the start of the picture. Only with fast RAM, which WHDLoad needs:
+// the real chip doesn't do this.
+static uint16_t g_cop_first[2];
+static bool g_cop_moved;  // by the copper, in this picture
+
+static void copper_off(void) {
+	const bool ended = !g_cop_on || (g_cop_waits && g_cop_1 == 0xffff);
+	if (!am_fast || !g_cop_moved || ended) return;
+	REG(COP1LCH) = g_cop_first[0];
+	REG(COP1LCH + 2) = g_cop_first[1];
+	g_cop_moved = false;
+}
+
 static void jump(unsigned list, int at) {
 	g_cop = pointer(list);
 	g_cop_on = true;
@@ -1321,6 +1374,8 @@ static void reg_write(unsigned r, unsigned v, int at) {
 			g_mouse_y = (uint8_t)((g_mouse_y & 3) | (v >> 8 & 0xfc));
 			g_mouse_x = (uint8_t)((g_mouse_x & 3) | (v & 0xfc));
 			break;
+		case COP1LCH:
+		case COP1LCH + 2: g_cop_moved = !g_running; break;
 		case COPJMP1: jump(COP1LCH, at); return;
 		case COPJMP2: jump(COP2LCH, at); return;
 		case BLTSIZE:
@@ -1330,6 +1385,7 @@ static void reg_write(unsigned r, unsigned v, int at) {
 		case DMACON: {
 			const bool copper_was_off = !dma(DMA_COP);
 			set_clear(&g_dmacon, v & 0x87ff);
+			if (g_running && !copper_was_off && !dma(DMA_COP)) copper_off();
 			if (copper_was_off && g_cop_at < at) g_cop_at = at;
 			voice_dma();
 			note(DMACON, g_dmacon, at);
@@ -1396,9 +1452,42 @@ static unsigned reg_read(unsigned r) {
 	}
 }
 
+// The board with the fast RAM is the first that Kickstart finds. The hard disk's comes
+// after it, when this one has its place.
+static unsigned g_fast_low;     // the first half of its address
+static bool g_fast_unwanted;    // Kickstart has no place for it
+
+static bool fast_waits(void) {
+	return am_fast && !am_fast_size && !g_fast_unwanted;
+}
+
+static unsigned fast_board_read(unsigned a, bool word) {
+	static const uint8_t ID[16] = {0xe7, 2, 0, 0, 0x07, 0xdb};  // 4 MB, to be added to the free memory
+	const unsigned v = a < 0xe80080 ? am_board_identity(ID, a & 0x7e) : 0xffff;
+	return word ? v : a & 1 ? v & 0xff : v >> 8;
+}
+
+static bool fast_fits(uint32_t base) {
+	return base >= 0x200000 && base <= 0xa00000 - AM_FAST_BYTES && !(base & 0xffff);
+}
+
+static void fast_board_write(unsigned a, bool word, unsigned v) {
+	const unsigned four = (word ? v >> 12 : v >> 4) & 15;
+	if (a == 0xe8004a) g_fast_low = four;
+	if (a == 0xe8004c) g_fast_unwanted = true;
+	if (a != 0xe80048) return;
+	const uint32_t base = four << 20 | g_fast_low << 16;
+	if (!fast_fits(base)) {
+		g_fast_unwanted = true;
+		return;
+	}
+	am_fast_base = base;
+	am_fast_size = AM_FAST_BYTES;
+}
+
 unsigned am_io_read(unsigned a, bool word) {
 	if (a < 0x200000) {
-		if (g_overlay && a < 0x80000) return word ? am_rom[(a & 0x3ffff) >> 1] : ((const uint8_t*)am_rom)[(a & 0x3ffff) ^ 1];
+		if (g_overlay && a < 0x80000) return word ? am_rom[(a & 0x7ffff) >> 1] : ((const uint8_t*)am_rom)[(a & 0x7ffff) ^ 1];
 		a &= CHIP_MASK;
 		return word ? am_chip[a >> 1] : ((const uint8_t*)am_chip)[a ^ 1];
 	}
@@ -1413,6 +1502,7 @@ unsigned am_io_read(unsigned a, bool word) {
 		const unsigned v = reg_read(a & 0x1fe);
 		return word ? v : a & 1 ? v & 0xff : v >> 8;
 	}
+	if (a >= 0xe80000 && a < 0xf00000) return fast_waits() ? fast_board_read(a, word) : am_hard_read(a, word);
 	return word ? 0xffff : 0xff;
 }
 
@@ -1427,6 +1517,9 @@ void am_io_write(unsigned a, bool word, unsigned v) {
 		if (!(a & 0x2000) && (word || !(a & 1))) cia_write(1, r, word ? v >> 8 : v);
 	} else if (a >= 0xdff000 && a < 0xe00000) {
 		reg_write(a & 0x1fe, word ? v : v << 8 | v, now() / 2);
+	} else if (a >= 0xe80000 && a < 0xf00000) {
+		if (fast_waits()) fast_board_write(a, word, v);
+		else am_hard_write(a, word, v);
 	}
 }
 
@@ -1537,7 +1630,7 @@ bool am_input_read(void) {
 }
 
 bool am_disk_motor(void) {
-	return g_motor;
+	return g_drive[0].motor || g_drive[1].motor;
 }
 
 int am_frame(uint16_t* pixels) {
@@ -1552,6 +1645,9 @@ int am_frame(uint16_t* pixels) {
 		if (g_line == 0) {
 			interrupt(INT_VERTB);
 			cia_tod(0);
+			g_cop_first[0] = REG(COP1LCH);
+			g_cop_first[1] = REG(COP1LCH + 2);
+			g_cop_moved = false;
 			jump(COP1LCH, 0);  // also while its DMA is off
 		}
 		run_line();
@@ -1565,7 +1661,7 @@ int am_frame(uint16_t* pixels) {
 	g_line = 0;
 	if (COLLISIONS_WANTED) COLLISIONS_WANTED--;
 	// The disk's index, 5 times a second
-	if (g_motor && g_selected && ++g_turn >= 10) {
+	if ((turns(0) || turns(1)) && ++g_turn >= 10) {
 		g_turn = 0;
 		cia_flag(1, 16);
 	}
@@ -1591,9 +1687,13 @@ void am_reset_devices(void) {
 	g_cop_on = false;
 	g_blit_busy = false;
 	keep_track();
-	g_motor = g_selected = false;
+	for (int d = 0; d < 2; d++) g_drive[d].motor = g_drive[d].selected = false;
 	g_disk_left = 0;
 	g_disk_armed = false;
+	am_hard_reset();
+	am_fast_size = 0;  // what is in it stays, as in the other memory
+	g_fast_low = 0;
+	g_fast_unwanted = false;
 	set_overlay(true);
 	am_cpu_irq(0);
 }
@@ -1612,23 +1712,48 @@ void am_free(void) {
 	free(g_spread);
 	am_chip = am_slow = am_rom = g_track = NULL;
 	g_spread = NULL;
-	g_disk = NULL;
+	memset(g_drive, 0, sizeof(g_drive));
+	g_second = false;
+	am_fast_ram(false);
 }
 
-bool am_init(const uint8_t* kickstart, size_t size) {
-	if (size != ROM_BYTES) return false;
+bool am_fast_ram(bool there) {
+	if (there == (am_fast != NULL)) return true;
+	am_fast_size = 0;
+	free(am_fast);
+	am_fast = there ? calloc(1, AM_FAST_BYTES) : NULL;
+	return !there || am_fast;
+}
+
+bool am_init(void) {
 	am_chip = calloc(1, CHIP_BYTES);
 	am_slow = calloc(1, SLOW_BYTES);
-	am_rom = malloc(ROM_BYTES);
+	am_rom = calloc(1, ROM_BYTES);
 	g_track = malloc(TRACK_WORDS * sizeof(*g_track));
 	g_spread = malloc(256 * sizeof(*g_spread));
 	if (!am_chip || !am_slow || !am_rom || !g_track || !g_spread || !am_cpu_init()) return am_free(), false;
 	am_slow_size = SLOW_BYTES;
-	for (size_t i = 0; i < ROM_BYTES / 2; i++) am_rom[i] = (uint16_t)(kickstart[i * 2] << 8 | kickstart[i * 2 + 1]);
 	for (unsigned b = 0; b < 256; b++) {
 		g_spread[b][0] = g_spread[b][1] = 0;
 		for (unsigned k = 0; k < 8; k++) g_spread[b][k >> 2] |= (b >> (7 - k) & 1u) << (k & 3) * 8;
 	}
+	return true;
+}
+
+// The smaller ROM is there twice, as on the Amiga
+bool am_kickstart(const uint8_t* data, size_t size) {
+	if (size != ROM_BYTES && size != ROM_BYTES / 2) return false;
+	for (size_t i = 0; i < ROM_BYTES / 2; i++) {
+		const uint8_t* const p = data + i * 2 % size;
+		am_rom[i] = (uint16_t)(p[0] << 8 | p[1]);
+	}
+	return true;
+}
+
+void am_switch_on(void) {
+	memset(am_chip, 0, CHIP_BYTES);
+	memset(am_slow, 0, SLOW_BYTES);
+	if (am_fast) memset(am_fast, 0, AM_FAST_BYTES);
 	// As if it had just been switched on, so that a game runs the same each time
 	g_base = g_blit_end = 0;
 	g_cycle = g_line = g_lines = g_cop_at = 0;
@@ -1637,11 +1762,13 @@ bool am_init(const uint8_t* kickstart, size_t size) {
 	g_left = g_right = false;
 	g_key_in = g_key_out = 0;
 	g_key_wait = 0;
-	g_cylinder = g_side = g_disk_place = g_disk_seen = g_turn = 0;
+	keep_track();
+	g_drive[0].cylinder = g_drive[1].cylinder = 0;
+	g_drive[0].changed = g_drive[1].changed = true;
+	g_side = g_disk_place = g_disk_seen = g_turn = 0;
 	g_disk_word = 0;
 	g_disk_wait_sync = g_disk_writing = g_track_written = false;
 	g_track_number = -1;
-	g_changed = true;
 	memset(g_cia, 0, sizeof(g_cia));
 	g_sample_count = g_sample_clock = g_sum = g_sum_clocks = 0;
 	g_cop = g_cop_1 = g_cop_2 = 0;
@@ -1652,7 +1779,6 @@ bool am_init(const uint8_t* kickstart, size_t size) {
 	memset(g_sprite_pixels, 0, sizeof(g_sprite_pixels));
 	memset(g_sprite_pair, 0, sizeof(g_sprite_pair));
 	am_reset();
-	return true;
 }
 
 // ---- States -------------------------------------------------------------------------
@@ -1665,13 +1791,13 @@ static const struct {
 #define PART(v) {&v, sizeof(v)}
 	PART(g_reg), PART(g_dmacon), PART(g_intena), PART(g_intreq), PART(g_adkcon), PART(g_base), PART(g_cycle), PART(g_lines),
 	PART(g_mouse_x), PART(g_mouse_y), PART(g_keys), PART(g_key_in), PART(g_key_out), PART(g_key_wait),
-	PART(g_cylinder), PART(g_side), PART(g_disk_place), PART(g_turn), PART(g_disk_left), PART(g_disk_word), PART(g_disk_seen),
+	PART(g_drive[0].cylinder), PART(g_side), PART(g_disk_place), PART(g_turn), PART(g_disk_left), PART(g_disk_word), PART(g_disk_seen),
 	PART(g_cia), PART(g_blit_end), PART(g_blit_share), PART(g_voice), PART(g_sample_clock), PART(g_sum), PART(g_sum_clocks),
 	PART(g_d), PART(g_sprite), PART(g_cop), PART(g_cop_at), PART(g_cop_1), PART(g_cop_2),
 #undef PART
 };
 static bool* const FLAGS[] = {
-	&g_long, &g_overlay, &g_motor, &g_selected, &g_changed, &g_disk_wait_sync, &g_disk_armed,
+	&g_long, &g_overlay, &g_drive[0].motor, &g_drive[0].selected, &g_drive[0].changed, &g_disk_wait_sync, &g_disk_armed,
 	&g_blit_busy, &g_blit_zero, &g_wide_seen, &g_cop_on, &g_cop_waits,
 };
 
@@ -1680,7 +1806,7 @@ static bool state_is_usable(void) {
 	for (int n = 0; n < 4; n++)
 		if (g_voice[n].wait < 0 || g_voice[n].wait > 0xffff) return false;
 	return g_cycle >= 0 && g_cycle < LINE_CYCLES * 4 && (g_lines == 312 || g_lines == 313) &&
-	       g_cylinder >= 0 && g_cylinder <= 82 && (g_side | 1) == 1 && g_disk_place >= 0 && g_disk_place < TRACK_WORDS &&
+	       g_drive[0].cylinder >= 0 && g_drive[0].cylinder <= 82 && (g_side | 1) == 1 && g_disk_place >= 0 && g_disk_place < TRACK_WORDS &&
 	       g_disk_left >= 0 && g_disk_left < 0x4000 && g_blit_share >= 0 && g_blit_share <= 12 &&
 	       g_blit_end - g_base < 1 << 24 && g_sample_clock >= 0 && g_sample_clock < 3546895 && g_sum_clocks >= 0 &&
 	       g_sum_clocks < LINE_CC && g_cop_at >= 0 && g_cop_at < LINE_CC * 4;
@@ -1698,6 +1824,7 @@ bool am_state(am_io_t io, void* ctx, bool load) {
 	set_overlay(g_overlay);
 	g_line = g_change_count = g_sample_count = 0;
 	g_track_number = -1;
+	g_track_drive = 0;
 	g_disk_writing = g_track_written = false;
 	g_lookup_old = g_planes_seen = g_any_sprite = true;  // the last ones must go
 	return true;
@@ -1712,5 +1839,40 @@ bool am_state_writing(am_io_t io, void* ctx, bool load) {
 	g_disk_writing = v[0];
 	g_track_written = v[1];
 	g_track_number = v[1] ? v[2] : -1;
+	return true;
+}
+
+bool am_state_second(am_io_t io, void* ctx, bool load) {
+	int32_t v[6] = {g_second, g_drive[1].cylinder, g_drive[1].motor, g_drive[1].selected, g_drive[1].changed, g_track_drive};
+	if (!io(ctx, v, sizeof(v))) return false;
+	if (!load) return true;
+	if (v[1] < 0 || v[1] > 82 || (v[5] | 1) != 1 || (v[0] != 0) != g_second) return false;
+	g_drive[1].cylinder = v[1];
+	g_drive[1].motor = v[2];
+	g_drive[1].selected = v[3];
+	g_drive[1].changed = v[4];
+	g_track_drive = v[5];
+	return true;
+}
+
+bool am_state_fast(am_io_t io, void* ctx, bool load) {
+	am_fast_t head = {am_fast != NULL, am_fast_size ? am_fast_base : 0, {0}};
+	const size_t words = AM_FAST_PAGE / 2, pages = sizeof(head.pages) * 8;
+	if (!load && am_fast)
+		for (size_t n = 0; n < pages; n++) {
+			const uint32_t* const p = (const uint32_t*)(am_fast + n * words);
+			uint32_t any = 0;
+			for (size_t i = 0; i < AM_FAST_PAGE / 4 && !any; i++) any = p[i];
+			if (any) head.pages[n / 8] |= 1 << n % 8;
+		}
+	if (!io(ctx, &head, sizeof(head))) return false;
+	if (load) {
+		if ((head.on != 0) != (am_fast != NULL) || (head.base && (!am_fast || !fast_fits(head.base)))) return false;
+		am_fast_base = head.base;
+		am_fast_size = head.base ? AM_FAST_BYTES : 0;
+		if (am_fast) memset(am_fast, 0, AM_FAST_BYTES);
+	}
+	for (size_t n = 0; am_fast && n < pages; n++)
+		if ((head.pages[n / 8] >> n % 8 & 1) && !io(ctx, am_fast + n * words, AM_FAST_PAGE)) return false;
 	return true;
 }

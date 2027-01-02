@@ -16,7 +16,8 @@ RetroPie/EmulationStation style, so existing RetroPie ROM folders and Skyscraper
       covers/  screenshots/  marquees/
   snes/  gb/  gbc/  megadrive/  mastersystem/  pcengine/  ...
   ports/doom/                RetroPie keeps engine games under ports/
-/bios/                       BIOS files for systems that need them, RetroPie names
+/bios/                       BIOS files for systems that need them, RetroPie names,
+                             and the disks of an Amiga Workbench
 /themes/<theme name>/        launcher themes, converted for the board (see Themes below)
 /retro_metro/                Retro_Metro's own files
   settings.json              the settings (defaults come back if it's deleted),
@@ -35,8 +36,8 @@ RetroPie/EmulationStation style, so existing RetroPie ROM folders and Skyscraper
                              state saved on exit (.auto): keep these
                              (Atari ST and Amiga: the .sav has what was written to
                              a game's disks. Atari ST: "My disk 1.st" to "My disk 9.st" are your own,
-                             "Hard disk.img" is drive C. Amiga: a .cfg keeps the
-                             choice of "Pinball keys" for a game)
+                             "Hard disk.img" is drive C. Amiga: a .cfg keeps what
+                             was chosen for a game, "Hard disk.hdf" is DH0:)
   cache/art/<variant>/       box art converted once for the screen (cover, thumb,
                              marquee; LVGL .bin files named by a hash of the
                              source path); safe to delete, it is rebuilt
