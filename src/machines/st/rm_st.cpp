@@ -1083,7 +1083,8 @@ void controls() {
 	} else if (++g_disagree >= 25) {  // programs also switch the mouse off for a moment
 		use_joystick(!g_joystick);
 	}
-	const bool print = key_held(0x46), next = print && !g_print;
+	// Or Page Down: Apple keyboards have no Print Screen
+	const bool print = key_held(0x46) || key_held(0x4e), next = print && !g_print;
 	g_print = print;
 	if (((changed & b & RM_BTN_L) || next) && g_disks.size() > 1) {
 		next_disk();

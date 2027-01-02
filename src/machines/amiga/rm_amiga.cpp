@@ -901,7 +901,7 @@ void controls() {
 	for (int i = 0; i < 6; i++) {
 		const uint8_t u = kbd >> 8 * i;
 		f11 |= u == 0x44;
-		print |= u == 0x46;
+		print |= u == 0x46 || u == 0x4e;  // or Page Down: Apple keyboards have no Print Screen
 	}
 	hold_keyboard(want, kbd);
 	if (pressed & RM_BTN_R || (f11 && !g_f11)) {

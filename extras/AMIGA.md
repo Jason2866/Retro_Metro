@@ -81,7 +81,7 @@ B, X, Y and Start stay as they are as the joystick.
 
 **If the flippers don't move**, no game is running: the table scrolls by itself and the display shows the high scores. Press **Start** (F1) for a game with one player.
 
-**A USB keyboard** is the Amiga's keyboard. The Windows or Command keys are the Amiga keys, and Insert is Help. **F11** does the same as R1, **Print Screen** does the same as L1, and **F12** or **Home** opens the in-game menu. If the function keys do nothing, hold **Fn** as well.
+**A USB keyboard** is the Amiga's keyboard. The Windows or Command keys are the Amiga keys, and Insert is Help. **F11** does the same as R1, **Print Screen** or **Page Down** does the same as L1, and **F12** or **Home** opens the in-game menu. If the function keys do nothing, hold **Fn** as well.
 
 **For a German keyboard,** set **USB keyboard layout** to German in the in-game menu. For an Apple keyboard, or one that is switched to a Mac, choose **German (Apple)**: otherwise the keys `^` and `<` are the wrong way round. Keys then type what is printed on them, umlauts and ß included. As on a Mac, Option then types `@` with L, `[ ]` with 5 and 6, `|` with 7, `\` with Shift and 7, `{ }` with 8 and 9, and `~` with N. With other keys, Option is the Amiga's Alt. It is the same setting as Controller settings > USB keyboard. A few programs made for a German Amiga translate the keys themselves: if Z and Y are swapped there, choose American.
 
