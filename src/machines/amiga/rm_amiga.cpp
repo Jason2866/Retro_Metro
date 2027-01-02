@@ -20,17 +20,22 @@
 #include "catalog/rm_systems.h"
 #include "input/rm_keyboard.h"
 #include "machines/amiga/am.h"
+#include "machines/amiga/am_hard.h"
 #include "machines/rm_state_file.h"
 #include "rom/rm_rom_loader.h"
 #include "settings/rm_settings.h"
 
 namespace {
 
-const size_t KICKSTART_SIZE = 256 * 1024;
-const uint32_t KICKSTART_13 = 0xc4f0f55f;  // CRC-32 of 1.3, revision 34.5
+const size_t KICKSTART_SIZE = 256 * 1024;  // since version 2 twice that
+const uint32_t KICKSTART_13 = 34 << 16 | 5;  // version 1.3
 const size_t MAX_DISKS = 12;  // Monkey Island 2 has 11
 const char CONTROLLER_SETTING[] = "game.amiga_controller";
 const char SAVE_DISK_SETTING[] = "game.amiga_save_disk";
+const char KICKSTART_SETTING[] = "game.amiga_kickstart";
+const char SECOND_SETTING[] = "game.amiga_drive_2";
+const char HARD_SETTING[] = "game.amiga_hard_disk";
+const char FAST_SETTING[] = "game.amiga_fast_ram";
 const int CHANGE_TIME = 75;  // frames that the drive is empty
 
 bool g_running, g_draw = true;
@@ -49,7 +54,7 @@ struct Late {
 		return frames && frames--;
 	}
 } g_select, g_start;
-std::string g_choice_file;  // there if the player has chosen pinball keys or a save disk for this game
+std::string g_choice_file;  // there if the player has chosen something for this game only
 uint32_t g_buttons, g_before;
 int g_speed;
 struct Disk {
@@ -63,8 +68,22 @@ bool g_offer_save_disk;  // L1 puts it in as well: SAVE_DISK_SETTING
 std::string g_disks_file;  // for what is written to them; empty: it isn't kept
 bool g_unsaved;            // something was written since
 int g_disk_rest;           // frames since the drive last read or wrote
+const size_t NO_DISK = (size_t)-1;
 size_t g_in;    // the one in the drive
+bool g_empty;   // not yet: the Amiga starts from the hard disk
+size_t g_in_2 = NO_DISK;  // the one in the second drive
 int g_changing;  // frames until it is there: some programs must see the drive empty first
+bool g_changing_2;  // the second drive's as well
+struct Kickstart {
+	std::string path, name;
+	uint32_t version;  // and the revision in the lower half
+};
+std::vector<Kickstart> g_kickstarts;  // on the card, by version
+std::vector<const char*> g_kickstart_names;  // for the menu: KICKSTART_SETTING
+size_t g_kickstart, g_kickstart_default;
+enum { HARD_OFF, HARD_ON, HARD_START };  // START: the floppy drive is empty at first
+int g_hard;
+bool g_hard_used;  // in the last frame
 uint16_t* g_frame;      // the picture, here or in a buffer from draw_to()
 uint16_t* g_frame_own;
 rm_video_format_t g_format = {AM_WIDTH, AM_LINES, 4, 3, 0, 0, 0, 0};
@@ -107,6 +126,11 @@ void forget_picture() {
 }
 
 int g_notice;  // frames that it stays on the screen
+
+void notice(const char* text) {
+	snprintf(g_notice_text, sizeof(g_notice_text), "%s", text);
+	g_notice = 100;
+}
 
 // ---- Files ----------------------------------------------------------------------------
 
@@ -171,41 +195,50 @@ const char* load_disks(const char* path) {
 	return nullptr;
 }
 
-// Kickstart 1.3 under any name; without it, another one of its size.
-bool load_kickstart(const std::string& bios, rm_rom_t* rom) {
-	*rom = {};
-	DIR* d = opendir(bios.c_str());
-	if (!d) return false;
-	std::vector<std::string> files;
-	while (const dirent* e = readdir(d))
-		if (e->d_name[0] != '.') files.push_back(bios + e->d_name);
-	closedir(d);
-	for (const std::string& path : files) {
-		struct stat s;
-		if (stat(path.c_str(), &s) || (size_t)s.st_size != KICKSTART_SIZE) continue;
-		rm_rom_t f = {};
-		FILE* in = fopen(path.c_str(), "rb");
-		if (!in) continue;
-		f.data = (uint8_t*)malloc(KICKSTART_SIZE);
-		const bool ok = f.data && fread(f.data, 1, KICKSTART_SIZE, in) == KICKSTART_SIZE;
-		fclose(in);
-		// All of them begin so; a TOS for the STE has the same size
-		if (!ok || f.data[0] != 0x11 || f.data[1] != 0x11 || f.data[2] != 0x4e || f.data[3] != 0xf9) {
-			free(f.data);
-			continue;
+// Every Kickstart for a 68000, under any name
+bool look_for_kickstarts(const std::string& bios) {
+	g_kickstarts.clear();
+	g_kickstart_names.clear();
+	if (DIR* d = opendir(bios.c_str())) {
+		std::vector<std::string> files;
+		while (const dirent* e = readdir(d))
+			if (e->d_name[0] != '.') files.push_back(bios + e->d_name);
+		closedir(d);
+		for (const std::string& path : files) {
+			unsigned version, revision;
+			if (!rm_kickstart_version(path.c_str(), &version, &revision)) continue;
+			const char* const known = version == 33 ? "1.2" : version == 34 ? "1.3" : version == 36 ? "2.0" :
+			                          version == 37 ? revision < 299 ? "2.04" : "2.05" : version == 40 ? "3.1" : "";
+			char name[32];
+			snprintf(name, sizeof(name), *known ? "%s (%u.%u)" : "%s%u.%u", known, version, revision);
+			const uint32_t v = version << 16 | revision;
+			if (std::none_of(g_kickstarts.begin(), g_kickstarts.end(), [v](const Kickstart& k) { return k.version == v; }))
+				g_kickstarts.push_back({path, name, v});
 		}
-		f.size = KICKSTART_SIZE;
-		f.crc32 = 0xffffffff;
-		for (size_t i = 0; i < KICKSTART_SIZE; i++) {
-			f.crc32 ^= f.data[i];
-			for (int b = 0; b < 8; b++) f.crc32 = f.crc32 >> 1 ^ (f.crc32 & 1 ? 0xedb88320 : 0);
-		}
-		f.crc32 = ~f.crc32;
-		free(rom->data);
-		*rom = f;
-		if (f.crc32 == KICKSTART_13) break;
 	}
-	return rom->data;
+	std::sort(g_kickstarts.begin(), g_kickstarts.end(), [](const Kickstart& a, const Kickstart& b) { return a.version < b.version; });
+	g_kickstart_default = 0;
+	for (size_t i = 0; i < g_kickstarts.size(); i++) {
+		g_kickstart_names.push_back(g_kickstarts[i].name.c_str());
+		if (g_kickstarts[i].version == KICKSTART_13) g_kickstart_default = i;
+	}
+	g_kickstart_names.push_back(nullptr);
+	if (!g_kickstarts.empty()) rm_settings_set_choices(KICKSTART_SETTING, g_kickstart_names.data());
+	return !g_kickstarts.empty();
+}
+
+// Puts it in; the Amiga has to start anew then. False: the old one stays.
+bool use_kickstart(size_t i) {
+	FILE* in = fopen(g_kickstarts[i].path.c_str(), "rb");
+	uint8_t* const data = (uint8_t*)malloc(2 * KICKSTART_SIZE);
+	const size_t size = in && data ? fread(data, 1, 2 * KICKSTART_SIZE, in) : 0;
+	if (in) fclose(in);
+	const bool ok = am_kickstart(data, size);
+	free(data);
+	if (ok) g_kickstart = i;
+	else printf("amiga: couldn't read %s\n", g_kickstarts[i].path.c_str());
+	rm_settings_set(KICKSTART_SETTING, (int)g_kickstart);
+	return ok;
 }
 
 // ---- What is written to the disks --------------------------------------------------------
@@ -241,8 +274,7 @@ struct disk_head_t {
 // it: kept files have only the tracks that were written since.
 const uint32_t SAVE_DISK_ID = 0x45564153;  // "SAVE", in place of a CRC-32
 
-bool add_save_disk() {
-	if (g_save_disk) return true;
+bool add_formatted_disk(const char* name, uint32_t id) {
 	uint8_t* const d = (uint8_t*)calloc(1, AM_DISK_SIZE);
 	if (!d) return false;
 	const auto put32 = [](uint8_t* p, uint32_t v) {
@@ -260,7 +292,8 @@ bool add_save_disk() {
 	put32(root + 12, 72);  // entries for files
 	put32(root + 312, 0xffffffff);  // the map of free blocks is valid
 	put32(root + 316, ROOT + 1);
-	memcpy(root + 432, "\x04Save", 5);
+	root[432] = (uint8_t)strlen(name);
+	memcpy(root + 433, name, strlen(name));
 	put32(root + 508, 1);
 	put32(root + 20, sum(root));
 	for (uint32_t b = 2; b < BLOCKS; b++) {
@@ -271,9 +304,15 @@ bool add_save_disk() {
 	rm_rom_t f = {};
 	f.data = d;
 	f.size = AM_DISK_SIZE;
-	f.crc32 = SAVE_DISK_ID;
-	g_save_disk = g_disks.size();
+	f.crc32 = id;
 	g_disks.push_back({f, nullptr, {}});
+	return true;
+}
+
+bool add_save_disk() {
+	if (g_save_disk) return true;
+	if (!add_formatted_disk("Save", SAVE_DISK_ID)) return false;
+	g_save_disk = g_disks.size() - 1;
 	return true;
 }
 
@@ -312,7 +351,10 @@ bool get_disks(StateFile* f, size_t end, bool take) {
 		// fewer disks now: what is on it must not get lost
 		const bool own = head.crc == SAVE_DISK_ID;
 		if (own && !add_save_disk()) return false;
-		const size_t at = own ? g_save_disk : i;
+		size_t at = own ? g_save_disk : i;
+		if (!own && (at >= g_disks.size() || g_disks[at].file.crc32 != head.crc))  // the computer's disks may have moved
+			for (size_t k = 0; k < g_disks.size(); k++)
+				if (g_disks[k].file.crc32 == head.crc) at = k;
 		Disk* const d = at < g_disks.size() && g_disks[at].file.crc32 == head.crc ? &g_disks[at] : nullptr;
 		if (!d && head.tracks && take) printf("amiga: disk %u has changed on the card, what was written to it isn't used\n", (unsigned)i + 1);
 		for (; head.tracks; head.tracks--) {
@@ -385,12 +427,100 @@ bool load_disks_file() {
 	return true;
 }
 
+// ---- Drives ---------------------------------------------------------------------------
+
+// What a write that is still going on has put on a track belongs to the disks that
+// are in: this comes before any change
+void take_disks_out() {
+	am_insert(0, nullptr);
+	if (am_has_second_drive()) am_insert(1, nullptr);
+}
+
+void put_disks_in() {
+	am_insert(0, g_changing || g_empty ? nullptr : g_disks[g_in].file.data);
+	if (am_has_second_drive())
+		am_insert(1, (g_changing && g_changing_2) || g_in_2 == NO_DISK ? nullptr : g_disks[g_in_2].file.data);
+}
+
+// For the second drive, while this one is in the first: the next one, or none
+size_t other_disk(size_t in) {
+	return disks_offered() > 1 ? (in + 1) % disks_offered() : NO_DISK;
+}
+
+// Puts the next disk into the first drive. If that is in the second, they change places.
+void next_disk() {
+	am_insert(0, nullptr);
+	const size_t before = g_in;
+	if (!g_empty) g_in = g_in + 1 < disks_offered() ? g_in + 1 : 0;
+	g_empty = false;
+	if (am_has_second_drive()) {
+		size_t second = g_in_2;
+		if (second == g_in) second = before;
+		if (second >= disks_offered() || second == g_in) second = other_disk(g_in);  // the save disk was switched off
+		if (second != g_in_2) {
+			am_insert(1, nullptr);
+			g_in_2 = second;
+			g_changing_2 = true;
+		}
+	}
+	g_changing = CHANGE_TIME;
+}
+
+// Beside the saves, for all games
+std::string hard_disk_path() {
+	const size_t at = g_disks_file.rfind('/');
+	return at == std::string::npos ? "" : g_disks_file.substr(0, at) + "/Hard disk.hdf";
+}
+
+bool open_hard_disk() {
+	const std::string path = hard_disk_path();
+	if (am_hard_on() || path.empty()) return am_hard_on();
+	const char* const wrong = am_hard_open(path.c_str());
+	if (wrong) printf("amiga: %s: %s\n", path.c_str(), wrong);
+	return !wrong;
+}
+
+void set_hard_disk(int mode) {
+	g_hard = mode && open_hard_disk() ? mode : (int)HARD_OFF;
+	if (!g_hard) am_hard_close();
+	rm_settings_set(HARD_SETTING, g_hard);
+}
+
+void set_second_drive(bool there) {
+	if (!there && am_has_second_drive()) am_insert(1, nullptr);
+	am_second_drive(there);
+	rm_settings_set(SECOND_SETTING, there);
+}
+
+bool set_fast_ram(bool there) {
+	const bool ok = am_fast_ram(there);
+	if (!ok) printf("amiga: no memory for the fast RAM\n");
+	rm_settings_set(FAST_SETTING, am_fast != nullptr);
+	return ok;
+}
+
+// As if the Amiga were switched off and on with the first disk in it
+void switch_on() {
+	take_disks_out();
+	g_in = 0;
+	g_in_2 = am_has_second_drive() ? other_disk(0) : NO_DISK;
+	g_empty = g_hard == HARD_START;
+	g_changing = 0;
+	g_changing_2 = false;
+	put_disks_in();
+	am_switch_on();
+	forget_picture();
+	memset(g_keys, 0, sizeof(g_keys));
+}
+
 void stop() {
 	if (g_running) {
-		am_insert(nullptr);  // what a write that is still going on has put on the track
+		take_disks_out();
 		save_disks();
 		am_free();
 	}
+	am_hard_close();
+	g_hard = HARD_OFF;
 	g_running = false;
 	for (Disk& d : g_disks) {
 		rm_rom_free(&d.file);
@@ -405,7 +535,8 @@ void stop() {
 
 void keep_choice() {
 	if (g_choice_file.empty()) return;
-	if (!g_pinball && !g_offer_save_disk) {
+	if (!g_pinball && !g_offer_save_disk && !g_hard && !am_fast && !am_has_second_drive() &&
+	    g_kickstart == g_kickstart_default) {
 		remove(g_choice_file.c_str());
 		return;
 	}
@@ -414,6 +545,11 @@ void keep_choice() {
 	if (FILE* f = fopen(g_choice_file.c_str(), "w")) {
 		if (g_pinball) fprintf(f, "pinball keys\n");
 		if (g_offer_save_disk) fprintf(f, "save disk\n");
+		if (am_has_second_drive()) fprintf(f, "second drive\n");
+		if (g_hard) fputs(g_hard == HARD_START ? "start from hard disk\n" : "hard disk\n", f);
+		if (am_fast) fputs("fast ram\n", f);
+		const uint32_t v = g_kickstarts[g_kickstart].version;
+		if (g_kickstart != g_kickstart_default) fprintf(f, "kickstart %u.%u\n", (unsigned)(v >> 16), (unsigned)(v & 0xffff));
 		fclose(f);
 	}
 }
@@ -422,17 +558,31 @@ void read_choice(const char* save_path) {
 	g_choice_file = save_path ? save_path : "";
 	if (save_path) g_choice_file = g_choice_file.substr(0, g_choice_file.rfind('.')) + ".cfg";
 	g_pinball = g_offer_save_disk = false;
-	char line[16];
+	bool second = false, fast = false;
+	int hard = HARD_OFF;
+	g_kickstart = g_kickstart_default;
+	char line[32];
 	if (FILE* f = g_choice_file.empty() ? nullptr : fopen(g_choice_file.c_str(), "r")) {
 		while (fgets(line, sizeof(line), f)) {
 			g_pinball |= !strncmp(line, "pinball keys", 12);
 			g_offer_save_disk |= !strncmp(line, "save disk", 9);
+			second |= !strncmp(line, "second drive", 12);
+			fast |= !strncmp(line, "fast ram", 8);
+			if (!strncmp(line, "hard disk", 9)) hard = HARD_ON;
+			if (!strncmp(line, "start from hard disk", 20)) hard = HARD_START;
+			unsigned v = 0, n = 0;
+			if (sscanf(line, "kickstart %u.%u", &v, &n) == 2)
+				for (size_t i = 0; i < g_kickstarts.size(); i++)
+					if (g_kickstarts[i].version == (v << 16 | n)) g_kickstart = i;
 		}
 		fclose(f);
 	}
 	g_offer_save_disk = g_offer_save_disk && add_save_disk();
 	rm_settings_set(CONTROLLER_SETTING, g_pinball);
 	rm_settings_set(SAVE_DISK_SETTING, g_offer_save_disk);
+	set_second_drive(second);
+	set_hard_disk(hard);
+	set_fast_ram(fast);
 }
 
 void configure(const char*) {
@@ -443,14 +593,39 @@ void configure(const char*) {
 	g_select = g_start = {};  // they opened the menu that was just closed
 	const bool pinball = rm_settings_get(CONTROLLER_SETTING) != 0;
 	const bool save_disk = rm_settings_get(SAVE_DISK_SETTING) != 0 && add_save_disk();
-	if (pinball == g_pinball && save_disk == g_offer_save_disk) return;
+	const bool second = rm_settings_get(SECOND_SETTING) != 0;
+	const int hard = rm_settings_get(HARD_SETTING);
+	const bool fast = rm_settings_get(FAST_SETTING) != 0;
+	const size_t kickstart = std::min((size_t)rm_settings_get(KICKSTART_SETTING), g_kickstarts.size() - 1);
+	bool start = false;
+	if (pinball == g_pinball && save_disk == g_offer_save_disk && second == am_has_second_drive() && hard == g_hard &&
+	    fast == (am_fast != nullptr) && kickstart == g_kickstart)
+		return;
 	g_pinball = pinball;
 	g_offer_save_disk = save_disk;
+	if (kickstart != g_kickstart) start = use_kickstart(kickstart);
+	if (second != am_has_second_drive()) set_second_drive(second), start = true;
+	if (hard != g_hard) {
+		const int before = g_hard;
+		set_hard_disk(hard);
+		if (g_hard != before) start = true;
+		else notice("NO HARD DISK");
+	}
+	if (fast != (am_fast != nullptr)) {
+		if (set_fast_ram(fast)) start = true;
+		else notice("NO FAST RAM");
+	}
+	if (start) switch_on();
+	else if (am_has_second_drive() && g_in_2 == NO_DISK && !g_changing && (g_in_2 = other_disk(g_in)) != NO_DISK)
+		am_insert(1, g_disks[g_in_2].file.data);  // the save disk is there now
 	keep_choice();
 }
 
 bool start_file(const char* path, uint32_t rate, const char* save_path, char* err, size_t cap) {
 	stop();
+	const std::string p = path;
+	const size_t at = p.rfind("/roms/");
+	const std::string bios = (at == std::string::npos ? std::string("/sdcard") : p.substr(0, at)) + "/bios/";
 	if (const char* wrong = load_disks(path)) {
 		snprintf(err, cap, "%s", wrong);
 		stop();
@@ -462,11 +637,8 @@ bool start_file(const char* path, uint32_t rate, const char* save_path, char* er
 		stop();
 		return false;
 	}
-	const std::string p = path;
-	const size_t at = p.rfind("/roms/");
-	rm_rom_t kickstart;
-	if (!load_kickstart((at == std::string::npos ? std::string("/sdcard") : p.substr(0, at)) + "/bios/", &kickstart)) {
-		snprintf(err, cap, "Needs the Amiga's Kickstart 1.3 (256 KB) on the card, in /bios");
+	if (!look_for_kickstarts(bios)) {
+		snprintf(err, cap, "Needs the Amiga's Kickstart 1.3 on the card, in /bios");
 		stop();
 		return false;
 	}
@@ -474,22 +646,26 @@ bool start_file(const char* path, uint32_t rate, const char* save_path, char* er
 	const size_t size = (2 * AM_WIDTH * AM_LINES * 2 + 127) & ~127u;
 	g_frame = g_frame_own = (uint16_t*)aligned_alloc(128, size);
 	if (g_frame) memset(g_frame, 0, size);
-	g_running = rate == AM_RATE && g_frame && am_init(kickstart.data, kickstart.size);
-	free(kickstart.data);
+	g_running = rate == AM_RATE && g_frame && am_init();
 	if (!g_running) {
 		snprintf(err, cap, "Out of memory");
 		stop();
 		return false;
 	}
 	read_choice(save_path);
-	am_insert(g_disks[g_in = 0].file.data);
-	forget_picture();
+	if (!use_kickstart(g_kickstart)) {
+		snprintf(err, cap, "Can't read the Kickstart");
+		stop();
+		return false;
+	}
+	switch_on();
 	g_format.w = AM_WIDTH;
 	g_buttons = g_before = 0;
-	g_mouse_mode = g_f11 = g_print = false;
-	g_speed = g_notice = g_changing = g_usb_x = g_usb_y = 0;
+	g_mouse_mode = false;
+	g_f11 = g_print = false;
+	g_speed = g_notice = g_usb_x = g_usb_y = 0;
 	g_select = g_start = {};
-	memset(g_keys, 0, sizeof(g_keys));
+	g_hard_used = false;
 	memset(g_held, 0, sizeof(g_held));
 	g_draw = true;
 	return true;
@@ -591,11 +767,6 @@ void press_keys(const uint8_t* want) {
 	memcpy(g_keys, want, sizeof(g_keys));
 }
 
-void notice(const char* text) {
-	snprintf(g_notice_text, sizeof(g_notice_text), "%s", text);
-	g_notice = 100;
-}
-
 bool picture_stands() {
 	int still = 0;
 	for (int n : g_strip_same) still += n >= 2;
@@ -609,7 +780,7 @@ bool same_picture() {  // as when the player pressed something
 }
 
 void look_for_disk_change(int width) {
-	if (disks_offered() < 2 && !g_in) return;
+	if (disks_offered() < 2 && !g_in && !g_empty) return;
 	const int i = g_strip_next;
 	g_strip_next = (i + 1) % STRIPS;
 	const uint32_t* p = (const uint32_t*)(g_frame + i * STRIP_LINES * width);
@@ -620,7 +791,7 @@ void look_for_disk_change(int width) {
 	g_strip[i] = sum;
 
 	g_heard = am_input_read() ? 100 : std::max(g_heard - 1, 0);
-	g_rest = am_disk_reading() || am_disk_motor() ? 0 : g_rest + 1;
+	g_rest = am_disk_reading() || am_disk_motor() || g_hard_used ? 0 : g_rest + 1;
 	if (g_in_vain) g_in_vain--;
 	if (g_changing) g_in_vain = 0;
 	if (g_in_vain && !g_rest) g_looked = true;
@@ -630,7 +801,8 @@ void look_for_disk_change(int width) {
 	// Not "insert disk 2": the program may still need the one that is in.
 	char disk[16] = "SAVE DISK";
 	const unsigned games = (unsigned)(g_save_disk ? g_save_disk : g_disks.size());
-	if (!g_save_disk || g_in != g_save_disk) snprintf(disk, sizeof(disk), "DISK %u/%u", (unsigned)g_in + 1, games);
+	if (g_empty) snprintf(disk, sizeof(disk), "NO DISK");
+	else if (!g_save_disk || g_in != g_save_disk) snprintf(disk, sizeof(disk), "DISK %u/%u", (unsigned)g_in + 1, games);
 	snprintf(g_notice_text, sizeof(g_notice_text), "%s  %sL1: NEXT", disk, g_pinball ? "SELECT+" : "");
 	g_notice = 2;
 }
@@ -683,15 +855,17 @@ void controls() {
 		g_mouse_mode = !g_mouse_mode;
 		notice(g_mouse_mode ? "MOUSE" : "JOY");
 	}
-	if ((pressed & RM_BTN_L || (print && !g_print)) && (disks_offered() > 1 || g_in)) {
-		am_insert(nullptr);  // first: the last thing written belongs to the old one
-		g_in = g_in + 1 < disks_offered() ? g_in + 1 : 0;
-		g_changing = CHANGE_TIME;
+	if ((pressed & RM_BTN_L || (print && !g_print)) && (disks_offered() > 1 || g_in || g_empty)) {
+		next_disk();
 		char text[12];
 		snprintf(text, sizeof(text), "DISK %u", (unsigned)g_in + 1);
 		notice(g_save_disk && g_in == g_save_disk ? "SAVE DISK" : text);
 	}
-	if (g_changing && !--g_changing) am_insert(g_disks[g_in].file.data);
+	if (g_changing && !--g_changing) {
+		am_insert(0, g_disks[g_in].file.data);
+		if (g_changing_2 && g_in_2 != NO_DISK) am_insert(1, g_disks[g_in_2].file.data);
+		g_changing_2 = false;
+	}
 	g_f11 = f11;
 	g_print = print;
 
@@ -757,6 +931,7 @@ void draw_notice() {
 		{'5', {0x1f, 0x10, 0x1e, 0x01, 0x01, 0x11, 0x0e}}, {'6', {0x06, 0x08, 0x10, 0x1e, 0x11, 0x11, 0x0e}},
 		{'7', {0x1f, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08}}, {'8', {0x0e, 0x11, 0x11, 0x0e, 0x11, 0x11, 0x0e}},
 		{'9', {0x0e, 0x11, 0x11, 0x0f, 0x01, 0x02, 0x0c}}, {'0', {0x0e, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0e}},
+		{'F', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x10}}, {'P', {0x1e, 0x11, 0x11, 0x1e, 0x10, 0x10, 0x10}},
 		{'C', {0x0e, 0x11, 0x10, 0x10, 0x10, 0x11, 0x0e}}, {'+', {0x00, 0x04, 0x04, 0x1f, 0x04, 0x04, 0x00}},
 		{'A', {0x0e, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}}, {'V', {0x11, 0x11, 0x11, 0x11, 0x11, 0x0a, 0x04}},
 		{'D', {0x1c, 0x12, 0x11, 0x11, 0x11, 0x12, 0x1c}}, {'E', {0x1f, 0x10, 0x10, 0x1e, 0x10, 0x10, 0x1f}},
@@ -766,6 +941,7 @@ void draw_notice() {
 		{'N', {0x11, 0x19, 0x15, 0x13, 0x11, 0x11, 0x11}}, {'X', {0x11, 0x0a, 0x04, 0x04, 0x04, 0x0a, 0x11}},
 		{'T', {0x1f, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04}}, {'/', {0x01, 0x01, 0x02, 0x04, 0x08, 0x10, 0x10}},
 		{'O', {0x0e, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}}, {'S', {0x0f, 0x10, 0x10, 0x0e, 0x01, 0x01, 0x1e}},
+		{'H', {0x11, 0x11, 0x11, 0x1f, 0x11, 0x11, 0x11}}, {'R', {0x1e, 0x11, 0x11, 0x1e, 0x14, 0x12, 0x11}},
 		{'U', {0x11, 0x11, 0x11, 0x11, 0x11, 0x11, 0x0e}}, {'Y', {0x11, 0x11, 0x0a, 0x04, 0x04, 0x04, 0x04}},
 	};
 	const int length = (int)strlen(g_notice_text), width = length * 6 + 5, wide = g_format.w / AM_WIDTH;
@@ -790,8 +966,16 @@ typedef struct {
 	uint8_t keys[16];
 } state_head_t;
 // Behind it: the size of what follows about the disks, that (see put_disks), the
-// machine, and a write that was going on. The first version has only the machine.
-const char MAGIC[8] = {'R', 'M', 'A', 'M', '0', '0', '0', '2'}, MAGIC_1[8] = {'R', 'M', 'A', 'M', '0', '0', '0', '1'};
+// machine, a write that was going on, the second drive, state_more_t, and the fast RAM.
+// The first version has only the machine, the second ends with the write, the third with
+// state_more_t.
+const char MAGIC[8] = {'R', 'M', 'A', 'M', '0', '0', '0', '4'};
+typedef struct {
+	am_hard_t hard;
+	int32_t in_2;  // -1: none
+	uint32_t empty, changing_2, kickstart;
+} state_more_t;
+const size_t SECOND_SIZE = 6 * 4;  // am_state_second()
 
 bool put(void* f, void* data, size_t n) {
 	return ((StateFile*)f)->put(data, n);
@@ -819,9 +1003,15 @@ bool state_save(const char* path) {
 	head.changing = (uint32_t)g_changing;
 	head.mouse_mode = g_mouse_mode;
 	memcpy(head.keys, g_keys, sizeof(g_keys));
+	state_more_t more = {};
+	more.in_2 = g_in_2 == NO_DISK ? -1 : (int32_t)g_in_2;
+	more.empty = g_empty;
+	more.changing_2 = g_changing_2;
+	more.kickstart = g_kickstarts[g_kickstart].version;
 	uint32_t disks = disks_size();
-	bool ok = put(&out, &head, sizeof(head)) && put(&out, &disks, 4) && put_disks(&out) && am_state(put, &out, false) &&
-	          am_state_writing(put, &out, false);
+	bool ok = am_hard_state(&more.hard) && put(&out, &head, sizeof(head)) && put(&out, &disks, 4) && put_disks(&out) && am_state(put, &out, false) &&
+	          am_state_writing(put, &out, false) && am_state_second(put, &out, false) && put(&out, &more, sizeof(more)) &&
+	          am_state_fast(put, &out, false);
 	const size_t size = out.tell();
 	ok = out.close() && ok;
 	if (!ok) return remove(tmp.c_str()), false;
@@ -840,8 +1030,9 @@ bool state_load(const char* path) {
 	// What isn't a whole state leaves the game as it is
 	if (!in.is_open() || !get(&in, &head, sizeof(head)) || head.changing > (uint32_t)CHANGE_TIME)
 		return false;
-	const bool first = !memcmp(head.magic, MAGIC_1, sizeof(MAGIC_1));
-	if (!first && memcmp(head.magic, MAGIC, sizeof(MAGIC))) return false;
+	const int version = head.magic[7] - '0';
+	if (memcmp(head.magic, MAGIC, 7) || version < 1 || version > 4) return false;
+	const bool first = version == 1;
 	uint32_t disks = 0;
 	if (!first && !get(&in, &disks, 4)) return false;
 	const size_t at = in.tell(), rest = machine_size();
@@ -854,8 +1045,33 @@ bool state_load(const char* path) {
 		if (!get(&in, v, sizeof(v))) return false;
 		writing = sizeof(v) + (v[1] ? AM_TRACK_WORDS * 2 : 0);
 	}
-	if ((size_t)s.st_size != at + disks + rest + writing) return false;
-	am_insert(nullptr);
+	int32_t second[SECOND_SIZE / 4] = {};
+	state_more_t more = {};
+	more.in_2 = -1;
+	size_t end = at + disks + rest + writing;
+	if (version >= 3) {
+		in.seek(end);
+		if (!get(&in, second, sizeof(second)) || !get(&in, &more, sizeof(more))) return false;
+		end += sizeof(second) + sizeof(more);
+	}
+	am_fast_t fast = {};
+	if (version >= 4) {
+		if (!get(&in, &fast, sizeof(fast))) return false;
+		end += sizeof(fast);
+		for (const uint8_t b : fast.pages) end += (size_t)__builtin_popcount(b) * AM_FAST_PAGE;
+	}
+	if ((size_t)s.st_size != end || more.in_2 < -1 || more.in_2 >= (int32_t)g_disks.size() || more.in_2 == (int32_t)head.in) return false;
+	// AmigaDOS in the state knows the hard disk, so it has to be there
+	if (more.hard.on && !open_hard_disk()) return false;
+	if (!set_fast_ram(fast.on)) {
+		if (!g_hard) am_hard_close();
+		return false;
+	}
+	take_disks_out();
+	set_hard_disk(!more.hard.on ? HARD_OFF : g_hard ? g_hard : HARD_ON);
+	set_second_drive(second[0]);
+	for (size_t i = 0; i < g_kickstarts.size(); i++)
+		if (g_kickstarts[i].version == more.kickstart && i != g_kickstart) use_kickstart(i);
 	for (Disk& d : g_disks) {
 		if (d.original) memcpy(d.file.data, d.original, AM_DISK_SIZE);
 		memset(d.written, 0, sizeof(d.written));
@@ -864,21 +1080,28 @@ bool state_load(const char* path) {
 	in.seek(at);
 	bool ok = get_disks(&in, at + disks, true);
 	g_in = head.in;
+	g_in_2 = more.in_2 < 0 ? NO_DISK : (size_t)more.in_2;
+	g_empty = more.empty;
 	g_changing = (int)head.changing;
-	am_insert(g_changing ? nullptr : g_disks[g_in].file.data);
-	ok = ok && am_state(get, &in, true) && (first || am_state_writing(get, &in, true));
+	g_changing_2 = more.changing_2;
+	put_disks_in();
+	ok = ok && am_state(get, &in, true) && (first || am_state_writing(get, &in, true)) &&
+	     (version < 3 || am_state_second(get, &in, true));
+	if (ok && version >= 4) ok = get(&in, &more, sizeof(more)) && am_state_fast(get, &in, true);
 	if (!ok) am_reset();  // half of a state is none
 	forget_picture();
 	g_mouse_mode = head.mouse_mode & 1;
 	if (ok) memcpy(g_keys, head.keys, sizeof(g_keys));  // the ones let go since are released
 	else memset(g_keys, 0, sizeof(g_keys));
 	g_speed = g_notice = g_usb_x = g_usb_y = 0;
+	if (ok && am_hard_set_state(&more.hard)) notice("HARD DISK IS READ ONLY");
 	if (ok) printf("amiga: state loaded in %d ms\n", ms_since(from));
 	return ok;
 }
 
 const char* info() {
 	static char text[48];
+	if (g_empty) return "Amiga 500, hard disk";
 	if (g_save_disk && g_in == g_save_disk) return "Amiga 500, save disk";
 	snprintf(text, sizeof(text), "Amiga 500, disk %u of %u", (unsigned)g_in + 1,
 	         (unsigned)(g_save_disk ? g_save_disk : g_disks.size()));
@@ -897,7 +1120,8 @@ const rm_machine_t g_machine = {
 		if (!g_running) return;
 		controls();
 		const int w = am_frame(g_draw ? g_frame : nullptr);
-		g_disk_rest = am_disk_reading() ? 0 : g_disk_rest + 1;
+		g_hard_used = am_hard_used();
+		g_disk_rest = am_disk_reading() || g_hard_used ? 0 : g_disk_rest + 1;
 		if (g_draw) {  // else the last picture is still there
 			g_format.w = (uint16_t)w;
 			look_for_disk_change(w);
@@ -910,11 +1134,23 @@ const rm_machine_t g_machine = {
 	[]() -> const uint16_t* { return g_frame; },
 	[](int16_t* out, uint32_t cap) -> uint32_t { return g_running ? (uint32_t)am_sound(out, (int)cap) : 0; },
 	[]() { return true; },              // has_battery: the disks
-	[]() { return g_running && save_disks(); },
+	[]() {
+		if (!g_running) return false;
+		const bool hard = am_hard_sync();
+		return save_disks() || hard;
+	},
 	state_save,
 	state_load,
 	[]() {
-		if (g_running) am_reset();
+		if (!g_running) return;
+		if (g_hard == HARD_START) {  // it is to start from it again
+			am_insert(0, nullptr);
+			g_empty = true;
+			if (g_changing && g_changing_2 && g_in_2 != NO_DISK) am_insert(1, g_disks[g_in_2].file.data);
+			g_changing = 0;
+			g_changing_2 = false;
+		}
+		am_reset();
 	},
 	info,
 	configure,
@@ -936,8 +1172,8 @@ const rm_machine_t* rm_amiga_machine(void) {
 	return &g_machine;
 }
 
-bool am_disk_write(int track) {
-	if (!about_to_write(&g_disks[g_in], track)) return false;
+bool am_disk_write(int drive, int track) {
+	if (!about_to_write(&g_disks[drive ? g_in_2 : g_in], track)) return false;
 	g_unsaved = true;
 	return true;
 }

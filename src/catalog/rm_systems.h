@@ -62,6 +62,8 @@ const char* const* rm_spectrum_rom_names(bool is128);
 #define RM_ST_COLOR "Atari ST Color" RM_BASIC_EXT
 #define RM_ST_MONO "Atari ST Monochrome" RM_BASIC_EXT
 #define RM_ST_STE "Atari STE" RM_BASIC_EXT
+// Whether a file is a Kickstart that an Amiga with a 68000 starts with. Reads its first bytes.
+bool rm_kickstart_version(const char* path, unsigned* version, unsigned* revision);
 #define RM_TOS_HEADER 0x30
 // Reads a file's first bytes. False: it isn't an Atari's TOS.
 bool rm_read_tos_header(const char* path, uint8_t h[RM_TOS_HEADER]);

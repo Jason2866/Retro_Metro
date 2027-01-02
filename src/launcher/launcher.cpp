@@ -169,6 +169,7 @@ enum {
 	M_REMAP,
 	M_WIFI,
 	M_TOS,
+	M_KICKSTART,
 	M_COUNT
 };
 
@@ -244,7 +245,8 @@ const std::vector<Menu>& menu_templates() {
 					{MI::SET, "", "Web file manager", "net.web", 0, nullptr},
 					{MI::INFO, "", "Web address", "net.url", 0, nullptr},
 				}};
-	m[M_TOS] = {"TOS version (restarts the ST)", {}};  // the ones on the card: tos_open()
+	m[M_TOS] = {"TOS version (restarts the ST)", {}};  // the ones on the card: versions_open()
+	m[M_KICKSTART] = {"Kickstart (restarts the Amiga)", {}};  // the same
 	m[M_WIFI] = {"Choose a Wi-Fi network", {}};  // the last scan: fit_wifi_menu()
 	m[M_SCRAPER] = {"Scraper",
 	                {
@@ -321,6 +323,10 @@ const std::vector<Menu>& menu_templates() {
 			{MI::SET, "", "Controller", "game.st_controller", 0, nullptr},
 			{MI::SET, "", "Controller", "game.amiga_controller", 0, nullptr},
 			{MI::SET, "", "Save disk", "game.amiga_save_disk", 0, nullptr},
+			{MI::SUB, "", "Kickstart", "game.amiga_kickstart", M_KICKSTART, nullptr},
+			{MI::SET, "", "Second drive (restarts the Amiga)", "game.amiga_drive_2", 0, nullptr},
+			{MI::SET, "", "Hard disk (restarts the Amiga)", "game.amiga_hard_disk", 0, nullptr},
+			{MI::SET, "", "Fast RAM (restarts the Amiga)", "game.amiga_fast_ram", 0, nullptr},
 			{MI::SET, "", IN_GAME_KEYBOARD, "input.keyboard", 0, nullptr},
 			{MI::SET, "", "USB mouse speed", "input.mouse", 0, nullptr},
 			{MI::SUB, "", "Buttons", "this", M_REMAP, nullptr},
@@ -531,7 +537,7 @@ bool row_applies(const MenuItem& it) {
 	    !strcmp(it.id, "input.mouse"))
 		return ui && cur_sys() && (!strcmp(game_sys()->info->id, "atarist") ||
 		                           (!strcmp(it.id, "input.mouse") && !strcmp(game_sys()->info->id, "amiga")));
-	if (!strcmp(it.id, "game.amiga_controller") || !strcmp(it.id, "game.amiga_save_disk"))
+	if (!strncmp(it.id, "game.amiga_", 11))
 		return ui && cur_sys() && !strcmp(game_sys()->info->id, "amiga");
 	if (!strcmp(it.label, IN_GAME_KEYBOARD))  // the controller settings have the same one for all systems
 		return ui && cur_sys() &&
@@ -2485,14 +2491,14 @@ void fit_wifi_menu() {
 	}
 }
 
-// Opening TOS version: every one that the running Atari ST found on the card,
-// with the cursor on the one it has.
-void tos_open() {
-	Menu& m = g_menus[M_TOS];
+// Opening TOS version or Kickstart: every one that the running computer found on the
+// card, with the cursor on the one it has.
+void versions_open(int menu, const char* key) {
+	Menu& m = g_menus[menu];
 	m.items.clear();
-	const char* const* names = rm_settings_choices("game.st_tos");
-	for (int i = 0; names && names[i]; i++) m.items.push_back({MI::PICK, "", names[i], "game.st_tos", i, nullptr});
-	ui->menu.back().sel = rm_settings_get("game.st_tos");
+	const char* const* names = rm_settings_choices(key);
+	for (int i = 0; names && names[i]; i++) m.items.push_back({MI::PICK, "", names[i], key, i, nullptr});
+	ui->menu.back().sel = rm_settings_get(key);
 }
 
 // Opening Choose a network: Wi-Fi on if it was off, and a fresh scan.
@@ -3053,7 +3059,8 @@ void menu_press(uint32_t btn, bool repeat) {
 			int sub = it.sub;
 			ui->menu.push_back({sub, 0, 0});
 			if (sub == M_WIFI) wifi_open();  // refills the menu (`it` may be gone)
-			if (sub == M_TOS) tos_open();
+			if (sub == M_TOS) versions_open(sub, "game.st_tos");
+			if (sub == M_KICKSTART) versions_open(sub, "game.amiga_kickstart");
 		} else if (it.type == MI::PICK) {  // back to the game, which applies it
 			ui_sound(RM_UI_SOUND_SELECT);
 			rm_settings_set(it.id, it.sub);

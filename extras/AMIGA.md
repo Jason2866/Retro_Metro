@@ -5,7 +5,7 @@ SPDX-License-Identifier: MIT
 
 # Amiga
 
-How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn't work. The Amiga is still a prototype. It is a European (PAL) Amiga 500 with 1 MB of memory and one floppy drive.
+How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn't work. The Amiga is still a prototype. It is a European (PAL) Amiga 500 with 1 MB of memory. A [second floppy drive](#the-second-drive) and a [hard disk](#hard-disk) can be switched on, and [4 MB more memory](#more-memory).
 
 **L1** and **R1** are the shoulder buttons of a PlayStation controller, L and R on others. A is Circle and B is Cross there, unless you change the button layout.
 
@@ -21,6 +21,7 @@ How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn
 | "Software Failure" after a disk change | The disk was changed too early. Start the game again, and change only when it asks |
 | The game asks for a word or a code | That is in the game's printed manual. Numbers can be typed [with the controller](#controls), words need a USB keyboard |
 | The game asks for a save disk | [Switch it on](#saving) in the in-game menu |
+| A game stops or crashes that worked before | Is **Kickstart** 1.3, and are **Second drive**, **Hard disk** and **Fast RAM** off in the in-game menu? Some games need the memory that the drives take, can't handle more memory, or know only 1.3 |
 | The game stops while loading | It may need a newer Amiga, or the image isn't complete. Look for another version of it |
 
 ## Files on the card
@@ -32,13 +33,15 @@ How to play Commodore Amiga games on Retro_Metro, and what to try when one doesn
 
 - **Several disks:** put all disks of a game in one `.zip` (up to twelve). They are used in the order of their names, so end the names in 1, 2, 3.
 - An `.adf` has exactly 880 KB (901,120 bytes). An `.adz` is an `.adf` packed with gzip, and has the same size once it is unpacked.
-- **Not supported:** `.ipf`, `.dms`, `.hdf` and WHDLoad. An original disk with copy protection doesn't fit into an `.adf`.
+- **Not supported:** `.ipf` and `.dms`. An `.hdf` in `/roms/amiga` doesn't start: there is [one hard disk](#hard-disk) for all games. An original disk with copy protection doesn't fit into an `.adf`.
 
 ## Kickstart
 
 The Kickstart is the Amiga's built-in software. It isn't part of Retro_Metro: copy **Kickstart 1.3** for the Amiga 500 (revision 34.5) to `/bios`. The file has 256 KB, and its name doesn't matter.
 
-Without that version, another Kickstart of 256 KB is used if there is one. Only 1.3 has been tried. Those of 512 KB, from version 2 on, don't work.
+**Other versions** can be in `/bios` as well: 1.2, 2.04, 2.05, and the 3.1 for the Amiga 500 (revision 40.63). Files of 256 and 512 KB are recognized by what is in them. Those for an Amiga 1200, 3000 or 4000 need a faster processor and aren't offered.
+
+1.3 is used if it is there, since most games were made for it. To change it, open **Kickstart** in the in-game menu. The Amiga restarts, and the choice is kept for this game only. Only 1.3 and 2.04 (37.175) have been tried.
 
 ## Controls
 
@@ -93,6 +96,36 @@ B, X, Y and Start stay as they are as the joystick.
 
 Some games don't say clearly what they want. If a game stands still and your buttons have no effect, **DISK 1/2 L1: NEXT** appears: disk 1 of 2 is in, and L1 puts in the next one. Retro_Metro can only guess this from the picture, so look at what the game says first.
 
+## The second drive
+
+Set **Second drive** to on in the in-game menu. The Amiga restarts with two drives: the first disk is in DF0 and the next one in DF1. Games that know a second drive then ask for fewer changes. The choice is kept for this game only.
+
+- **L1** puts the next disk into DF0. If that is the one in DF1, the two change places.
+- With a [save disk](#saving) switched on, a program with a single disk has the save disk in DF1.
+- It is off at first because it takes some memory, and a few games don't start with it.
+
+## Hard disk
+
+Set **Hard disk** in the in-game menu. The Amiga restarts. The choice is kept for this game only, but all games share the same disk.
+
+- **On:** the hard disk is there as **DH0:**, and the Amiga starts from the floppy disk as before.
+- **Start from it:** DF0 is empty at first, so that the Amiga starts from the hard disk. Press **L1** to put the first disk in.
+
+It is the file `/retro_metro/saves/amiga/Hard disk.hdf`, with 50 MB. Retro_Metro makes it the first time, empty and formatted, with the name "Harddisk". It has no programs on it: to start from it, it needs a Workbench of your own. Games have to support a hard disk to be installed on it.
+
+- **Wait about five seconds** after a program has written to the disk before you quit or switch the board off. AmigaDOS finishes its work only then. If you were too early, Kickstart 1.3 says that the disk "is not validated". Start once with Kickstart 2.04, which repairs it, or with a Workbench 1.3 disk.
+- **Your own image:** replace the file with an `.hdf` of up to 2 GB that has a single file system and no partition table ("RDB"). Kickstart 1.3 reads only the "old" file system (OFS), 2.04 also the faster one (FFS). If the file can't be used, **NO HARD DISK** appears.
+- **Save states don't contain the hard disk.** If it has changed since the state was saved, **HARD DISK IS READ ONLY** appears when you load the state. The Amiga remembers parts of the old disk then, and writing would damage it. After a restart everything is normal again.
+
+## More memory
+
+Set **Fast RAM** to 4 MB in the in-game menu. The Amiga restarts with 5 MB in all. The choice is kept for this game only.
+
+- **Games on floppy disks don't need it.** They were made for 512 KB or 1 MB, and a few old ones don't run with more. That is why it is off at first.
+- It is meant for programs on the [hard disk](#hard-disk), which need memory for AmigaDOS as well.
+- A save state has this memory in it as far as it is used, so it can get up to 4 MB larger and take longer to save.
+- If **NO FAST RAM** appears, the board has no memory left for it, for example with a game on many disks.
+
 ## Loading times
 
 Games load as slowly as on an Amiga, since many of them rely on the drive's timing. To skip the wait, use **Save state** in the in-game menu once the game has loaded, and **Load state** the next time.
@@ -110,7 +143,8 @@ Games load as slowly as on an Amiga, since many of them rely on the drive's timi
 ## What is missing
 
 - newer Amigas and their graphics (Amiga 1200, AGA), and faster processors
-- a second disk drive, a hard disk, and more than one save disk
+- more than two disk drives, and more than one save disk
+- more than 512 KB of chip memory, which pictures and sound need
 - stereo: the channels are mixed
 - a second joystick, so no games for two players at once
 - interlace, which a few programs use for twice the lines: only half of them are seen at a time
