@@ -20,7 +20,7 @@ A multi-system retro game console with an EmulationStation-style launcher, for t
 
 Games come from a microSD card laid out like RetroPie's, with box art, screenshots and game details, which the console can also scrape over Wi-Fi. USB gamepads plug into the USB-A port. The launcher has themes, favorites, sorting, folders, save states, bezels around the game, and a web page for copying files to the card from a computer.
 
-**Systems:** NES, Super Nintendo, Game Boy, Game Boy Color, Game Boy Advance, Sega Genesis / Mega Drive, Master System, Game Gear, PC Engine / TurboGrafx-16, Atari 2600, Sinclair ZX Spectrum (48K and 128K; needs its [system ROMs](extras/SD_CARD_LAYOUT.md#zx-spectrum)), and six arcade games (Pac-Man, Ms. Pac-Man, Galaga, Donkey Kong, BurgerTime, Space Invaders) from MAME ROM sets.
+**Systems:** NES, Super Nintendo, Game Boy, Game Boy Color, Game Boy Advance, Sega Genesis / Mega Drive, Master System, Game Gear, PC Engine / TurboGrafx-16, Atari 2600, Sinclair ZX Spectrum (48K and 128K; needs its [system ROMs](extras/SD_CARD_LAYOUT.md#zx-spectrum)), Atari ST and STE (needs a [TOS](extras/ATARI_ST.md)), Commodore Amiga 500 (needs its [Kickstart](extras/AMIGA.md#kickstart)), and six arcade games (Pac-Man, Ms. Pac-Man, Galaga, Donkey Kong, BurgerTime, Space Invaders) from MAME ROM sets. The Atari ST and the Amiga are still prototypes.
 
 ## Hardware
 
@@ -46,7 +46,8 @@ With its own power supply, the gamepad stays connected. You can still connect a 
 - **USB Gamepads:** PS5 DualSense / DualSense Edge, DualShock 4, Xbox-style (XInput, including 8BitDo 2.4 GHz receivers in X mode), Retro-Bit, and generic USB HID gamepads.
 - **Bluetooth:** a PS5 DualSense, with the optional ESP32 radio. Off by default; switch it on and pair in Controller settings.
 - **ZX Spectrum games:** a USB or Bluetooth controller is the Kempston joystick, with nothing to set up. Most games ask how you want to play: choose Kempston there, or the D-pad does nothing. The controller also has the number keys and some letters. See [the buttons and how to start a game](extras/SD_CARD_LAYOUT.md#zx-spectrum-controller). It also [starts as a computer](extras/SD_CARD_LAYOUT.md#zx-spectrum-as-a-computer), to write and keep your own BASIC programs.
-- **USB Keyboards:** for the menus and games, and as the ZX Spectrum's keyboard. It works through a USB hub too, together with a controller.
+- **Atari ST and Amiga games:** the controller is the joystick or the mouse, **R** (R1) changes between them, and **L** (L1) puts in the next disk. Both also start as a computer, with the desktop or your own Workbench. See the guides for the [Atari ST](extras/ATARI_ST.md) and the [Amiga](extras/AMIGA.md).
+- **USB Keyboards:** for the menus and games, and as the keyboard of the ZX Spectrum, the Atari ST and the Amiga, with an American or German layout. It works through a USB hub too, together with a controller.
 - **Touchscreen (GT911):**
   - **Swipe Left / Right / Up / Down:** Navigate systems, game lists, and menus (natural vertical scrolling)
   - **Tap:** Open / Launch / Select (`A`)
@@ -70,7 +71,7 @@ pio run -e esp32_p4_ev -t upload
 
 ## The SD card
 
-See [`extras/SD_CARD_LAYOUT.md`](extras/SD_CARD_LAYOUT.md): one folder per system under `/roms` (`nes`, `snes`, `gb`, `gba`, `megadrive`, `arcade`, ...) with RetroPie's names and `gamelist.xml`, so RetroPie and Skyscraper folders copy straight over. Game Boy Advance games go in `/roms/gba` as `.gba` files or ZIPs containing one ROM. An optional real BIOS can go at `/bios/gba_bios.bin`; without it, GBA games use the built-in HLE BIOS. When it is there, **Game settings → Original GBA BIOS** switches between the two for the next game started. The built-in BIOS is faster, but a save state made with one BIOS often does not load with the other. The console keeps its settings, saves and a cache in `/retro_metro`.
+See [`extras/SD_CARD_LAYOUT.md`](extras/SD_CARD_LAYOUT.md): one folder per system under `/roms` (`nes`, `snes`, `gb`, `gba`, `megadrive`, `atarist`, `amiga`, `arcade`, ...) with RetroPie's names and `gamelist.xml`, so RetroPie and Skyscraper folders copy straight over. Game Boy Advance games go in `/roms/gba` as `.gba` files or ZIPs containing one ROM. An optional real BIOS can go at `/bios/gba_bios.bin`; without it, GBA games use the built-in HLE BIOS. When it is there, **Game settings → Original GBA BIOS** switches between the two for the next game started. The built-in BIOS is faster, but a save state made with one BIOS often does not load with the other. The console keeps its settings, saves and a cache in `/retro_metro`.
 
 After adding games, art, themes or bezels, **prepare the card on a computer**. It converts pictures in seconds that the board would convert slowly, or not at all:
 
@@ -117,7 +118,7 @@ extras/themes/                 themes to copy to the card
 
 The library's own code is MIT. Licensing is per file, recorded with [REUSE](https://reuse.software) in [`REUSE.toml`](REUSE.toml) and file headers, with the license texts in [`LICENSES/`](LICENSES). The exceptions:
 
-- **The emulators keep their own licenses.** NES (nofrendo), Game Boy (gnuboy), PC Engine (PCE-GO) and Atari 2600 (Stella): GPL-2.0-only. Game Boy Advance (mGBA): MPL-2.0 (see [`src/machines/gba/core/LICENSE`](src/machines/gba/core/LICENSE)). Master System / Game Gear (SMS Plus): GPL-2.0-or-later, with an MIT Z80. Genesis (GwENESIS): GPL-3.0-or-later, with the Musashi 68000 and Marat Fayzullin's Z80 under **non-commercial** terms. ZX Spectrum (ESPectrum): GPL-3.0-or-later. SNES (snes9x): the **non-commercial** Snes9x license. Each core's `VENDORED.md` says where it came from and what was changed. Because of the non-commercial parts, don't sell anything with this firmware on it.
+- **The emulators keep their own licenses.** NES (nofrendo), Game Boy (gnuboy), PC Engine (PCE-GO) and Atari 2600 (Stella): GPL-2.0-only. Game Boy Advance (mGBA): MPL-2.0 (see [`src/machines/gba/core/LICENSE`](src/machines/gba/core/LICENSE)). Master System / Game Gear (SMS Plus): GPL-2.0-or-later, with an MIT Z80. Genesis (GwENESIS): GPL-3.0-or-later, with the Musashi 68000 and Marat Fayzullin's Z80 under **non-commercial** terms. ZX Spectrum (ESPectrum): GPL-3.0-or-later. Atari ST and Amiga: MIT, with a newer Musashi 68000 that is MIT too. SNES (snes9x): the **non-commercial** Snes9x license. Each core's `VENDORED.md` says where it came from and what was changed. Because of the non-commercial parts, don't sell anything with this firmware on it.
 - `src/boards/metro_p4/pi_display2/pi_display2_init_tables.h` is GPL-2.0-only: panel register values from the Raspberry Pi Linux driver.
 - The launcher's fonts are OFL-1.1 and Bitstream-Vera.
 
