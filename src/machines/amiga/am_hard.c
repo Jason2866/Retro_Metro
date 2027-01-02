@@ -571,6 +571,8 @@ void am_hard_reset(void) {
 bool am_hard_state(am_hard_t* s) {
 	memset(s, 0, sizeof(*s));
 	if (g_fd < 0) return true;
+	// Without a number, another disk that has none would be taken for this one
+	if (!g_stamp && !g_frozen && !new_stamp()) return false;
 	if (!flush_all()) return false;
 	*s = (am_hard_t){1, g_base, g_stamp, g_frozen};
 	g_stamped = false;

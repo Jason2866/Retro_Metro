@@ -357,6 +357,7 @@ bool put_disks(StateFile* f) {
 // or takes the tracks over: nothing may change before the first is done. `places`: where
 // each of the file's disks is now, or NO_DISK.
 bool get_disks(StateFile* f, size_t end, bool take, std::vector<size_t>* places = nullptr) {
+	std::vector<uint32_t> seen;
 	for (size_t i = 0; f->tell() < end; i++) {
 		disk_head_t head;
 		if (f->get(&head, sizeof(head)) != sizeof(head) || head.tracks > AM_TRACKS) return false;
@@ -364,10 +365,12 @@ bool get_disks(StateFile* f, size_t end, bool take, std::vector<size_t>* places 
 		// fewer disks now: what is on it must not get lost
 		const bool own = head.crc == SAVE_DISK_ID;
 		if (own && !add_save_disk()) return false;
-		size_t at = own ? g_save_disk : i;
-		if (!own && (at >= g_disks.size() || g_disks[at].file.crc32 != head.crc))  // the computer's disks may have moved
-			for (size_t k = 0; k < g_disks.size(); k++)
-				if (g_disks[k].file.crc32 == head.crc) at = k;
+		// The computer's disks may have moved. Of copies, such as empty disks, the first is
+		// still the first: two must not get to the same one.
+		size_t at = own ? g_save_disk : NO_DISK, copies = (size_t)std::count(seen.begin(), seen.end(), head.crc);
+		seen.push_back(head.crc);
+		for (size_t k = 0; at == NO_DISK && k < g_disks.size(); k++)
+			if (g_disks[k].file.crc32 == head.crc && !copies--) at = k;
 		Disk* const d = at < g_disks.size() && g_disks[at].file.crc32 == head.crc ? &g_disks[at] : nullptr;
 		if (places) places->push_back(d ? at : NO_DISK);
 		if (!d && head.tracks && take) printf("amiga: disk %u has changed on the card, what was written to it isn't used\n", (unsigned)i + 1);
