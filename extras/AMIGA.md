@@ -163,7 +163,7 @@ extras/tools/amiga_hard.py "Hard disk.hdf" --to Games Game.lha
 
 - **A game** has to be installed for WHDLoad, from your own disks with the installers on whdload.de, or as a folder or archive that is installed already. Open its folder on the Workbench and click its icon twice.
 - **Without a Workbench,** WHDLoad runs from the command window too. With a USB keyboard, type `CD Games/Game` and then `WHDLoad Game.slave PRELOAD`. This works only if the hard disk has no `S/Startup-Sequence`.
-- **To quit a game,** press the key that its manual names, often F10 or `*` on the number pad. On the Amiga 500's processor that doesn't work in every game: choose **Reset game** in the in-game menu then.
+- **To quit a game,** save in the game first, then press the key that WHDLoad names when it starts. **PrtSc** is `*` on the number pad, as on the Amiga. Print Screen on a USB keyboard changes the disk instead, and Shift and `+` is another key. Other games use F10, for example. On the Amiga 500's processor that doesn't work in every game: choose **Reset game** in the in-game menu then.
 - Games for AGA, or ones that need a faster processor or more than 512 KB of chip memory, don't run.
 - Save games with **Save state**, or in the game itself: that is kept on the hard disk.
 
