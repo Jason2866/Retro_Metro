@@ -1340,6 +1340,23 @@ static int g_cop_at;      // color clock of its next instruction in this line
 static bool g_cop_on, g_cop_waits;
 static uint16_t g_cop_1, g_cop_2;
 
+// Kickstart 1.3's lists point COP1LC to another list for a part of the picture, and back
+// further down. WHDLoad turns the copper off at the start of a picture, to load a file,
+// but with a 68000 it can be late, when a task of the game comes first. It can't read
+// COP1LC, so that stayed where it was, and the picture was noise from then on. So it gets
+// back what it had at the start of the picture. Only with fast RAM, which WHDLoad needs:
+// the real chip doesn't do this.
+static uint16_t g_cop_first[2];
+static bool g_cop_moved;  // by the copper, in this picture
+
+static void copper_off(void) {
+	const bool ended = !g_cop_on || (g_cop_waits && g_cop_1 == 0xffff);
+	if (!am_fast || !g_cop_moved || ended) return;
+	REG(COP1LCH) = g_cop_first[0];
+	REG(COP1LCH + 2) = g_cop_first[1];
+	g_cop_moved = false;
+}
+
 static void jump(unsigned list, int at) {
 	g_cop = pointer(list);
 	g_cop_on = true;
@@ -1357,6 +1374,8 @@ static void reg_write(unsigned r, unsigned v, int at) {
 			g_mouse_y = (uint8_t)((g_mouse_y & 3) | (v >> 8 & 0xfc));
 			g_mouse_x = (uint8_t)((g_mouse_x & 3) | (v & 0xfc));
 			break;
+		case COP1LCH:
+		case COP1LCH + 2: g_cop_moved = !g_running; break;
 		case COPJMP1: jump(COP1LCH, at); return;
 		case COPJMP2: jump(COP2LCH, at); return;
 		case BLTSIZE:
@@ -1366,6 +1385,7 @@ static void reg_write(unsigned r, unsigned v, int at) {
 		case DMACON: {
 			const bool copper_was_off = !dma(DMA_COP);
 			set_clear(&g_dmacon, v & 0x87ff);
+			if (g_running && !copper_was_off && !dma(DMA_COP)) copper_off();
 			if (copper_was_off && g_cop_at < at) g_cop_at = at;
 			voice_dma();
 			note(DMACON, g_dmacon, at);
@@ -1625,6 +1645,9 @@ int am_frame(uint16_t* pixels) {
 		if (g_line == 0) {
 			interrupt(INT_VERTB);
 			cia_tod(0);
+			g_cop_first[0] = REG(COP1LCH);
+			g_cop_first[1] = REG(COP1LCH + 2);
+			g_cop_moved = false;
 			jump(COP1LCH, 0);  // also while its DMA is off
 		}
 		run_line();
